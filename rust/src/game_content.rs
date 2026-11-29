@@ -406,8 +406,19 @@ impl MapCatalog {
                 return Some(GameMap::practice_range());
             };
             let mut placeables = entry.placeables.clone();
-            for &id in &entry.mirrored {
-                if !placeables.contains(&id) {
+            for id in entry
+                .health_packs
+                .iter()
+                .map(|pack| pack.placeable)
+                .chain(
+                    entry
+                        .practice_room_placeables
+                        .iter()
+                        .map(|room| room.placeable),
+                )
+                .chain([267, 586])
+            {
+                if entry.mirrored.contains(&id) && !placeables.contains(&id) {
                     placeables.push(id);
                 }
             }
