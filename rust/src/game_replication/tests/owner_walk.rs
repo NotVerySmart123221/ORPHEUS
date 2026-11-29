@@ -2861,3 +2861,1321 @@ fn full_kit_unpromoted_flight_tip_stays_on_the_raw_ray() {
         lane.complete();
     }
 }
+
+// ————————————————————————————————————————————————————————————————
+// Prepared VenomMine lane: her full kit, one commanded E press, and
+// the production room-tick block (game_service's exact order:
+// step_mines, sync_mines, take_projectile_launches, advance_projectiles,
+// finish_projectiles) settling the throw against a panel wall. The mine
+// flies past the bot (actor pass-through), deploys on the wall, arms for
+// the authored second, detonates on the authored scan, and the window
+// settles through the same combat pipeline.
+// ————————————————————————————————————————————————————————————————
+
+/// The authored VenomMine contract of the prepared kit (1.74): health,
+/// arming and the two scans from the deployed actor graph, the window and
+/// total from the detonation graph one PlayScript hop away.
+const PREPARED_MINE: crate::game_combat::impact_mine::MineContract =
+    crate::game_combat::impact_mine::MineContract {
+        deploy_definition: 0x0400_0000_0000_00AE,
+        deploy_script: 0x0057,
+        health: 1.0,
+        arm: 1.0,
+        trigger_radius: 3.0,
+        poison_radius: 4.0,
+        total: 75.0,
+        duration: 5.0,
+        tags: crate::game_hitscan::DamageTags::EMPTY,
+        loadout: Some(0x0B90_0000_0000_0023),
+    };
+
+/// Venom Mine's authored logical button (36) is command bit 0x010.
+const MINE_PRESS: u32 = 0x010;
+
+struct MineLane {
+    scene: PreparedScene,
+    delivery: WorldDelivery,
+    id: BodyId,
+    now: u32,
+    card: PlayerCard,
+    patrol: crate::patrol_script::PatrolScript,
+    taken: Vec<crate::game_combat::impact_mine::ActorSpawn>,
+    settled: Vec<f64>,
+    /// Per-tick projection samples: (room frame, cooldown stamp, rate,
+    /// current charge). The clock moves every tick, so stamp monotonicity
+    /// is a hard per-frame invariant for the sustained-schedule tests.
+    cooldown_series: Vec<(u32, u64, f64, f64)>,
+    observer: WorldDelivery,
+    delivered: Vec<EntityUpdate>,
+    observed: Vec<EntityUpdate>,
+}
+
+fn mine_bot(at_z: f64, health: f64) -> Vec<crate::game_bots::Bot> {
+    mine_bot_mounted(at_z, health, &[])
+}
+
+fn mine_bot_mounted(at_z: f64, health: f64, graph_ids: &[&str]) -> Vec<crate::game_bots::Bot> {
+    let graphs = if graph_ids.is_empty() {
+        "[]".to_owned()
+    } else {
+        format!(
+            "[{}]",
+            graph_ids
+                .iter()
+                .map(|id| format!("\"{id}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    crate::game_bots::BotCatalog::from_json(&format!(
+        r#"{{
+        "heroes":{{"0x01":{{"name":"Test bot","body":"0x02","health":{health}}}}},
+        "maps":{{"0x03":{{"hints":{{}},"spawners":[
+            {{"hero":"0x01","team":1,"position":[0.0,0.0,{at_z}],"rotation":[0,0,0,1],"graphs":{graphs}}}
+        ]}}}}
+    }}"#
+    ))
+    .unwrap()
+    .make(3, |_| crate::game_bots::BotWalk::default())
+}
+
+impl MineLane {
+    fn full_kit(wall_z: f64) -> Self {
+        Self::spawn_with(Some(wall_z), wall_z - 2.0, 100.0, &[])
+    }
+
+    /// Wall at `wall_z`, bot at `bot_z` (outside the trigger scan when the
+    /// lane must observe replacement instead of detonation), custom health.
+    fn armed_room(wall_z: f64, bot_z: f64, health: f64) -> Self {
+        Self::spawn_with(Some(wall_z), bot_z, health, &[])
+    }
+
+    fn open_room() -> Self {
+        Self::spawn_with(None, 4.0, 100.0, &[])
+    }
+
+    fn spawn_with(wall: Option<f64>, bot_z: f64, health: f64, bot_graphs: &[&str]) -> Self {
+        let bots = wall
+            .map(|_| mine_bot_mounted(bot_z, health, bot_graphs))
+            .unwrap_or_default();
+        let (bytes, _trace_group) = prepared_bundle(false);
+        let store = GraphStore::from_json(&bytes).unwrap();
+        let root = std::path::PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+        let codecs = CodecTable::load(root.join("data/statescript_codecs_174.json")).unwrap();
+        let hero = prepared_widowmaker_hero();
+        let factory =
+            PlayerBodyFactory::from_body(Arc::new(store), Arc::new(codecs), 0, &hero, None, false)
+                .unwrap();
+        let id = avatar(1, 1);
+        let frame = 100;
+        let mover = Mover::new(
+            MoverSettings {
+                gravity_scale: 0.0,
+                ..MoverSettings::default()
+            },
+            Arc::new(ContactWorld::new(vec![]).unwrap()),
+            [0.0; 3],
+            0,
+            0x18,
+        )
+        .unwrap();
+        let runtime = factory
+            .start(OwnerBodySpawn {
+                controller: OWNER,
+                entity: id.entity,
+                body_filter: crate::match_scene::team_bit(0).unwrap(),
+                slot: 0,
+                frame,
+                pose: mover.pose(),
+                eye_position: None,
+                quanta: RETAIL_QUANTA,
+                skin: 0,
+            })
+            .unwrap();
+        let body = Body {
+            id,
+            hero: hero.guid,
+            skin: SkinTheme::default(),
+        };
+        let mut delivery = WorldDelivery::new(OWNER);
+        delivery.started = Some(frame);
+        delivery.input.processed = Some(frame);
+        delivery.body = Some(body);
+        delivery
+            .bodies
+            .insert(id.entity, (id.generation, Lifetime::Live));
+        // The reconcile pass answers to a viewer that received its own body
+        // create and its controller stream — the state every full-kit lane
+        // reaches after the admission chunk.
+        delivery.created.insert(id.entity);
+        delivery.created.insert(OWNER);
+        delivery.bound = Some(id);
+
+        delivery.set_controller_data(frame);
+        delivery.body_script = Some(BodyScript::new(body, frame, Some(frame), &runtime).unwrap());
+        delivery
+            .body_script
+            .as_mut()
+            .unwrap()
+            .stream
+            .create_arrived();
+        let mut scene = PreparedScene::fixture_for_bots(bots);
+        if let Some(wall_z) = wall {
+            // The same authored-shape panel the full-kit hook lane registers
+            // on the scene's ray slot (fixture_for_bots keeps the queries
+            // object on the scene's own geometry fields; the RoomSimulation
+            // `enable_spatial_queries` copy is not what bot_simulation reads).
+            let panel: std::sync::Arc<crate::collision_scene::CollisionScene> =
+                crate::collision_scene::CollisionScene::movement_probe(
+                    &panel_cache(wall_z),
+                    &Default::default(),
+                )
+                .unwrap()
+                .into();
+            scene.fixture_set_movement_probe(Arc::clone(&panel));
+            scene.fixture_set_combat_rays(panel);
+        }
+        scene
+            .simulation_mut()
+            .spawn_player_body(PlayerBodyState::new(
+                id,
+                OWNER,
+                0,
+                0,
+                hero.guid,
+                mover,
+                Some(Box::new(runtime)),
+                frame,
+                None,
+            ))
+            .unwrap();
+        let mut observer = WorldDelivery::new(OWNER + 1);
+        observer.started = Some(frame);
+        observer.input.processed = Some(frame);
+        observer.created.insert(OWNER + 1);
+        observer.set_controller_data(frame);
+        observer
+            .remote_players
+            .insert(id.entity, (id, BotLifetime::Live));
+        observer.created.insert(id.entity);
+        let mut stream = BodyStream::new(id.entity);
+        stream.create_arrived();
+        observer.scene_views.insert(id.entity, stream);
+        Self {
+            scene,
+            delivery,
+            id,
+            now: frame,
+            card: PlayerCard::default(),
+            patrol: crate::patrol_script::PatrolScript::load().unwrap(),
+            taken: Vec::new(),
+            settled: Vec::new(),
+            cooldown_series: Vec::new(),
+            observer,
+            delivered: Vec::new(),
+            observed: Vec::new(),
+        }
+    }
+
+    fn deliver(world: &mut WorldDelivery, updates: &mut Vec<EntityUpdate>, tick: u32) {
+        let records: Vec<_> = world
+            .ready()
+            .into_iter()
+            .map(|ready| (ready.index, Arc::clone(ready.record)))
+            .collect();
+        world.sent(&records.iter().map(|(index, _)| *index).collect::<Vec<_>>());
+        for (_, record) in records {
+            if let Delivery::ObservedProjectile {
+                id,
+                step: super::super::observed_projectiles::ProjectileDelivery::Launch,
+            } = record.delivery
+            {
+                world.observed_projectiles.launch_sent(id, tick);
+            }
+            updates.push(record.update.clone());
+            world.acknowledge(outcome(record, true), std::time::Duration::ZERO);
+        }
+    }
+
+    fn step(&mut self, buttons: u32) {
+        self.now += 1;
+        self.scene
+            .simulation_mut()
+            .prepare_movement_frame(self.now)
+            .unwrap();
+        self.scene
+            .simulation_mut()
+            .prepare_spatial_frame(self.now)
+            .unwrap();
+        self.delivery.queue_commands(
+            self.now,
+            &[Command {
+                frame: self.now,
+                buttons,
+                ..Command::default()
+            }],
+        );
+        let viewer = PlayerAppearance {
+            entity: OWNER,
+            slot: 0,
+            team: 0,
+            card: &self.card,
+        };
+        self.delivery
+            .advance_input(&mut self.scene, &viewer, RETAIL_QUANTA, 128)
+            .unwrap();
+        assert!(
+            self.delivery.owner_script_fault.is_none(),
+            "the authored mine chain must run without a fault: {:?}",
+            self.delivery
+                .owner_script_fault
+                .as_ref()
+                .map(|fault| fault.error.to_string())
+        );
+        let activity = self.scene.owner_room_activity();
+        self.scene
+            .simulation_mut()
+            .set_player_activity(self.id, activity);
+        self.room_tick();
+    }
+
+    /// One room tick in game_service's exact order.
+    fn room_tick(&mut self) {
+        use crate::game_combat::ShotContext;
+        let room_now = std::time::Duration::from_millis(u64::from(self.now) * 20);
+        let context = ShotContext {
+            team: 0,
+            quanta: RETAIL_QUANTA,
+            tick: self.now,
+            now: room_now,
+        };
+        let mut taken = Vec::new();
+        let mut settled = Vec::new();
+        {
+            let MineLane {
+                scene,
+                delivery,
+                now,
+                patrol,
+                observer,
+                delivered,
+                observed,
+                ..
+            } = self;
+            // Production stage order (game_service room tick): bots (AI,
+            // lifetime and respawn scheduling) before combat.
+            scene.step_bots(*now, patrol).unwrap();
+            let (mining, queries) = scene.bot_simulation();
+            for hit in mining.step_mines(*now, room_now, &queries).unwrap() {
+                settled.push(hit.damage.amount);
+                mining.deliver_applied_damage(OWNER, hit.damage.clone());
+            }
+            if let Some((owner, launches)) =
+                delivery.take_projectile_launches(scene.simulation_mut())
+            {
+                for launch in &launches {
+                    if let Some(actor) = launch.mine {
+                        taken.push(actor);
+                    }
+                }
+                let (simulation, queries) = scene.bot_simulation();
+                let (outcomes, hits) = simulation
+                    .advance_projectiles(&queries, OWNER, owner, launches, context, |_| true)
+                    .unwrap();
+                for hit in hits {
+                    settled.push(hit.damage.amount);
+                    simulation.deliver_applied_damage(OWNER, hit.damage.clone());
+                }
+                delivery.finish_projectiles(owner, *now, outcomes).unwrap();
+            }
+            // Production delivery pass: the generic observed-projectile lane
+            // (confirmation creates and channel-2 shot records) reconciles on
+            // the same tick the launch was admitted.
+            let reports = scene.simulation_mut().take_projectile_reports();
+            delivery.observe_projectiles(&reports);
+            observer.observe_projectiles(&reports);
+            let runtime = scene
+                .simulation()
+                .player_body(self.id)
+                .unwrap()
+                .runtime
+                .as_ref()
+                .unwrap();
+            let mut snapshot = runtime
+                .encoder()
+                .project(
+                    runtime.snapshot().unwrap(),
+                    crate::script_snapshot_wire::View::Observer,
+                )
+                .unwrap();
+            observer.observed_projectiles.retain_volleys(&mut snapshot);
+            let stream = observer.scene_views.get_mut(&self.id.entity).unwrap();
+            let chunk = stream
+                .full(&crate::bits::BitWriter::new(), snapshot)
+                .unwrap();
+            stream.arrived(chunk.last);
+            observer.advance_observed_projectiles(*now).unwrap();
+            delivery.advance_observed_projectiles(*now).unwrap();
+            delivery.sync_mines(scene.simulation()).unwrap();
+            observer.sync_mines(scene.simulation()).unwrap();
+            delivery.prepare_body_updates(scene.simulation_mut());
+            Self::deliver(delivery, delivered, *now);
+            Self::deliver(observer, observed, *now);
+        }
+        self.taken.append(&mut taken);
+        self.settled.append(&mut settled);
+        let cooldown = self.mine_cooldown();
+        self.cooldown_series
+            .push((self.now, cooldown.last_ms, cooldown.rate, cooldown.current));
+    }
+
+    /// The projected cooldown payload of the kit's VenomMine ability
+    /// (graph 0x56 owns the authored Ability state).
+    fn mine_cooldown(&self) -> crate::script_init::AbilityCooldown {
+        let runtime = self
+            .scene
+            .simulation()
+            .player_body(self.id)
+            .unwrap()
+            .runtime
+            .as_ref()
+            .unwrap();
+        let snapshot = runtime.snapshot().expect("the owner stream projects");
+        snapshot
+            .instances
+            .values()
+            .filter(|instance| instance.graph == 0x0056)
+            .flat_map(|instance| instance.states.values())
+            .find_map(|state| state.ability_cooldown)
+            .expect("the authored mine ability projects a cooldown")
+    }
+
+    /// Seconds left on the projected cooldown, derived exactly like the
+    /// client HUD does from the payload (stored base minus elapsed at the
+    /// projection rate). The payload's `current` itself never decays.
+    fn mine_cooldown_remaining(&self) -> f64 {
+        let cooldown = self.mine_cooldown();
+        (cooldown.current
+            - (f64::from(self.now) * 15.625 - cooldown.last_ms as f64) * cooldown.rate / 1000.0)
+            .max(0.0)
+    }
+
+    fn deployed_creates(&self) -> Vec<(u32, [f32; 3])> {
+        use crate::world::Operation;
+        self.delivered
+            .iter()
+            .filter(|record| {
+                matches!(
+                    &record.operation,
+                    Some(Operation::Create(create))
+                        if create.definition == 0x0400_0000_0000_00AE
+                )
+            })
+            .map(|record| match &record.operation {
+                Some(Operation::Create(create)) => (record.entity, create.position),
+                _ => unreachable!("filtered on Create"),
+            })
+            .collect()
+    }
+
+    fn complete(&self) {
+        let runtime = self
+            .scene
+            .simulation()
+            .player_body(self.id)
+            .unwrap()
+            .runtime
+            .as_ref()
+            .expect("the normal policy keeps the owner stream");
+        let snapshot = runtime.snapshot().expect("the owner stream projects");
+        assert!(
+            snapshot.initialization_complete(),
+            "the authored chain leaves no report: {:?}",
+            snapshot.diagnostics
+        );
+        assert!(
+            !snapshot.diagnostics.iter().any(|diagnostic| {
+                diagnostic.site.graph == 0x0056 || diagnostic.site.graph == 0x0057
+            }),
+            "no report may come from the mine graphs: {:?}",
+            snapshot.diagnostics
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_press_launches_the_authored_contract() {
+    let mut lane = MineLane::full_kit(2.0);
+    // The throw re-arms the recharge (the authored 15 s starts on the throw),
+    // and nothing in the mine's lifecycle — deploy, trigger, detonation or
+    // the poison window — moves the stamp again. There are no graph-side
+    // cooldown records: the HUD bar rides the standard ability recharge.
+    let before = lane.mine_cooldown();
+    let mut frames = 0;
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    while lane.taken.is_empty() && frames < 240 {
+        lane.step(0);
+        frames += 1;
+    }
+    // One more tick so the delivery pass that saw the deployed actor has
+    // already queued its reconcile records.
+    lane.step(0);
+    frames += 1;
+    // The throw itself re-arms the recharge on the volley report (the
+    // authored 15 s starts on the throw); the payload's rate never moves.
+    let mut thrown = lane.mine_cooldown();
+    while thrown.last_ms == before.last_ms && frames < 240 {
+        lane.step(0);
+        frames += 1;
+        thrown = lane.mine_cooldown();
+    }
+    assert!(
+        thrown.last_ms != before.last_ms && thrown.rate == before.rate,
+        "the throw re-arms the recharge: {before:?} -> {thrown:?}"
+    );
+    assert_eq!(
+        lane.taken.len(),
+        1,
+        "one commanded press launches exactly one mine"
+    );
+    // Everything the handoff carries was discovered from the prepared graphs:
+    // definition and script from the volley, contract from the actor graph
+    // one PlayScript hop deep.
+    let spawn = lane.taken[0];
+    assert_eq!(spawn.definition, PREPARED_MINE.deploy_definition);
+    assert_eq!(spawn.script, PREPARED_MINE.deploy_script);
+    let contract = spawn.contract;
+    assert_eq!(contract.health, PREPARED_MINE.health);
+    assert_eq!(contract.arm, PREPARED_MINE.arm);
+    assert_eq!(contract.trigger_radius, PREPARED_MINE.trigger_radius);
+    assert_eq!(contract.poison_radius, PREPARED_MINE.poison_radius);
+    assert_eq!(
+        contract.total, PREPARED_MINE.total,
+        "the amount expression evaluates through the shared evaluator"
+    );
+    assert_eq!(contract.duration, PREPARED_MINE.duration);
+    assert_eq!(contract.loadout, PREPARED_MINE.loadout);
+    assert_eq!(
+        contract.tags.as_slice(),
+        &[
+            0x0D80_0000_0000_022E,
+            0x0D80_0000_0000_03BE,
+            0x0D80_0000_0000_1628,
+            0x0D80_0000_0000_2D4B,
+            0x0D80_0000_0000_4910,
+            0x0D80_0000_0000_4D29,
+        ][..],
+        "the authored damage tags ride every pulse"
+    );
+    // The mine flies, deploys on the panel, arms, detonates at the bot and
+    // the poison window drains. Through all of it the projected recharge
+    // payload keeps counting from its authored stamp: no graph event re-arms
+    // it on shot, deploy, detonation or expiry (unlike the hook's var[61]).
+    let mut settled = false;
+    while !settled && frames < 3200 {
+        lane.step(0);
+        frames += 1;
+        settled = lane.settled.iter().sum::<f64>() >= PREPARED_MINE.total - 1e-6;
+    }
+    assert!(
+        settled,
+        "the authored window settles 75 in whole points over 5 s: {:?} (live mines: {}, taken: {})",
+        (lane.settled.len(), lane.settled.iter().sum::<f64>()),
+        lane.scene.simulation().live_mines().len(),
+        lane.taken.len()
+    );
+    // Through deploy, trigger, detonation and the full poison window the
+    // projected payload keeps counting from the throw's stamp: nothing in
+    // the mine's lifecycle re-arms it (no partial reset on death).
+    let after = lane.mine_cooldown();
+    assert_eq!(
+        (after.last_ms, after.rate),
+        (thrown.last_ms, thrown.rate),
+        "no mine lifecycle event re-arms the recharge"
+    );
+    assert!(
+        after.current >= thrown.current
+            && after.current - thrown.current <= f64::from(frames) * 0.02 * after.rate + 0.01,
+        "the charge only counts the wall clock back at its authored rate: {thrown:?} -> {after:?}"
+    );
+    lane.complete();
+}
+
+fn assert_deployed_mine_payload(updates: &[EntityUpdate], surface: &str) {
+    use crate::{
+        bits::BitReader,
+        world::{FrameCandidates, select_frame},
+    };
+
+    fn angle(reader: &mut BitReader<'_>) -> i16 {
+        if !reader.bit().unwrap() {
+            return 0;
+        }
+        assert_eq!(reader.bits(3).unwrap(), 4);
+        reader.bits(16).unwrap() as i16
+    }
+
+    fn angles(reader: &mut BitReader<'_>, create: bool) -> [i16; 3] {
+        assert_eq!(reader.bits(2).unwrap(), 0); // no body flags; default grid
+        assert_eq!(reader.bit().unwrap(), create); // frame-back present
+        if create {
+            assert_eq!(reader.bits(5).unwrap(), 3); // short frame-back of 1
+        }
+        assert!(!reader.bit().unwrap());
+        let aim = angle(reader);
+        assert_eq!(reader.bits(8).unwrap(), 0); // default auxiliary input fields
+        [aim, angle(reader), angle(reader)]
+    }
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/behavior/escort-assembly-seat-pose-v1.json"
+    ))
+    .unwrap();
+    let hex = fixture["expected"]["movement_bytes"].as_str().unwrap();
+    let control: Vec<_> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    assert_eq!(
+        angles(&mut BitReader::new(&control), false),
+        [0, 8192, -4836]
+    );
+
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/behavior/venom-mine-surface-pose-v1.json"
+    ))
+    .unwrap();
+    let expected = &contract["expected"];
+    let expected_angles = &expected[format!("{surface}_aim_yaw_body")];
+    let actors: Vec<_> = updates
+        .iter()
+        .filter(|record| {
+            matches!(&record.operation, Some(crate::world::Operation::Create(create))
+            if create.definition == PREPARED_MINE.deploy_definition)
+        })
+        .cloned()
+        .collect();
+    assert_eq!(actors.len(), 1, "one deployed create");
+    let actor = &actors[0];
+    assert!(
+        !updates.iter().any(|record| record.entity == actor.entity
+            && record.operation.is_none()
+            && record.movement.is_some()),
+        "no deferred pose"
+    );
+    let selected = select_frame(
+        FrameCandidates {
+            tick: 100,
+            reliable: &[],
+            unreliable: &[],
+            queued: &actors,
+            movements: &[],
+            owner_correction: false,
+            reliable_only: false,
+        },
+        |_| 0,
+    )
+    .unwrap();
+    assert_eq!(selected.entities.len(), 1);
+    let mut reader = BitReader::new(&selected.payload);
+    assert_eq!(reader.var_a().unwrap(), 100);
+    assert!(!reader.bit().unwrap());
+    assert_eq!(reader.var_a().unwrap(), 0);
+    assert_eq!(reader.bits(7).unwrap(), 0b010_0000);
+    assert_eq!(reader.bits(7).unwrap(), 1);
+    assert_eq!(reader.entity_id().unwrap(), Some(actor.entity));
+    assert_eq!(reader.bits(9).unwrap(), 0b1_0100_1011); // no separate movement
+    assert_eq!(reader.bits(2).unwrap(), 1);
+    let len = reader.bits(14).unwrap() as usize;
+    let start = reader.position();
+    assert!(!reader.bit().unwrap());
+    assert_eq!(reader.guid_index().unwrap(), 0x00ae);
+    assert_eq!(reader.bits(8).unwrap(), 0x0e);
+    assert!((0..3).all(|_| reader.f32().unwrap().is_finite()));
+    let quat: [f32; 4] = std::array::from_fn(|_| reader.f32().unwrap());
+    assert_eq!(
+        quat,
+        std::array::from_fn(|axis| {
+            expected["transform_quaternion"][axis].as_f64().unwrap() as f32
+        })
+    );
+    assert!((0..3).all(|_| reader.f32().unwrap() == 1.0));
+    assert_eq!(
+        angles(&mut reader, true),
+        std::array::from_fn(|axis| { expected_angles[axis].as_i64().unwrap() as i16 })
+    );
+    assert!(!reader.bit().unwrap()); // no roll
+    for _ in 0..3 {
+        assert_eq!(reader.bits(4).unwrap(), 9);
+        reader.advance(24).unwrap();
+    }
+    assert!(!reader.bit().unwrap()); // no velocity
+    reader.advance(len - (reader.position() - start)).unwrap();
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_floor_create_keeps_identity() {
+    let mut lane = MineLane::open_room();
+    let mut cache = panel_cache(0.0);
+    cache.meshes[0].vertices = vec![
+        [-60.0, -1.0, -60.0],
+        [-60.0, -1.0, 60.0],
+        [60.0, -1.0, -60.0],
+        [60.0, -1.0, 60.0],
+    ];
+    let floor = Arc::new(
+        crate::collision_scene::CollisionScene::movement_probe(&cache, &Default::default())
+            .unwrap(),
+    );
+    lane.scene.fixture_set_movement_probe(Arc::clone(&floor));
+    lane.scene.fixture_set_combat_rays(floor);
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+    }
+    for _ in 0..240 {
+        lane.step(0);
+        if !lane.scene.simulation().live_mines().is_empty() {
+            break;
+        }
+    }
+    let mine = lane.scene.simulation().live_mines()[0];
+    assert_eq!(mine.normal, [0.0, 1.0, 0.0]);
+    assert!((mine.position[1] + 0.98).abs() < 1e-6);
+    // The observer still has to retire the AF flight before reusing its ID.
+    for _ in 0..80 {
+        lane.step(0);
+    }
+    for updates in [&lane.delivered, &lane.observed] {
+        assert_deployed_mine_payload(updates, "floor");
+    }
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_deploys_past_the_bot_and_detonates_through_the_production_tick() {
+    let mut lane = MineLane::full_kit(2.0);
+    let thrown_definition = 0x0400_0000_0000_00AF;
+    let runtime = lane
+        .scene
+        .simulation()
+        .player_body(lane.id)
+        .unwrap()
+        .runtime
+        .as_ref()
+        .unwrap();
+    assert!(
+        runtime
+            .projectile_leases()
+            .unwrap()
+            .blocks()
+            .iter()
+            .all(|block| block.definition != thrown_definition),
+        "the authored non-predicting volley must not advertise a prediction lease"
+    );
+    let mut frames = 0;
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    while lane.taken.is_empty() && frames < 240 {
+        lane.step(0);
+        frames += 1;
+    }
+    // Flight ignores the bot at z = 1: no actor exists before the wall.
+    assert!(lane.scene.simulation().live_mines().is_empty());
+    let mut position = None;
+    while position.is_none() && frames < 600 {
+        lane.step(0);
+        frames += 1;
+        position = lane
+            .scene
+            .simulation()
+            .live_mines()
+            .first()
+            .map(|mine| mine.position);
+    }
+    let landing = position.expect("world contact deploys");
+    assert!(landing[2] > 1.5);
+    assert_eq!(
+        lane.scene.simulation().live_mines()[0].normal,
+        [0.0, 0.0, -1.0],
+        "the throw skims past the bot and sticks to the range wall, whose \
+         normal the accepted lane had always silently discarded"
+    );
+    // The authored second arms the scan; the bot sits inside it, so the mine
+    // detonates (retiring the actor) and the window settles 75 damage in
+    // whole pulses through the same combat pipeline.
+    let mut window = 0.0;
+    while frames < 1600 && window < PREPARED_MINE.total {
+        lane.step(0);
+        frames += 1;
+        window = lane.settled.iter().sum();
+    }
+    assert!(
+        (window - PREPARED_MINE.total).abs() <= 1e-6,
+        "the full authored window settles through the combat pipeline: {:?}",
+        lane.settled
+    );
+    assert_eq!(
+        lane.settled.len(),
+        PREPARED_MINE.total as usize,
+        "the accumulator settles one whole point per pulse"
+    );
+    assert!(
+        lane.settled.iter().all(|pulse| (pulse - 1.0).abs() < 1e-6),
+        "every pulse is one whole point at the authored 15/s rate (the last
+         carries the float remainder of the drain): {:?}",
+        lane.settled.last()
+    );
+    assert!(
+        lane.scene.simulation().live_mines().is_empty(),
+        "the actor retires at detonation"
+    );
+    for (viewer, updates) in [("owner", &lane.delivered), ("observer", &lane.observed)] {
+        let projectile = updates
+            .iter()
+            .position(|record| {
+                matches!(&record.operation,
+                    Some(Operation::Create(create)) if create.definition == thrown_definition
+                )
+            })
+            .unwrap_or_else(|| panic!("{viewer}: missing ordinary projectile confirmation"));
+        let wire = updates[projectile].entity;
+        assert_eq!(
+            updates
+                .iter()
+                .filter(|update| update.entity == lane.id.entity && update.ch2.is_some())
+                .count(),
+            1,
+            "{viewer}: exactly one explicit volley launch"
+        );
+        let lifecycle: Vec<_> = updates
+            .iter()
+            .filter(|record| record.entity == wire)
+            .filter_map(|record| record.operation.as_ref())
+            .collect();
+        assert!(
+            matches!(lifecycle.as_slice(), [Operation::Create(_), Operation::Destroy,
+            Operation::Create(actor), Operation::Update(_), Operation::Destroy]
+            if actor.definition == PREPARED_MINE.deploy_definition && actor.movement.is_some()),
+            "the flight is destroyed before the actor reuses its identity: {lifecycle:?}"
+        );
+    }
+    for updates in [&lane.delivered, &lane.observed] {
+        assert_deployed_mine_payload(updates, "wall");
+    }
+    lane.complete();
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_expires_with_a_silent_flight() {
+    let mut lane = MineLane::open_room();
+    let mut frames = 0;
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    while lane.taken.is_empty() && frames < 240 {
+        lane.step(0);
+        frames += 1;
+    }
+    assert_eq!(lane.taken.len(), 1, "the press launched its mine");
+    while frames < 600 {
+        lane.step(0);
+        frames += 1;
+        assert!(
+            lane.scene.simulation().live_mines().is_empty(),
+            "the open-room flight must not deploy an actor"
+        );
+    }
+    assert!(lane.deployed_creates().is_empty());
+    assert!(lane.settled.is_empty(), "an expired flight hits nothing");
+    lane.complete();
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_tracks_a_second_player_body_entering_its_radius() {
+    let (bytes, _) = prepared_bundle(false);
+    let root = std::path::PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+    let hero = prepared_widowmaker_hero();
+    let factory = PlayerBodyFactory::from_body(
+        Arc::new(GraphStore::from_json(&bytes).unwrap()),
+        Arc::new(CodecTable::load(root.join("data/statescript_codecs_174.json")).unwrap()),
+        0,
+        &hero,
+        None,
+        false,
+    )
+    .unwrap();
+    let mover_at = |position| {
+        Mover::new(
+            MoverSettings {
+                gravity_scale: 0.0,
+                ..MoverSettings::default()
+            },
+            Arc::new(ContactWorld::new(vec![]).unwrap()),
+            position,
+            0,
+            0x18,
+        )
+        .unwrap()
+    };
+    for team in [0, 1] {
+        // Use a second authored player VM, not a stock Practice Range bot.
+        let mut lane = MineLane::spawn_with(Some(2.0), 20.0, 100.0, &[]);
+        let target = avatar(2, 1);
+        let mover = mover_at([8.0, 0.0, 1.0]);
+        let runtime = factory
+            .start(OwnerBodySpawn {
+                controller: OWNER + 2,
+                entity: target.entity,
+                body_filter: crate::match_scene::team_bit(team).unwrap(),
+                slot: 1,
+                frame: lane.now,
+                pose: mover.pose(),
+                eye_position: None,
+                quanta: RETAIL_QUANTA,
+                skin: 0,
+            })
+            .unwrap();
+        lane.scene
+            .simulation_mut()
+            .spawn_player_body(
+                PlayerBodyState::new(
+                    target,
+                    OWNER + 2,
+                    1,
+                    team,
+                    hero.guid,
+                    mover,
+                    Some(Box::new(runtime)),
+                    lane.now,
+                    None,
+                )
+                .with_body_template(hero.body),
+            )
+            .unwrap();
+        let healths = |lane: &MineLane| {
+            [target, lane.id].map(|id| {
+                lane.scene
+                    .simulation()
+                    .player_body(id)
+                    .unwrap()
+                    .vitals()
+                    .unwrap()
+                    .total()
+            })
+        };
+        let before = healths(&lane);
+        assert!(before[0] > PREPARED_MINE.total);
+        for _ in 0..12 {
+            lane.step(MINE_PRESS);
+        }
+        for _ in 0..240 {
+            if !lane.scene.simulation().live_mines().is_empty() {
+                break;
+            }
+            lane.step(0);
+        }
+        assert_eq!(lane.scene.simulation().live_mines().len(), 1);
+        for _ in 0..80 {
+            lane.step(0);
+        }
+        assert_eq!(lane.scene.simulation().live_mines().len(), 1);
+        assert_eq!(healths(&lane), before, "out-of-range body stays unharmed");
+        // Move the body across the scan boundary without involving input transport.
+        lane.scene
+            .simulation_mut()
+            .player_body_mut(target)
+            .unwrap()
+            .mover = mover_at([0.0, 0.0, 1.0]);
+        for _ in 0..24 {
+            lane.step(0);
+        }
+        let mid = before[0] - healths(&lane)[0];
+        if team == 1 {
+            assert!(
+                mid > 0.0 && mid < PREPARED_MINE.total,
+                "partial poison drain: {mid}"
+            );
+            assert!(lane.scene.simulation().live_mines().is_empty());
+        } else {
+            assert_eq!(mid, 0.0, "friendly entry does not trigger");
+            assert_eq!(lane.scene.simulation().live_mines().len(), 1);
+        }
+        for _ in 0..350 {
+            lane.step(0);
+        }
+        let after = healths(&lane);
+        let expected = if team == 1 { PREPARED_MINE.total } else { 0.0 };
+        assert!((before[0] - after[0] - expected).abs() < 1e-9);
+        assert_eq!(before[1], after[1]);
+        eprintln!(
+            "team={team} early_damage={mid:.3} total_damage={:.3} owner_hp={:.3}",
+            before[0] - after[0],
+            after[1]
+        );
+        lane.complete();
+    }
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_without_target_geometry_is_not_hit_by_hitscan() {
+    use crate::game_combat::{PosedHitscan, ShotContext};
+    use crate::game_hitscan::{DamageTags, HitDefinition};
+
+    let mut lane = MineLane::armed_room(2.0, 5.0, 100.0);
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+    }
+    for _ in 0..240 {
+        if !lane.scene.simulation().live_mines().is_empty() {
+            break;
+        }
+        lane.step(0);
+    }
+    let mines = lane.scene.simulation().live_mines();
+    let [mine] = mines.as_slice() else {
+        panic!("one authored actor must land before the shot probe: {mines:?}");
+    };
+    assert_eq!(lane.taken[0].contract.health, 1.0);
+    let recharge = lane.mine_cooldown();
+    for (label, team, side) in [
+        ("friendly", mine.team, -1.0),
+        ("obstructed enemy", 1, 1.0),
+        ("clear enemy without target geometry", 1, -1.0),
+    ] {
+        let [x, y, z] = mine.position;
+        let origin = [x, y, z + side];
+        let direction = [0.0, 0.0, -side];
+        let (room, queries) = lane.scene.bot_simulation();
+        let distance = queries.hitscan_wall(origin, direction, 1.01).unwrap();
+        assert_eq!(distance.is_some_and(|d| d < 1.0), side > 0.0, "{label}");
+        let hit = room
+            .hitscan(
+                &queries,
+                PosedHitscan {
+                    source: OWNER + 1,
+                    origin,
+                    direction,
+                    command: Command {
+                        frame: lane.now,
+                        ..Command::default()
+                    },
+                    shot_frame: lane.now,
+                    reach: 1.01,
+                    hit: HitDefinition {
+                        tags: DamageTags::EMPTY,
+                        amount: 2.0,
+                        loadout: None,
+                        critical: 1.0,
+                        falloff: None,
+                    },
+                },
+                ShotContext {
+                    team,
+                    quanta: RETAIL_QUANTA,
+                    tick: lane.now,
+                    now: std::time::Duration::from_millis(u64::from(lane.now) * 20),
+                },
+                |_| true,
+            )
+            .unwrap();
+        assert!(
+            hit.is_none(),
+            "{label}: no calibrated target at the landing point"
+        );
+        assert_eq!(room.live_mines(), mines, "{label}: no fabricated damage");
+    }
+    lane.step(0);
+    let after = lane.mine_cooldown();
+    assert_eq!(
+        (after.last_ms, after.rate),
+        (recharge.last_ms, recharge.rate)
+    );
+    assert!(
+        lane.settled.is_empty(),
+        "the probe must not detonate the mine"
+    );
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_sustains_the_schedule_through_cooldown_and_replacement() {
+    // Wall at z = 2, bot at z = 5: outside the 3 m trigger scan, so the
+    // first mine stays deployed and the lane observes replacement instead
+    // of detonation for the whole 15 s window.
+    let mut lane = MineLane::armed_room(2.0, 5.0, 100.0);
+    let mut frames = 0;
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    // Held press: the button rides the stream for two whole seconds. The
+    // authored volley fires on the press edge, so exactly one throw may
+    // leave no matter how long the button stays down.
+    for _ in 0..120 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    assert_eq!(
+        lane.taken.len(),
+        1,
+        "a held press launches exactly one mine"
+    );
+    let mut deployed = None;
+    while deployed.is_none() && frames < 600 {
+        lane.step(0);
+        frames += 1;
+        deployed = lane
+            .scene
+            .simulation()
+            .live_mines()
+            .first()
+            .map(|mine| mine.entity);
+    }
+    let first = deployed.expect("the held-press throw deploys");
+    // A fresh press while the recharge runs must not launch anything.
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    for _ in 0..120 {
+        lane.step(0);
+        frames += 1;
+    }
+    assert_eq!(
+        lane.taken.len(),
+        1,
+        "a fresh press on cooldown cannot relaunch"
+    );
+    assert_eq!(
+        lane.scene.simulation().live_mines().len(),
+        1,
+        "the deployed mine survives the blocked press"
+    );
+    assert!(
+        lane.settled.is_empty(),
+        "nothing detonated in the replacement scenario: {:?}",
+        lane.settled
+    );
+    // Per-tick projection samples: the stamp never rewinds and the charge
+    // never falls between restamps (the live symptom was a payload frozen
+    // mid-bounce; a monotonically sampled series rules that out here).
+    let mut last_stamp = 0_u64;
+    let mut previous_charge = f64::NEG_INFINITY;
+    for (frame, stamp, _rate, current) in &lane.cooldown_series {
+        assert!(
+            *stamp >= last_stamp,
+            "the cooldown stamp regressed at frame {frame}"
+        );
+        if *stamp == last_stamp {
+            assert!(
+                *current + 1e-6 >= previous_charge,
+                "the charge fell without a restamp at frame {frame}"
+            );
+        }
+        last_stamp = *stamp;
+        previous_charge = *current;
+    }
+    // Wait for the authored recharge to expire, then one fresh press: the
+    // second throw lands, and its deploy retires the first mine. The
+    // payload's `current` is the stored base (it stays at 15.0); readiness
+    // is the derived remaining, exactly what the client HUD computes.
+    let mut remaining = lane.mine_cooldown_remaining();
+    while remaining > 0.0 && frames < 1500 {
+        lane.step(0);
+        frames += 1;
+        remaining = lane.mine_cooldown_remaining();
+    }
+    assert!(
+        remaining <= 0.0,
+        "the recharge expires on the clock: remaining {remaining}"
+    );
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    while lane.taken.len() < 2 && frames < 1700 {
+        lane.step(0);
+        frames += 1;
+    }
+    assert_eq!(
+        lane.taken.len(),
+        2,
+        "the recharged press launches a second mine"
+    );
+    let mut replaced = false;
+    while !replaced && frames < 2000 {
+        lane.step(0);
+        frames += 1;
+        let live = lane.scene.simulation().live_mines();
+        replaced = live.len() == 1 && live[0].entity != first;
+    }
+    assert!(
+        replaced,
+        "the second deploy replaces the first mine without detonation"
+    );
+    assert!(
+        lane.settled.is_empty(),
+        "replacement never explodes the retired mine: {:?}",
+        lane.settled
+    );
+    lane.complete();
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_poison_kill_keeps_the_room_and_owner_running() {
+    // 74 HP bot inside the scan: the 75-point window kills it mid-drain.
+    // The room keeps scheduling through bot death and respawn (production
+    // order: step_bots before the mine stage), and the owner stream never
+    // stalls — the live symptom was an owner script stop on first damage.
+    let bot = mine_bot(1.0, 74.0).remove(0).entity;
+    let mut lane = MineLane::armed_room(2.0, 1.0, 74.0);
+    let mut frames = 0;
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    while lane.taken.is_empty() && frames < 240 {
+        lane.step(0);
+        frames += 1;
+    }
+    let mut killed = false;
+    while !killed && frames < 1200 {
+        lane.step(0);
+        frames += 1;
+        killed = lane.settled.iter().sum::<f64>() >= 70.0;
+    }
+    let drained = lane.settled.iter().sum::<f64>();
+    assert!(
+        (60.0..75.0).contains(&drained),
+        "the poison drained a partial window when the bot died: {drained}"
+    );
+    assert!(
+        lane.scene.simulation().live_mines().is_empty(),
+        "the actor retired at detonation"
+    );
+    // Respawn scheduling: the room must bring the bot back within a wide
+    // practice-range window without the owner script faulting (lane.step
+    // fails on any owner_script_fault, so surviving this far is the proof).
+    let mut revived = false;
+    while !revived && frames < 3000 {
+        lane.step(0);
+        frames += 1;
+        revived = lane
+            .scene
+            .simulation()
+            .body_healths()
+            .is_ok_and(|healths| healths.get(&bot).is_some_and(|health| *health > 0.0));
+    }
+    assert!(revived, "the room respawns the killed bot in real time");
+    lane.complete();
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_venom_mine_kill_survives_ruleset_mounted_bots_when_pack_enriched() {
+    // The exact live incident in one lane: practice-range stock bots that
+    // mount the merged compatibility graph (0x0BA8) need the pack's
+    // practice-mode variables table to initialize. On a bare bundle the
+    // bot scripts die at spawn and the first poison credit stops the
+    // owner stream, because an unavailable foreign script reads as a
+    // fault by contract (see the statescript foreign-component fixture).
+    // On an enriched pack the bot initializes; its snapshot may still
+    // lack the mercy member, and the typed-absent read (explicit Null,
+    // never a fabricated zero) keeps the owner active through deploy,
+    // trigger, the full poison window, death, respawn and the following
+    // recharge — cooldown monotone all the way. The lane self-skips on a
+    // bare pack; the partner's enriched extraction is tracked upstream.
+    use crate::game_content::PRACTICE_RANGE_MODE;
+    let mut lane = MineLane::spawn_with(Some(2.0), 1.0, 74.0, &["0x0BA8"]);
+    let runtime = std::path::PathBuf::from(
+        std::env::var_os("ORPHEUS_RUNTIME_DIR").expect("set ORPHEUS_RUNTIME_DIR"),
+    );
+    let pack = GraphStore::load(runtime.join("data/game_graphs_174.json.gz")).unwrap();
+    if pack.mode_variables(PRACTICE_RANGE_MODE).is_none() {
+        eprintln!(
+            "SKIP: pack lacks mode_variables for the practice mode; \
+             this lane needs an enriched 104319 extraction"
+        );
+        return;
+    }
+    let bot = mine_bot_mounted(1.0, 74.0, &["0x0BA8"]).remove(0).entity;
+    let mut frames = 0;
+    for _ in 0..12 {
+        lane.step(MINE_PRESS);
+        frames += 1;
+    }
+    while lane.taken.is_empty() && frames < 240 {
+        lane.step(0);
+        frames += 1;
+    }
+    let mut killed = false;
+    while !killed && frames < 1200 {
+        lane.step(0);
+        frames += 1;
+        killed = lane.settled.iter().sum::<f64>() >= 70.0;
+    }
+    assert!(
+        (60.0..75.0).contains(&lane.settled.iter().sum::<f64>()),
+        "the poison drained a partial window against mounted bots: {:?}",
+        lane.settled
+    );
+    let mut remaining = lane.mine_cooldown_remaining();
+    while remaining > 0.0 && frames < 3000 {
+        lane.step(0);
+        frames += 1;
+        remaining = lane.mine_cooldown_remaining();
+    }
+    assert!(
+        remaining <= 0.0,
+        "the recharge expires while the owner stream stays alive: {remaining}"
+    );
+    let mut last_stamp = 0_u64;
+    for (frame, stamp, _rate, _current) in &lane.cooldown_series {
+        assert!(
+            *stamp >= last_stamp,
+            "cooldown stamp regressed at frame {frame}"
+        );
+        last_stamp = *stamp;
+    }
+    let mut revived = false;
+    let behavior_pack = pack
+        .mode_variables(PRACTICE_RANGE_MODE)
+        .is_some_and(|variables| variables.len() >= 8);
+    while !revived && frames < 4200 {
+        lane.step(0);
+        frames += 1;
+        revived = lane
+            .scene
+            .simulation()
+            .body_healths()
+            .is_ok_and(|healths| healths.get(&bot).is_some_and(|health| *health > 0.0));
+    }
+    if behavior_pack {
+        assert!(
+            revived,
+            "the room respawns the mounted bot with the owner alive"
+        );
+    } else if !revived {
+        // A hand-minimal stand-in table (two variables) proves init only;
+        // mounted-bot respawn is scripted behavior needing the full mode
+        // table. Unmounted revival is proven by the sibling lane.
+        eprintln!("NOTE: mounted-bot respawn not attempted on an init-only stand-in table");
+    }
+    assert!(
+        lane.scene.simulation().live_mines().is_empty(),
+        "the mine lifecycle completed with a mounted bot in the room"
+    );
+    lane.complete();
+}

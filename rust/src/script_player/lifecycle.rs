@@ -828,6 +828,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     .evaluate_shot_config(&shot, config, &mut self.world)
             };
             let impact_spawn = ImpactSpawn::from_volley(node, &mut evaluate).ok().flatten();
+            let mine = impact_spawn.and_then(|spawn| spawn.scripted_handoff(&graphs_ref));
             if impact_spawn
                 == Some(ImpactSpawn {
                     definition: BIOTIC_FIELD_ENTITY,
@@ -854,12 +855,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 if !count.is_finite() || count < 1.0 || count > 32.0 {
                     return None;
                 }
-                let ballistics = ProjectileBallistics::from_authored_with_critical(
+                let mut ballistics = ProjectileBallistics::from_authored_with_critical(
                     node,
                     default_critical,
                     &mut evaluate,
                 )
                 .ok()??;
+                if mine.is_some() {
+                    // The handoff model never rebounds: first contact with the
+                    // solid world is its deploy, like the accepted reference.
+                    ballistics.terrain_rebound = None;
+                }
                 let direct_policy = node
                     .field("m_6396149F")
                     .map(crate::game_hitscan::HitTargetPolicy::from_authored);
@@ -980,16 +986,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     None
                 };
                 let skip_owner = local_prediction(node);
-                let can_present_volley = !predicted
+                let can_present_volley = (!predicted || mine.is_some())
                     && node.is_networked()
                     && ballistics.definition.is_some()
                     && ballistics.speed.is_finite()
                     && ballistics.speed > 0.0
                     && ballistics.lifetime.is_finite()
                     && ballistics.lifetime > 0.0
-                    && node.field("m_49CBA3BC").is_none_or(|value| {
-                        value.is_null() || value.as_array().is_some_and(Vec::is_empty)
-                    });
+                    && (mine.is_some()
+                        || node.field("m_49CBA3BC").is_none_or(|value| {
+                            value.is_null() || value.as_array().is_some_and(Vec::is_empty)
+                        }));
                 if count == 1.0 {
                     let base_aim = locked_aim_dir.unwrap_or_else(|| aim_direction(&command));
                     let direction = posed_projectile_direction(node, base_aim, &mut evaluate)?;
@@ -1016,6 +1023,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         target_policy,
                         piercing,
                         impact_spawn,
+                        mine,
                         post_bounce_fuse,
                         sticky_delay,
                         direct_effect,
@@ -1061,6 +1069,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                             target_policy,
                             piercing,
                             impact_spawn,
+                            mine,
                             post_bounce_fuse,
                             sticky_delay,
                             direct_effect,

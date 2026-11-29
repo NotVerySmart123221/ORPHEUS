@@ -1248,6 +1248,11 @@ impl State {
                         }
                         peer.world
                             .advance_biotic_views(world.scene.simulation(), room_tick)?;
+                        let (mining, queries) = world.scene.bot_simulation();
+                        for hit in mining.step_mines(room_tick, room_now, &queries)? {
+                            mining.deliver_applied_damage(peer.world.owner(), hit.damage.clone());
+                            peer.bot_hit(hit);
+                        }
                         let Some((owner, launches)) = peer
                             .world
                             .take_projectile_launches(world.scene.simulation_mut())

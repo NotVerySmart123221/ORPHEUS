@@ -6,6 +6,14 @@ The [pinned Python → Rust parity matrix](https://github.com/leafall903/ORPHEUS
 
 ---
 
+The 104319 Practice Range stand passed ordinary Venom Mine throws on walls,
+stairs, ceilings and floors. Prepared tests check owner and observer create
+angles, flight retirement, replacement, cooldown and poison. Live acceptance
+used a build with the experimental owner terminal position; the scoped change
+keeps the previous owner terminal format. Enemy damage to deployed mines and
+a dedicated mine HUD presentation remain unverified. Poison settlement is
+verified offline; mounted Practice Range bots need enriched mode variables.
+
 ## Public CI & Workspace Coverage (No Game Data Required)
 
 | Lane / Suite | Scope Verified in CI (`.github/workflows/public-checks.yml`) |

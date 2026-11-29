@@ -1077,6 +1077,13 @@ impl Room {
                 peer.world.observe_projectiles(&projectile_reports);
             }
         }
+        for peer in self
+            .members
+            .values_mut()
+            .filter_map(|member| member.peer.as_mut())
+        {
+            peer.world.sync_mines(world.scene.simulation())?;
+        }
         for cue in player_cues {
             let peer = self.members.values_mut().find_map(|member| {
                 self.players

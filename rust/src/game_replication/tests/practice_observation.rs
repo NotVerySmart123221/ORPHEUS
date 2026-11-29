@@ -592,6 +592,7 @@ fn exercise_final_blow_effect(projectile: bool) {
                         stun: None,
                         hit_effect: None,
                         impact_spawn: None,
+                        mine: None,
                         presentation: None,
                     }],
                     context,

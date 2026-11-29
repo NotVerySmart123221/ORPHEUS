@@ -42,6 +42,24 @@ pub(crate) struct ImpactSpawn {
 }
 
 impl ImpactSpawn {
+    pub(crate) fn scripted_handoff(
+        self,
+        graphs: &GraphStore,
+    ) -> Option<crate::game_combat::impact_mine::ActorSpawn> {
+        let script = crate::script_graph::graph_asset_index(self.on_spawn_graph?)?;
+        let contract = crate::game_combat::impact_mine::MineContract::from_actor(
+            graphs,
+            self.definition,
+            script,
+        )
+        .ok()?;
+        Some(crate::game_combat::impact_mine::ActorSpawn {
+            definition: self.definition,
+            script,
+            contract,
+        })
+    }
+
     /// Read the entity resource and optional script on the landed actor.
     pub(crate) fn from_volley(
         node: &Node,
@@ -308,6 +326,7 @@ struct PendingProjectile {
     creates: IndexMap<u32, Confirmation>,
     created_at: Option<u32>,
     release_at: Option<(u32, bool)>,
+    requires_report: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -380,6 +399,16 @@ impl OwnerProjectiles {
         definition: u64,
         flight_bound_ticks: u32,
     ) -> Option<ProjectileToken> {
+        self.admit_with_report_policy(shot, definition, flight_bound_ticks, false)
+    }
+
+    pub(crate) fn admit_with_report_policy(
+        &mut self,
+        shot: ShotEvent,
+        definition: u64,
+        flight_bound_ticks: u32,
+        requires_report: bool,
+    ) -> Option<ProjectileToken> {
         if shot.entity != self.body || self.pending.len() == MAX_PROJECTILES {
             return None;
         }
@@ -402,6 +431,7 @@ impl OwnerProjectiles {
             creates: IndexMap::new(),
             created_at: None,
             release_at: None,
+            requires_report,
         });
         Some(token)
     }
@@ -461,6 +491,16 @@ impl OwnerProjectiles {
             .into_iter()
             .flat_map(|pending| pending.creates.iter())
             .filter_map(|(&entity, &state)| (state == Confirmation::Arrived).then_some(entity))
+    }
+
+    pub(crate) fn contains(&self, token: ProjectileToken) -> bool {
+        self.pending.iter().any(|pending| pending.token == token)
+    }
+
+    pub(crate) fn original_entity(&self, token: ProjectileToken) -> Option<u32> {
+        let pending = self.pending.iter().find(|pending| pending.token == token)?;
+        self.leases
+            .entity(pending.definition, pending.shot.frame, 0)
     }
 
     pub fn confirmation_current(&self, token: ProjectileToken, entity: u32) -> bool {
@@ -528,13 +568,14 @@ impl OwnerProjectiles {
                 .values()
                 .filter(|report| report.arrived == Some(true));
             let has_report = reports.clone().next().is_some();
-            let fallback = pending.reports.is_empty()
+            let fallback = !pending.requires_report
+                && pending.reports.is_empty()
                 && pending.creates.is_empty()
                 && tick >= pending.shot.frame.saturating_add(UNREPORTED_TICKS);
             if has_report || fallback {
                 let frames = std::iter::once(pending.shot.frame).chain(
                     reports
-                        .filter(|report| report.introduces)
+                        .filter(|report| !pending.requires_report && report.introduces)
                         .map(|report| report.frame),
                 );
                 for frame in frames {
@@ -573,6 +614,7 @@ impl OwnerProjectiles {
                     // An earlier receipt may have exposed only the original ID.
                     // A later introduction can still name another prediction.
                     && !pending.reports.values().any(|report| {
+                        !pending.requires_report &&
                         report.introduces
                             && report.arrived.is_none()
                             && self
@@ -620,10 +662,11 @@ fn retire(
     for (&entity, &state) in &pending.creates {
         occupied.remove(&entity);
         if state != Confirmation::Released {
+            let arrived = state == Confirmation::Arrived;
             out.push(ProjectileDelivery::Destroy {
                 token: pending.token,
                 entity,
-                explosion_frame: impact_frame.filter(|_| state == Confirmation::Arrived),
+                explosion_frame: impact_frame.filter(|_| arrived),
             });
         }
     }
@@ -781,7 +824,7 @@ mod tests {
                 token,
                 entity: original,
                 explosion_frame: Some(original_at + RELEASE_AHEAD),
-            }]
+            },]
         );
         tracker.create_arrived(token, original);
         assert!(!tracker.confirmation_current(token, original));
@@ -795,7 +838,7 @@ mod tests {
                 token,
                 entity: alias,
                 explosion_frame: Some(alias_at + RELEASE_AHEAD),
-            }]
+            },]
         );
         assert!(!tracker.confirmation_current(token, alias));
         assert!(tracker.advance(alias_at + 1).is_empty());
@@ -845,7 +888,7 @@ mod tests {
                     token,
                     entity: original,
                     explosion_frame: Some(impact_tick + RELEASE_AHEAD),
-                }]
+                },]
             );
             assert!(!tracker.confirmation_current(token, original));
             assert!(tracker.advance(receipt_tick - 1).is_empty());
@@ -867,7 +910,7 @@ mod tests {
                         token,
                         entity: alias,
                         explosion_frame: Some(alias_release + RELEASE_AHEAD),
-                    }]
+                    },]
                 );
             } else {
                 assert!(tracker.advance(receipt_tick).is_empty());
@@ -910,7 +953,7 @@ mod tests {
             [ProjectileDelivery::Destroy {
                 token,
                 entity,
-                explosion_frame: None
+                explosion_frame: None,
             }]
         );
         tracker.create_arrived(token, entity);
@@ -951,12 +994,12 @@ mod tests {
                 ProjectileDelivery::Destroy {
                     token,
                     entity: original,
-                    explosion_frame
+                    explosion_frame,
                 },
                 ProjectileDelivery::Destroy {
                     token,
                     entity: alias,
-                    explosion_frame
+                    explosion_frame,
                 },
             ]
         );
@@ -987,8 +1030,65 @@ mod tests {
                 token,
                 entity,
                 explosion_frame: None,
-            }]
+            },]
         );
         assert!(tracker.advance(due + 1).is_empty());
+    }
+
+    #[test]
+    fn scripted_handoff_waits_for_volley_ack_and_retires_its_single_identity() {
+        const HELIX: u64 = 0x0400_0000_0000_072c;
+        let frame = 100;
+        let leases = ProjectileLeases::new(0, frame, [HELIX]).unwrap();
+        let entity = leases.entity(HELIX, frame, 0).unwrap();
+        let shot = ShotEvent {
+            entity: 7,
+            frame,
+            graph: 1,
+            instance: 1,
+            raw_state: 2,
+            time_ms: 2000,
+            activation: 3,
+            activation_ms: 2000,
+            ordinal: 0,
+        };
+        let mut tracker = OwnerProjectiles::new(7, leases);
+        let token = tracker
+            .admit_with_report_policy(shot, HELIX, 100, true)
+            .unwrap();
+        assert_eq!(tracker.original_entity(token), Some(entity));
+        assert!(
+            tracker
+                .admit_with_report_policy(shot, HELIX, 100, true)
+                .is_none()
+        );
+        assert!(tracker.advance(frame + UNREPORTED_TICKS).is_empty());
+        tracker.owner_sent(1, frame + 1, |_, _| Some((3, 2000)), |_, _| true);
+        assert!(tracker.advance(frame + UNREPORTED_TICKS).is_empty());
+        tracker.owner_arrival(1, false);
+        assert!(tracker.advance(frame + UNREPORTED_TICKS).is_empty());
+        tracker.owner_sent(2, frame + 2, |_, _| Some((3, 2000)), |_, _| true);
+        tracker.owner_arrival(2, true);
+        assert_eq!(
+            tracker.advance(frame + UNREPORTED_TICKS),
+            [ProjectileDelivery::Confirm {
+                token,
+                entity,
+                definition: HELIX,
+            }]
+        );
+        tracker.flight_ended(token, 40, frame + 40, false);
+        assert!(tracker.advance(frame + 42).is_empty());
+        tracker.create_arrived(token, entity);
+        assert_eq!(
+            tracker.advance(frame + 42),
+            [ProjectileDelivery::Destroy {
+                token,
+                entity,
+                explosion_frame: None,
+            },]
+        );
+        assert!(!tracker.contains(token));
+        assert!(tracker.advance(frame + 43).is_empty());
     }
 }

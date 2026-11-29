@@ -345,6 +345,9 @@ pub struct FlightEnd {
     pub point: Vec3,
     /// The directly contacted actor, if the flight ended against one.
     pub contact: Option<u32>,
+    /// The static surface normal at a world contact. Actors, sticks and
+    /// expiry ends carry no authored surface, so they report `None`.
+    pub normal: Option<Vec3>,
     pub travelled: f64,
     pub impacts: Vec<Impact>,
     pub expired: bool,
@@ -584,6 +587,7 @@ impl ProjectileFlight {
                     impacts,
                     false,
                     stuck.anchor.map(|(entity, _)| entity),
+                    None,
                 )));
             }
             self.stuck = Some(stuck);
@@ -724,7 +728,7 @@ impl ProjectileFlight {
                 } else {
                     Vec::new()
                 };
-                return Ok(Segment::Ended(self.finish(impacts, true, None)));
+                return Ok(Segment::Ended(self.finish(impacts, true, None, None)));
             }
             return Ok(Segment::Complete);
         };
@@ -848,10 +852,17 @@ impl ProjectileFlight {
         self.position = point;
         self.distance_travelled += distance;
         self.travelled += spent;
+        // Only a world contact owns a surface; an actor end reports the actor
+        // identity and leaves the surface to the contact point.
+        let wall_normal = target
+            .is_none()
+            .then(|| wall_hit.and_then(|hit| hit.normal))
+            .flatten();
         Ok(Segment::Ended(self.finish(
             impacts,
             false,
             target.map(|(entity, _)| entity),
+            wall_normal,
         )))
     }
 
@@ -926,11 +937,18 @@ impl ProjectileFlight {
         Ok(impacts)
     }
 
-    fn finish(&mut self, impacts: Vec<Impact>, expired: bool, contact: Option<u32>) -> FlightEnd {
+    fn finish(
+        &mut self,
+        impacts: Vec<Impact>,
+        expired: bool,
+        contact: Option<u32>,
+        normal: Option<Vec3>,
+    ) -> FlightEnd {
         self.ended = true;
         FlightEnd {
             point: self.position,
             contact,
+            normal,
             travelled: self.travelled,
             impacts,
             expired,
