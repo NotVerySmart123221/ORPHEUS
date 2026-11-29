@@ -1554,7 +1554,7 @@ impl RoomSimulation {
                 .world
                 .get_mut::<BotState>(entity)
                 .expect("live bot handle");
-            if state.enemy.is_none() && state.stock_script.is_none() {
+            if state.enemy.is_none() && state.stock_script.is_none() && !state.bot.spawn.hero_body {
                 state.stock_script = stock_bot::StockBotScript::start(
                     &catalog,
                     &state.bot,

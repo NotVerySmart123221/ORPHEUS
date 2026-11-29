@@ -89,6 +89,7 @@ pub struct BotSpawn {
     pub(crate) placement_graphs: Vec<u64>,
     pub route: Vec<[f64; 3]>,
     initial_index: i64,
+    pub hero_body: bool,
 }
 
 #[derive(Debug, Default)]
@@ -147,6 +148,7 @@ impl BotCatalog {
                     placement_graphs,
                     route,
                     initial_index: row.vars.index,
+                    hero_body: false,
                 }));
             }
             maps.insert(guid(&map)?, spawns);
@@ -456,6 +458,7 @@ impl Bot {
                 placement_graphs: Vec::new(),
                 route: Vec::new(),
                 initial_index: 0,
+                hero_body: false,
             }),
             walk,
         );
@@ -490,6 +493,7 @@ impl Bot {
                 placement_graphs: Vec::new(),
                 route: Vec::new(),
                 initial_index: 0,
+                hero_body: false,
             }),
             BotWalk::default(),
         );
@@ -522,6 +526,7 @@ impl Bot {
                 placement_graphs: Vec::new(),
                 route: Vec::new(),
                 initial_index: 0,
+                hero_body: true,
             }),
             walk,
         );
@@ -2142,6 +2147,7 @@ mod tests {
                 placement_graphs: Vec::new(),
                 route: vec![[0.0; 3], target],
                 initial_index: 0,
+                hero_body: false,
             }),
             BotWalk::from_mover(4.5, 1.0, 15.0),
         )

@@ -230,7 +230,17 @@ pub fn bot_create(bot: &Bot, vitals: Option<&crate::vitals::Vitals>) -> io::Resu
         crate::vitals::Vitals::component,
     );
     let team = bot_filter_component(bot.spawn.team, bot.dead)?;
-    let mut definition = Create::new(bot.spawn.body, vec![pools, team]);
+    let mut components = vec![pools, team];
+    if bot.spawn.hero_body {
+        components.push(fields(
+            123,
+            vec![Some(crate::world::ComponentValue::Id(bot.spawn.hero))],
+        ));
+    }
+    let mut definition = Create::new(bot.spawn.body, components);
+    if bot.spawn.hero_body {
+        definition.skin = crate::world::SkinTheme::default();
+    }
     definition.position = bot.position.map(|position| position as f32);
     definition.rotation = yaw_rotation(bot.yaw.round_ties_even());
     Ok(create(bot.entity, definition))
