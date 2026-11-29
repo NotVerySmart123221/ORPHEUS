@@ -899,6 +899,7 @@ pub(super) fn normal_encounter_first_reaper_finishes_intro_and_pursues_live_defe
                     node: Some(7),
                 }),
                 impact_spawn: None,
+                mine: None,
                 presentation: None,
             });
             launches += 1;

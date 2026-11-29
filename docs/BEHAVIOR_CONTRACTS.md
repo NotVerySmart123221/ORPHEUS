@@ -2,6 +2,12 @@
 
 ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross-language consumers compare Python (`main`) and Rust (`rust`) through production code paths. Rust-only regression contracts identify their narrower scope explicitly. Public fixtures use synthetic inputs.
 
+The Rust [Venom Mine handoff fixture](../fixtures/behavior/venom-mine-handoff-v1.json)
+pins the supported hostile scan and instance-local result bindings across
+renumbered graphs. The server rejects different filters or mismatched scopes
+instead of replacing them with its own targeting policy. The room regression
+checks second-peer poison feedback and adjacent-tick damage settlement.
+
 The Rust [custom-room creation contract](../fixtures/behavior/custom-room-create-v1.json) compares 104319 default room settings, roster, and leave message bodies against the Python reference using a synthetic player and room.
 
 The Rust-only [custom-room edit contract](../fixtures/behavior/custom-room-edits-v1.json) exercises the encrypted 104319 lobby connection. It checks account and slot validation, automatic seating, room and team names, and a multipart save with an ordered hero override. It verifies the previous settings remain visible during upload and checks both a preset refresh and an update within the same preset.

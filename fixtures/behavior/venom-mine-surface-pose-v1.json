@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "case_id": "venom-mine-surface-pose-v1",
+  "target_build": 104319,
+  "source": "Synthetic floor and wall contacts reached by the authored throw",
+  "evidence": "synthetic-reference",
+  "client_acceptance": "pending",
+  "expected": {
+    "floor_aim_yaw_body": [0, 0, 0],
+    "wall_aim_yaw_body": [0, -32768, 16384],
+    "transform_quaternion": [0, 0, 0, 1]
+  }
+}

@@ -2762,6 +2762,7 @@ pub(super) fn flight_fixture(owner: BodyId, speed: f64) -> AdmittedFlight {
         stun: None,
         hit_effect: None,
         impact_spawn: None,
+        mine: None,
         presentation: None,
     }
 }
@@ -2935,6 +2936,112 @@ fn projectile_stun_applies_only_to_surviving_hits_and_expires_exclusively() {
         assert!(!bot.is_stunned(1050));
         assert_eq!(state(&room, unhit).unwrap().bot.is_stunned(1001), !visible);
     }
+}
+
+#[test]
+fn a_thrown_mine_deploys_on_world_contact_and_expires_silently() {
+    use crate::game_combat::impact_mine::{ActorSpawn, tests::RELOCATED};
+    use crate::mover_settings::MoverCatalog;
+
+    let bots = fixture_bots();
+    let mut room = RoomSimulation::new(bots).unwrap();
+    let ground = fixture_ground();
+    let movers = MoverCatalog::default();
+    let queries = BotQueries::new(false, &movers, &ground, None);
+    let owner = BodyId {
+        entity: 0xa000_0101,
+        generation: 1,
+    };
+    let spawn = || ActorSpawn {
+        definition: RELOCATED.deploy_definition,
+        script: RELOCATED.deploy_script,
+        contract: RELOCATED,
+    };
+    // One admitted step covers one tick of travel; at retail mine speed that
+    // clears the plane at x = -1 with margin.
+    let contract_ballistics = || ProjectileBallistics {
+        speed: 100.0,
+        lifetime: 1.0,
+        max_distance: None,
+        terrain_rebound: None,
+        terrain_radius: 0.0,
+        radius: 0.0,
+        definition: None,
+        direct: None,
+        blast: None,
+    };
+
+    // Into the plane at x = -1: the world hit deploys the actor and the
+    // shot ends without an impact outcome.
+    let mut landing = flight_fixture(owner, 100.0);
+    landing.impact_spawn = Some(crate::game_projectiles::ImpactSpawn {
+        definition: RELOCATED.deploy_definition,
+        on_spawn_graph: Some(0x0580_0000_0000_0102),
+    });
+    landing.mine = Some(spawn());
+    landing.flight = ProjectileFlight::new(
+        contract_ballistics(),
+        [0.0, 1.0, 0.25],
+        [-1.0, 0.0, 0.0],
+        None,
+    )
+    .unwrap();
+    let (outcomes, hits) = room
+        .advance_projectiles(&queries, 7, owner, vec![landing], FIXTURE_CONTEXT, |_| true)
+        .unwrap();
+    assert!(
+        hits.is_empty(),
+        "the thrown mine never detonates on contact"
+    );
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                FlightOutcome::Handoff(..),
+                FlightOutcome::Ended { impact: true, .. }
+            ]
+        ),
+        "the flight reports a world impact for retirement, without contact damage"
+    );
+    let mines = room.live_mines();
+    assert_eq!(mines.len(), 1, "the world contact deploys the actor");
+    assert_eq!(mines[0].definition, RELOCATED.deploy_definition);
+    assert_eq!(mines[0].script, RELOCATED.deploy_script);
+    assert_eq!(mines[0].owner, owner.entity);
+    assert_eq!(mines[0].team, FIXTURE_CONTEXT.team);
+    assert_eq!(mines[0].position[1], 1.0);
+    assert_eq!(mines[0].position[2], 0.25);
+    assert!(
+        (mines[0].position[0] + 1.0).abs() <= 0.021,
+        "the landing position rides the surface offset: {:?}",
+        mines[0].position
+    );
+
+    // Away from geometry: the same contract lands "gone" on lifetime expiry,
+    // with no actor deployed and no impact outcome.
+    let mut expiry = flight_fixture(owner, 100.0);
+    expiry.impact_spawn = Some(crate::game_projectiles::ImpactSpawn {
+        definition: RELOCATED.deploy_definition,
+        on_spawn_graph: Some(0x0580_0000_0000_0102),
+    });
+    expiry.mine = Some(spawn());
+    let fuse = ProjectileBallistics {
+        lifetime: 0.016,
+        ..contract_ballistics()
+    };
+    expiry.flight = ProjectileFlight::new(fuse, [0.0, 1.0, 0.25], [1.0, 0.0, 0.0], None).unwrap();
+    let (outcomes, hits) = room
+        .advance_projectiles(&queries, 8, owner, vec![expiry], FIXTURE_CONTEXT, |_| true)
+        .unwrap();
+    assert!(hits.is_empty());
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [FlightOutcome::Ended { impact: false, .. }]
+        ),
+        "expiry lands silently like the accepted reference lane"
+    );
+    assert_eq!(room.live_mines().len(), 1, "expiry deploys nothing");
 }
 
 pub(super) fn fixture_ground() -> crate::collision_scene::CollisionScene {
@@ -4682,6 +4789,7 @@ fn live_room_interactive_props_authored_blast_breakables_and_pvp_objective() {
                 stun: None,
                 hit_effect: None,
                 impact_spawn: None,
+                mine: None,
                 presentation: None,
             }],
             ShotContext {

@@ -644,6 +644,8 @@ impl RoomSimulation {
         }
         let owner = state.owner;
         let id = state.id;
+        // A replaced or removed body retires the mines it deployed.
+        self.mines.retire_body(id.entity);
         if self.players_by_wire.get(&id.entity).copied() == Some(handle.entity) {
             self.players_by_wire.shift_remove(&id.entity);
             self.scripted_health

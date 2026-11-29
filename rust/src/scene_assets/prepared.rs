@@ -83,6 +83,11 @@ impl PreparedScene {
     }
 
     #[cfg(test)]
+    pub(crate) fn fixture_set_combat_rays(&mut self, rays: Arc<CollisionScene>) {
+        self.combat_rays = rays;
+    }
+
+    #[cfg(test)]
     pub(crate) fn fixture_set_combat_voice(&mut self, catalog: CombatVoiceCatalog) {
         self.simulation.set_combat_voice(Arc::new(catalog));
     }

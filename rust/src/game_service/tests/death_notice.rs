@@ -9,6 +9,127 @@ use crate::{
 };
 use serde::Deserialize;
 
+#[test]
+fn mine_poison_routes_only_to_the_second_peer_once_per_tick() {
+    use crate::{
+        contact_world::ContactWorld, game_heroes::SOLDIER, mover::Mover,
+        mover_settings::MoverSettings,
+    };
+    let heroes = HeroCatalog::from_json(&serde_json::json!({
+        format!("0x{SOLDIER:016X}"): {"name":"Fixture", "class":"Damage", "body":"0x0400000000000001"}
+    }).to_string()).unwrap();
+    let mut scene = PreparedScene::fixture_for_owner_admission(heroes);
+    let (factory, _) = fixture_body_factory();
+    scene.owner_body_factory = Some(Arc::new(move |_, spawn, setup| {
+        Ok(Some(Box::new(factory.start_with_setup(spawn, setup)?)))
+    }));
+    let card = PlayerCard::default();
+    let mut players = Vec::new();
+    let mut members = IndexMap::new();
+    let mut bodies = Vec::new();
+    for slot in 0..2 {
+        let entity = player_entity(slot);
+        let team = slot as u8;
+        let viewer = PlayerAppearance {
+            entity,
+            slot: i8::try_from(slot).unwrap(),
+            team,
+            card: &card,
+        };
+        let mut peer = Peer::new(entity);
+        peer.world.start(&scene, &viewer, FIRST_TICK).unwrap();
+        let mut sequence = 0;
+        while !peer.world.identity_ready(entity) || !peer.world.identity_ready(GAME_MODE_ENTITY) {
+            assert!(sequence < 8);
+            acknowledge_world_frame(&mut peer, &mut sequence);
+        }
+        peer.world.present(&scene, FIRST_TICK).unwrap();
+        let body = pick_body(&mut peer, &mut scene, &viewer, SOLDIER);
+        scene.simulation_mut().player_body_mut(body).unwrap().mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [slot as f64 * 2.0, 0.0, 2.0],
+            0,
+            0x18,
+        )
+        .unwrap();
+        bodies.push(body);
+        let mut info = player().pop().unwrap();
+        info.team = team;
+        players.push(Player {
+            info,
+            entity,
+            gone: false,
+            room_slot: None,
+        });
+        members.insert(
+            slot as u32 + 1,
+            RoomMember {
+                slot,
+                peer: Some(peer),
+            },
+        );
+    }
+    let start = FIRST_TICK + 1;
+    scene
+        .simulation_mut()
+        .fixture_deploy_mine(bodies[1], [0.0, 0.5, 2.0], start);
+    let mut room = Room {
+        map: scene.map().clone(),
+        players,
+        members,
+        world: Some(RoomWorld {
+            scene: Box::new(scene),
+            cards: vec![card; 2],
+            patrol: PatrolScript::load().unwrap(),
+            patrol_generation: 0,
+        }),
+        debug_control: room::RoomDebugControl::new(FIRST_TICK, Duration::ZERO),
+        injection: None,
+    };
+    let health = |room: &Room| {
+        room.world
+            .as_ref()
+            .unwrap()
+            .scene
+            .simulation()
+            .player_body(bodies[0])
+            .unwrap()
+            .vitals()
+            .unwrap()
+            .total()
+    };
+    let initial = health(&room);
+    for (tick, loss) in [
+        (start, 1.0),
+        (start, 1.0),
+        (start + 1, 2.0),
+        (start + 1, 2.0),
+    ] {
+        room.advance_mines(tick, Duration::ZERO).unwrap();
+        assert_eq!(initial - health(&room), loss);
+        let notices = |key| {
+            room.members[&key]
+                .peer
+                .as_ref()
+                .unwrap()
+                .pending_combat_notices()
+        };
+        assert_eq!(notices(1).count(), 0, "first peer is not the shooter");
+        let dealt: f64 = notices(2)
+            .filter_map(|notice| match notice {
+                CombatNotice::Hit { target, dealt, .. } if *target == bodies[0].entity => {
+                    Some(*dealt)
+                }
+                _ => None,
+            })
+            .sum();
+        // The normal hit-audio gate suppresses the adjacent duplicate notice;
+        // it must not suppress the second health settlement.
+        assert_eq!(dealt, 1.0, "only the second peer receives hit feedback");
+    }
+}
+
 pub(super) fn acknowledge_world_frame(peer: &mut Peer, sequence: &mut u32) {
     *sequence += 1;
     peer.world

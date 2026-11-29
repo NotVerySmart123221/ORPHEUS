@@ -69,6 +69,7 @@ pub(super) enum Delivery {
         token: ProjectileToken,
     },
     BioticCreate,
+    MineActor,
     BioticFrame {
         last: u32,
     },
@@ -160,6 +161,9 @@ impl WorldDelivery {
             last_sent_remote_movement: None,
             gate: None,
             next_biotic_view: FIRST_BIOTIC_VIEW,
+            mine_seen: HashMap::new(),
+            mine_owner_handoffs: HashMap::new(),
+            mine_observer_handoffs: HashMap::new(),
         }
     }
 
@@ -231,6 +235,13 @@ impl WorldDelivery {
 
     pub(crate) fn world_started(&self) -> bool {
         self.started.is_some()
+    }
+
+    /// Advance the controller stream cursors as a delivered admission chunk
+    /// would. Test lanes use it to reach the same viewer state.
+    #[cfg(test)]
+    pub(crate) fn set_controller_data(&mut self, frame: u32) {
+        self.controller.set_latest_data_for_test(frame);
     }
 
     pub(crate) fn spawned_body(&self) -> Option<u32> {
@@ -632,6 +643,7 @@ impl WorldDelivery {
                 .biotic_views
                 .get(&entity)
                 .is_some_and(|view| !view.retiring && !view.created),
+            Delivery::MineActor => true,
             Delivery::BioticFrame { last } => self.biotic_views.get(&entity).is_some_and(|view| {
                 !view.retiring
                     && view.stream.latest_data() == last
@@ -857,6 +869,7 @@ impl WorldDelivery {
                             .expect("current field view")
                             .created = true;
                     }
+                    (true, Delivery::MineActor) => {}
                     (true, Delivery::BioticFrame { last }) => {
                         self.biotic_views
                             .get_mut(&record.update.entity)
@@ -1259,7 +1272,7 @@ impl WorldDelivery {
         Ok(sent)
     }
 
-    fn prepare_body_updates(&mut self, simulation: &mut RoomSimulation) {
+    pub(super) fn prepare_body_updates(&mut self, simulation: &mut RoomSimulation) {
         // A split input gap can update physics history immediately. The owner
         // VM and health publish only after the queued command completes.
         if matches!(
@@ -2822,6 +2835,97 @@ impl WorldDelivery {
         Ok((!pulses.is_empty()).then_some((id, pulses)))
     }
 
+    /// Reconcile the deployed Venom Mines for this viewer: every live actor
+    /// this connection has not been shown yet gets the accepted create — the
+    /// landing position rides the movement block (channel 4), the create
+    /// carries no components, and the team tag follows as the comp-26
+    /// update — and every seen actor that left the room is destroyed, like
+    /// the reference lane's per-viewer delivery pass.
+    pub(crate) fn sync_mines(&mut self, simulation: &RoomSimulation) -> io::Result<()> {
+        if !self.can_handle_game_message() {
+            return Ok(());
+        }
+        let mut live = Vec::new();
+        for mine in simulation.live_mines() {
+            live.push(mine.entity);
+            if self.mine_seen.contains_key(&mine.entity) {
+                continue;
+            }
+            let entity = if let Some(&(token, wire)) = self.mine_owner_handoffs.get(&mine.entity) {
+                let active = self
+                    .body_script
+                    .as_ref()
+                    .and_then(|body| body.projectiles.as_ref())
+                    .is_some_and(|tracker| tracker.contains(token));
+                if active || self.projectile_destroys.contains_key(&wire) {
+                    continue;
+                }
+                wire
+            } else if let Some(&(batch, wire)) = self.mine_observer_handoffs.get(&mine.entity) {
+                if self.observed_projectiles.contains(batch) {
+                    continue;
+                }
+                wire
+            } else {
+                mine.entity
+            };
+            let team = crate::match_scene::team_bit(mine.team)
+                .map_err(|error| invalid(error.to_string()))?;
+            let mut create = Create::new(mine.definition, Vec::new());
+            create.skin = mine.skin;
+            create.position = mine.position.map(|axis| axis as f32);
+            let (yaw, body_pitch) = crate::game_combat::mine_room::surface_angles(mine.normal);
+            create.movement = Some(Movement {
+                position: mine.position,
+                yaw,
+                body_pitch,
+                ..Movement::default()
+            });
+            self.push(Record {
+                update: EntityUpdate {
+                    entity,
+                    operation: Some(Operation::Create(Box::new(create))),
+                    ..EntityUpdate::default()
+                },
+                delivery: Delivery::MineActor,
+            });
+            self.push(Record {
+                update: EntityUpdate {
+                    entity,
+                    operation: Some(Operation::Update(vec![WorldComponent {
+                        index: 26,
+                        fields: vec![Some(crate::world::ComponentValue::Id(team))],
+                    }])),
+                    ..EntityUpdate::default()
+                },
+                delivery: Delivery::MineActor,
+            });
+            self.mine_seen.insert(mine.entity, entity);
+        }
+        let gone = self
+            .mine_seen
+            .keys()
+            .copied()
+            .filter(|entity| !live.contains(entity))
+            .collect::<Vec<_>>();
+        for entity in gone {
+            let entity = self.mine_seen.remove(&entity).expect("seen mine");
+            self.push(Record {
+                update: EntityUpdate {
+                    entity,
+                    operation: Some(Operation::Destroy),
+                    ..EntityUpdate::default()
+                },
+                delivery: Delivery::MineActor,
+            });
+        }
+        self.mine_owner_handoffs
+            .retain(|actor, _| live.contains(actor));
+        self.mine_observer_handoffs
+            .retain(|actor, _| live.contains(actor));
+        Ok(())
+    }
+
     fn retire_biotic_views(&mut self, keep: impl Fn(&BioticView) -> bool) {
         for (&entity, view) in &mut self.biotic_views {
             if !view.retiring && !keep(view) {
@@ -2965,6 +3069,11 @@ impl WorldDelivery {
                     projectiles.flight_ended(token, travelled, tick, impact);
                 }
                 FlightOutcome::Failed(token) => projectiles.cancel(token, &mut deliveries),
+                FlightOutcome::Handoff(token, actor) => {
+                    if let Some(wire) = projectiles.original_entity(token) {
+                        self.mine_owner_handoffs.insert(actor, (token, wire));
+                    }
+                }
             }
         }
         deliveries.extend(projectiles.advance(tick));
