@@ -512,3 +512,226 @@ fn prepared_wrecking_ball_fireball_swings_into_enemy_for_damage_and_knockback() 
         "Fireball impact must knock the enemy bot back (moved={bot_moved:.3}m)"
     );
 }
+
+#[test]
+#[ignore = "requires stock 104319 Practice Range, Wrecking Ball graphs and collision"]
+fn prepared_wrecking_ball_grapple_detaches_on_jump_and_regrapples_after_cooldown() {
+    let assets = SceneAssets::load(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let hero = scene
+        .heroes()
+        .get(crate::game_heroes::WRECKING_BALL)
+        .unwrap()
+        .clone();
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let (mut world, id, mut tick) =
+        select_practice_hero(&mut scene, &viewer, hero.guid, &mut GameEgress::default());
+    let patrol = PatrolScript::load().unwrap();
+    let roll_button = crate::script_runtime::held_button_mask(35).unwrap();
+    let jump_button = crate::commands::JUMP;
+    let bot = BOT_ENTITY + 7;
+    let [bx, by, bz] = scene.simulation_mut().body_mut(bot).unwrap().position;
+    let start_pos = [bx, by, bz + 3.0];
+    let eye = [start_pos[0], start_pos[1] + 1.4, start_pos[2]];
+    let grapple_pitch = -0x0400_i32;
+    let mut grapple_yaw = 0i32;
+    let mut best_dist = 0.0_f64;
+    for k in 0..32 {
+        let yaw = k * 0x0800;
+        let dir = crate::game_hitscan::direction_for_angles(yaw, grapple_pitch);
+        if let Ok(Some(hit)) =
+            scene
+                .test_combat_rays()
+                .cast_ray(eye, dir, 18.0, crate::scene_assets::MOVER_CATEGORY)
+        {
+            if (8.0..=17.0).contains(&hit.distance) && hit.distance > best_dist {
+                best_dist = hit.distance;
+                grapple_yaw = yaw;
+            }
+        }
+    }
+    assert!(best_dist >= 8.0, "expected a grappleable wall in the plaza");
+    let plaza_mover = scene
+        .player_spawn_mover_at(hero.body, viewer.team, start_pos, grapple_yaw)
+        .unwrap();
+    scene.simulation_mut().player_body_mut(id).unwrap().mover = plaza_mover;
+
+    // 1st grapple: hold RMB at 490..560, press Space (Jump) at 525 while STILL holding RMB.
+    // Must detach immediately on Jump even though RMB stays held!
+    // 2nd grapple: after 5s cooldown expires (around step 525 + 320 = 845), hold RMB at 880..930,
+    // then release RMB at 930. Must re-attach cleanly (m_EF3C5C73 resets var 59 before m_B969AFC9)
+    // and detach on RMB release!
+    let mut first_attached = false;
+    let mut first_detached_on_jump = false;
+    let mut second_attached = false;
+    let mut second_detached_on_release = false;
+
+    for step in 0..970 {
+        tick += 1;
+        scene.simulation_mut().prepare_movement_frame(tick).unwrap();
+        scene.simulation_mut().prepare_spatial_frame(tick).unwrap();
+        let buttons = if step == 70 {
+            roll_button
+        } else if (490..560).contains(&step) {
+            if (525..529).contains(&step) {
+                SECONDARY | jump_button
+            } else {
+                SECONDARY
+            }
+        } else if (880..930).contains(&step) {
+            SECONDARY
+        } else {
+            0
+        };
+        world.queue_commands(
+            tick,
+            &[Command {
+                frame: tick,
+                yaw: grapple_yaw,
+                pitch: grapple_pitch,
+                buttons,
+                ..Default::default()
+            }],
+        );
+        world
+            .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+            .unwrap();
+        scene.step_bots(tick, &patrol).unwrap();
+        let (room, queries) = scene.bot_simulation();
+        room.finish_tick(&queries, tick, TICK_PERIOD * tick)
+            .unwrap();
+        let body = scene.simulation().player_body(id).unwrap();
+        let rt = body
+            .runtime
+            .as_ref()
+            .expect("WB owner runtime must stay attached");
+        let tethered = rt.active_tether().is_some();
+        if (490..525).contains(&step) && tethered {
+            first_attached = true;
+        }
+        if (526..560).contains(&step) && first_attached && !tethered {
+            first_detached_on_jump = true;
+        }
+        if (880..930).contains(&step) && tethered {
+            second_attached = true;
+        }
+        if (931..970).contains(&step) && second_attached && !tethered {
+            second_detached_on_release = true;
+        }
+    }
+    assert!(first_attached, "1st grapple must attach to wall");
+    assert!(
+        first_detached_on_jump,
+        "pressing Jump (Space) while holding RMB must detach grapple via m_9A855ABA"
+    );
+    assert!(
+        second_attached,
+        "2nd grapple after cooldown must attach cleanly without stale var[59] abort"
+    );
+    assert!(
+        second_detached_on_release,
+        "2nd grapple must detach cleanly on RMB release"
+    );
+}
+
+#[test]
+#[ignore = "requires stock 104319 Practice Range, Wrecking Ball graphs and collision"]
+fn prepared_wrecking_ball_adaptive_shield_count_stays_stable_in_crab_and_ball_forms() {
+    let assets = SceneAssets::load(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let hero = scene
+        .heroes()
+        .get(crate::game_heroes::WRECKING_BALL)
+        .unwrap()
+        .clone();
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let (mut world, id, mut tick) =
+        select_practice_hero(&mut scene, &viewer, hero.guid, &mut GameEgress::default());
+    let patrol = PatrolScript::load().unwrap();
+    let roll_button = crate::script_runtime::held_button_mask(35).unwrap();
+    let shield_button = crate::script_runtime::held_button_mask(36).unwrap();
+    let bot = BOT_ENTITY + 7;
+    let [bx, by, bz] = scene.simulation_mut().body_mut(bot).unwrap().position;
+    let start_pos = [bx, by, bz + 3.0];
+    let plaza_mover = scene
+        .player_spawn_mover_at(hero.body, viewer.team, start_pos, 0x8000)
+        .unwrap();
+    scene.simulation_mut().player_body_mut(id).unwrap().mover = plaza_mover;
+
+    let mut crab_counts = Vec::new();
+    let mut ball_counts = Vec::new();
+    let mut post_expiry_counts = Vec::new();
+    let mut peak_hp = 0.0_f64;
+
+    for step in 0..760 {
+        tick += 1;
+        scene.simulation_mut().prepare_movement_frame(tick).unwrap();
+        scene.simulation_mut().prepare_spatial_frame(tick).unwrap();
+        let buttons = if step == 40 {
+            roll_button
+        } else if (90..94).contains(&step) {
+            shield_button
+        } else {
+            0
+        };
+        world.queue_commands(
+            tick,
+            &[Command {
+                frame: tick,
+                yaw: 0x8000,
+                pitch: 0,
+                buttons,
+                ..Default::default()
+            }],
+        );
+        world
+            .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+            .unwrap();
+        scene.step_bots(tick, &patrol).unwrap();
+        let (room, queries) = scene.bot_simulation();
+        room.finish_tick(&queries, tick, TICK_PERIOD * tick)
+            .unwrap();
+        let body = scene.simulation().player_body(id).unwrap();
+        peak_hp = peak_hp.max(body.vitals().unwrap().total());
+        let snap = body.runtime.as_ref().unwrap().snapshot().unwrap();
+        let g1566 = snap.instances.values().find(|i| i.graph == 0x1566).unwrap();
+        let count = match g1566.variables.get(&11) {
+            Some(ScriptValue::Integer(n)) => *n,
+            other => panic!("step {step}: unexpected 0x1566 var[11] = {other:?}"),
+        };
+        if (5..35).contains(&step) {
+            crab_counts.push(count);
+        } else if (55..85).contains(&step) {
+            ball_counts.push(count);
+        } else if (680..740).contains(&step) {
+            post_expiry_counts.push(count);
+        }
+    }
+    assert!(
+        crab_counts.iter().all(|&c| c >= 1) && crab_counts.windows(2).all(|w| w[0] == w[1]),
+        "Crab form 0x1566 var[11] must stay constant >= 1 without flickering: {crab_counts:?}"
+    );
+    assert!(
+        ball_counts.iter().all(|&c| c >= 1) && ball_counts.windows(2).all(|w| w[0] == w[1]),
+        "Ball form 0x1566 var[11] must stay constant >= 1 without flickering: {ball_counts:?}"
+    );
+    assert!(
+        peak_hp >= 775.0,
+        "Adaptive Shield near enemy bot must grant >= 175 temporary shield (peak_hp={peak_hp})"
+    );
+    assert!(
+        post_expiry_counts.iter().all(|&c| c >= 1)
+            && post_expiry_counts.windows(2).all(|w| w[0] == w[1]),
+        "Post-expiry 0x1566 var[11] must resume cleanly without flickering: {post_expiry_counts:?}"
+    );
+}

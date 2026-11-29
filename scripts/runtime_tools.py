@@ -32,10 +32,38 @@ def _build_sdk() -> str:
     sdks = subprocess.check_output([dotnet, "--list-sdks"], text=True)
     if not any(int(major) >= 8 for major in re.findall(r"^(\d+)\.", sdks, re.MULTILINE)):
         raise RuntimeError(
-            "Install the x64 .NET 8 SDK (or newer) and put its dotnet.exe first on PATH. "
-            "The host on PATH reports no suitable SDK. DataTool also runs on the x64 .NET 6 runtime."
+            "Install the x64 .NET 8 SDK (or newer) and put its dotnet.exe first on PATH "
+            "(e.g. `winget install Microsoft.DotNet.SDK.8`, then reopen your terminal). "
+            "The host on PATH reports no suitable SDK."
         )
     return dotnet
+
+
+def preflight_host_tools(*, require_cargo: bool = True) -> None:
+    """Validate required Windows extraction and packing tools upfront before cloning or building."""
+    if os.name != "nt":
+        raise RuntimeError("The local 104319 extraction tools require Windows.")
+    missing: list[str] = []
+    if shutil.which("git") is None:
+        missing.append("- Git (`winget install Git.Git`)")
+    dotnet = shutil.which("dotnet")
+    if dotnet is None:
+        missing.append("- x64 .NET 8 SDK (`winget install Microsoft.DotNet.SDK.8`)")
+    else:
+        try:
+            sdks = subprocess.check_output([dotnet, "--list-sdks"], text=True)
+        except (OSError, subprocess.SubprocessError):
+            sdks = ""
+        if not any(int(major) >= 8 for major in re.findall(r"^(\d+)\.", sdks, re.MULTILINE)):
+            missing.append("- x64 .NET 8 SDK (`winget install Microsoft.DotNet.SDK.8` — dotnet on PATH has no SDK 8+)")
+    if require_cargo and shutil.which("cargo") is None:
+        missing.append("- Rust / Cargo >= 1.85 (`winget install Rustlang.Rustup` or https://rustup.rs/)")
+    if missing:
+        raise RuntimeError(
+            "Missing required host tools for building the runtime pack:\n"
+            + "\n".join(missing)
+            + "\nInstall the missing tool(s), reopen your terminal so PATH refreshes, and re-run."
+        )
 
 
 def _msbuild_environment() -> dict[str, str]:

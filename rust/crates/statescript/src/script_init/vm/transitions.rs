@@ -1742,6 +1742,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     let cfg = field(&node.fields, name);
                     !cfg.is_null() && field(cfg, "m_value").as_i64() != Some(0)
                 });
+            let locks_aim = field(&node.fields, "m_93CDFD2F").as_u64() == Some(1);
             let accepted = if captured_aim_lock_shape(node) {
                 let mut degrees = [0.0; 2];
                 for (out, name) in degrees.iter_mut().zip(["m_A53161C8", "m_AB37A892"]) {
@@ -1763,9 +1764,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     };
                 }
                 self.world.set_captured_aim_lock(site, Some(degrees))
-            } else if is_cone_clamp && self.world.admits_generic_player_runtime(site) {
-                // Cone-limited aim (`0x0D06:81` Rocket Punch ±60° yaw / ±30° pitch) must
-                // link in `CinematicAim` without hard-locking server `mover.cinematic_aim`.
+            } else if (!locks_aim || is_cone_clamp)
+                && self.world.admits_generic_player_runtime(site)
+            {
+                // Cone-limited (`0x0D06:81`) or non-locking (`m_93CDFD2F == 0`, e.g. D.Va `0x026A:17`)
+                // aim states link in `CinematicAim` without hard-locking server `mover.cinematic_aim`.
                 true
             } else {
                 self.world.set_cinematic_aim_lock(site, true)
@@ -1795,9 +1798,12 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     let cfg = field(&node.fields, name);
                     !cfg.is_null() && field(cfg, "m_value").as_i64() != Some(0)
                 });
+            let locks_aim = field(&node.fields, "m_93CDFD2F").as_u64() == Some(1);
             if captured_aim_lock_shape(node) {
                 self.world.set_captured_aim_lock(site, None);
-            } else if !(is_cone_clamp && self.world.admits_generic_player_runtime(site)) {
+            } else if !((!locks_aim || is_cone_clamp)
+                && self.world.admits_generic_player_runtime(site))
+            {
                 self.world.set_cinematic_aim_lock(site, false);
             }
         }
@@ -1938,6 +1944,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.machine
                     .movement_modifiers
                     .retain(|entry, _| entry.instance != key.instance || entry.state != key.raw);
+                self.machine
+                    .direction_modifiers
+                    .retain(|entry, _| entry.instance != key.instance || entry.state != key.raw);
                 self.machine.mover_overrides.remove(&key);
             }
             StateKind::MovementSample { .. } => {
@@ -2067,6 +2076,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         if matches!(
             kind,
             StateKind::TrackedTargets
+                | StateKind::GenericTrackedTargets
                 | StateKind::TrackEntities { .. }
                 | StateKind::ViewTargets { .. }
         ) {
@@ -2465,6 +2475,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             self.machine.snapshot.instances.shift_remove(&id);
             self.machine
                 .movement_modifiers
+                .retain(|key, _| key.instance != id);
+            self.machine
+                .direction_modifiers
                 .retain(|key, _| key.instance != id);
             self.machine
                 .mover_overrides

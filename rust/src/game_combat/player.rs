@@ -359,6 +359,13 @@ impl PlayerBodyState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PlayerSpawnVoice {
+    None,
+    HeroSelect,
+    Respawn,
+}
+
 impl RoomSimulation {
     pub(crate) fn advance_player_fields(
         &mut self,
@@ -387,24 +394,34 @@ impl RoomSimulation {
         self.protected_hero = protected;
     }
 
+    #[cfg(test)]
     pub(crate) fn spawn_player_body(
         &mut self,
         state: PlayerBodyState,
     ) -> io::Result<PlayerBodyHandle> {
-        self.spawn_player_body_inner(state, false)
+        self.spawn_player_body_inner(state, false, PlayerSpawnVoice::None)
+    }
+
+    pub(crate) fn spawn_player_body_with_voice(
+        &mut self,
+        state: PlayerBodyState,
+        voice: PlayerSpawnVoice,
+    ) -> io::Result<PlayerBodyHandle> {
+        self.spawn_player_body_inner(state, false, voice)
     }
 
     pub(crate) fn swap_player_body(
         &mut self,
         state: PlayerBodyState,
     ) -> io::Result<PlayerBodyHandle> {
-        self.spawn_player_body_inner(state, true)
+        self.spawn_player_body_inner(state, true, PlayerSpawnVoice::None)
     }
 
     fn spawn_player_body_inner(
         &mut self,
         mut state: PlayerBodyState,
         transfer_pets: bool,
+        spawn_voice: PlayerSpawnVoice,
     ) -> io::Result<PlayerBodyHandle> {
         let id = state.id;
         let owner = state.owner;
@@ -460,6 +477,7 @@ impl RoomSimulation {
         let observer_create = state.observer_create.clone();
         let spawn_frame = state.frame;
         let spawn_hero = state.hero;
+        let spawn_skin = state.selected_model.map_or(0, |(_, skin)| skin);
         let spawn_team = state.team;
         let spawn_name = state.name.clone();
         let entity = self.world.spawn(state).id();
@@ -481,14 +499,99 @@ impl RoomSimulation {
                 update: Box::new(update),
             });
         }
-        // Selection and respawn voice criteria belong to the body's graph.
-        // Recreating or transferring a body does not identify either event.
+        if spawn_voice != PlayerSpawnVoice::None {
+            self.queue_hero_lifecycle_voice(
+                id,
+                entity,
+                spawn_hero,
+                spawn_skin,
+                spawn_team,
+                spawn_frame,
+                spawn_voice,
+            );
+        }
         #[cfg(feature = "lua-mods")]
         self.mod_on_player_spawn(id, spawn_frame);
         #[cfg(not(feature = "lua-mods"))]
         let _ = spawn_frame;
         self.debug_assert_player_invariants();
         Ok(handle)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue_hero_lifecycle_voice(
+        &mut self,
+        speaker_id: BodyId,
+        speaker_entity: bevy_ecs::entity::Entity,
+        hero: u64,
+        skin: u64,
+        team: u8,
+        frame: u32,
+        voice: PlayerSpawnVoice,
+    ) {
+        let stimulus = match voice {
+            PlayerSpawnVoice::None => return,
+            PlayerSpawnVoice::HeroSelect => crate::actor_voice::STIMULUS_HERO_SELECT,
+            PlayerSpawnVoice::Respawn => crate::actor_voice::STIMULUS_RESPAWN,
+        };
+        let Some(catalog) = self
+            .spatial_queries
+            .as_ref()
+            .and_then(|queries| queries.actor_voice.as_deref())
+        else {
+            return;
+        };
+        let ally_heroes: Vec<u64> = self
+            .players_by_wire
+            .values()
+            .filter_map(|&entity| self.world.get::<PlayerBodyState>(entity))
+            .filter(|player| player.id != speaker_id && player.team == team)
+            .map(|player| player.hero)
+            .collect();
+        let ctx = crate::actor_voice::VoiceContext {
+            map: self.map_guid,
+            target_hero: None,
+            ally_heroes: &ally_heroes,
+        };
+        let mut seed = (frame as usize)
+            .wrapping_add(speaker_id.entity as usize)
+            .wrapping_add(speaker_id.generation as usize);
+        let Some((resolved_stimulus, line)) = catalog
+            .stimulus_options(hero, skin, stimulus)
+            .and_then(|options| {
+                options.choose_with_context(&ctx, &mut |count| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 16) % count
+                })
+            })
+        else {
+            return;
+        };
+        let source = crate::script_init::RoomBodyIdentity {
+            wire: speaker_id.entity,
+            generation: speaker_entity.to_bits(),
+        };
+        for (&listener_wire, &player_entity) in &self.players_by_wire {
+            let Some(player) = self
+                .world
+                .get::<PlayerBodyState>(player_entity)
+                .filter(|player| player.id.entity == listener_wire && player.alive())
+            else {
+                continue;
+            };
+            self.player_cues.push(super::PlayerRoomCue {
+                owner: player.owner,
+                listener: player.id,
+                source,
+                notice: CombatNotice::Voice {
+                    anchor: speaker_id.entity,
+                    speaker: speaker_id.entity,
+                    listener: listener_wire,
+                    stimulus: resolved_stimulus,
+                    line,
+                },
+            });
+        }
     }
 
     fn debug_assert_player_invariants(&self) {
@@ -794,6 +897,7 @@ impl RoomSimulation {
             return;
         }
         let mut heal_cue = None;
+        let mut self_heal_owner = None;
         if let Some(id) = self.player_handle_for_wire(source) {
             if let Some(state) = self.player_body_mut(id) {
                 if let Some(runtime) = &mut state.runtime {
@@ -806,12 +910,22 @@ impl RoomSimulation {
                 }
                 if target != source {
                     heal_cue = Some((state.owner, state.id, state.frame));
+                } else {
+                    self_heal_owner = Some((state.owner, state.frame));
                 }
             }
         }
+        if let Some((owner, shot_frame)) = self_heal_owner {
+            self.scoreboard
+                .record_self_heal(owner, amount, Self::sim_now_secs(shot_frame));
+        }
         if let Some((owner, listener, shot_frame)) = heal_cue {
-            let now_secs = f64::from(shot_frame) * crate::game_clock::TICK_PERIOD.as_secs_f64();
+            let now_secs = Self::sim_now_secs(shot_frame);
             self.scoreboard.record_heal(owner, amount, now_secs);
+            if let Some((target_owner, _)) = self.resolve_player_owner(target) {
+                self.scoreboard
+                    .record_defensive_assist_link(owner, target_owner, now_secs);
+            }
             self.replay.record_event(crate::game_replay::ReplayEvent {
                 tick: shot_frame,
                 kind: crate::game_replay::ReplayEventKind::HealBurst {
@@ -1427,8 +1541,31 @@ impl RoomSimulation {
             context.tick,
         );
         let self_hit = source == id.entity;
+        let attacker_owner = (!self_hit)
+            .then(|| self.resolve_player_owner(source).map(|(o, _)| o))
+            .flatten();
+        if !self_hit {
+            self.record_recent_attacker(source, id.entity, context.tick);
+            let now_secs = Self::sim_now_secs(context.tick);
+            self.scoreboard
+                .record_damage_taken(owner, outcome.dealt, now_secs);
+            if let Some(attacker_owner) = attacker_owner {
+                self.scoreboard.record_damage(
+                    attacker_owner,
+                    id.entity,
+                    outcome.dealt,
+                    impact.critical,
+                    now_secs,
+                );
+            }
+        }
+        let elim_fire = attacker_owner.map_or(100, |attacker_owner| {
+            self.scoreboard
+                .preview_elimination_fire(attacker_owner, id.entity)
+        });
         if killed {
             self.actor_statuses.remove(&id.entity);
+            self.recent_attackers.remove(&id.entity);
             self.player_deaths.push(PlayerDeath {
                 owner,
                 body: id,
@@ -1436,6 +1573,18 @@ impl RoomSimulation {
                 killed_by: !self_hit,
             });
             self.record_enemy_elimination(source, id.entity, victim_team, context.tick);
+            if impact.critical {
+                if let Some(attacker_owner) = attacker_owner {
+                    self.scoreboard.record_elimination_detail(
+                        attacker_owner,
+                        true,
+                        false,
+                        false,
+                        Self::sim_now_secs(context.tick),
+                    );
+                }
+            }
+            self.scoreboard.record_death(owner, id.entity);
             #[cfg(feature = "lua-mods")]
             self.mod_on_kill(
                 source,
@@ -1468,8 +1617,8 @@ impl RoomSimulation {
                     killer: source,
                     victim: id.entity,
                     loadout: impact.loadout.unwrap_or(0),
-                    fire: 100,
-                    critical: impact.critical,
+                    fire: elim_fire,
+                    assist: false,
                 }),
             ],
         }))

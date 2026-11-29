@@ -26,6 +26,8 @@ pub(super) struct BotState {
     pub(super) vitals: Vitals,
     pub(super) history: TargetHistory,
     pub(super) respawn_at: Option<Duration>,
+    /// Pending Mercy Resurrect revival `(death_position, yaw, healer_wire)`.
+    pub(super) resurrect_pending: Option<([f64; 3], f64, u32)>,
     pub(super) enemy: Option<EnemyState>,
     pub(super) stock_script: Option<super::stock_bot::StockBotScript>,
     pub(super) base_target_tags: crate::script_init::TargetTagSnapshot,
@@ -379,6 +381,7 @@ impl BotState {
             bot,
             history: TargetHistory::new(replacement),
             respawn_at: None,
+            resurrect_pending: None,
             enemy: None,
             stock_script: None,
             base_target_tags: Default::default(),

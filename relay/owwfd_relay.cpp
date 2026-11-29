@@ -102,7 +102,7 @@ static int recv_thunk(void* self, void* dst, u64 maxlen, u64* out){
     LONG n=InterlockedIncrement(&g_recv);
     SOCKET r=getRelay((u64)self);
     if(r==INVALID_SOCKET){ if(out)*out=0; return 0; }
-    fd_set rd; FD_ZERO(&rd); FD_SET(r,&rd); timeval tv; tv.tv_sec=0; tv.tv_usec=30000; // 30ms
+    fd_set rd; FD_ZERO(&rd); FD_SET(r,&rd); timeval tv; tv.tv_sec=0; tv.tv_usec=0; // non-blocking poll so game thread never stalls
     int sel=select(0,&rd,nullptr,nullptr,&tv);
     if(sel>0 && FD_ISSET(r,&rd)){
         int got=recv(r,(char*)dst,(int)maxlen,0);

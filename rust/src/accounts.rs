@@ -94,6 +94,10 @@ pub struct Profile {
     pub ux_states: Map<String, Value>,
     #[serde(deserialize_with = "map_or_empty")]
     pub stats: Map<String, Value>,
+    #[serde(deserialize_with = "map_or_empty")]
+    pub career: Map<String, Value>,
+    #[serde(deserialize_with = "map_or_empty")]
+    pub career_modes: Map<String, Value>,
 }
 
 impl Default for Profile {
@@ -141,6 +145,8 @@ impl Default for Profile {
                 ]
                 .map(|key| (key.into(), Value::from(0))),
             ),
+            career: Map::new(),
+            career_modes: Map::new(),
         }
     }
 }
@@ -316,7 +322,13 @@ fn box_id_overflow() -> io::Error {
 }
 
 pub fn new_profile() -> Profile {
-    let mut profile = Profile::default();
+    let mut profile = Profile {
+        player_name: "RUST".into(),
+        level: 3000,
+        unlock_all: true,
+        endorsement_level: 5,
+        ..Profile::default()
+    };
     profile.events.push("halloween".into());
     for (box_type, _, count) in BOX_TYPES {
         profile
@@ -611,21 +623,320 @@ impl Account {
         Ok(Some(result))
     }
 
-    /// Persist a completed match's career stats, XP, level-ups, and level-up loot boxes.
+    /// Persist a completed or partial match's career stats (per-hero & All-Heroes retail `062`
+    /// lifetime sums and best-in-game/life records), XP, level-ups, and level-up loot boxes.
     /// Returns the number of levels gained.
     pub fn record_career_match(
         &self,
         record: &crate::game_progression::CareerMatchRecord,
     ) -> io::Result<u32> {
         let gained = self.edit_profile(|profile| {
+            use crate::game_stats::{SELF_HEALING, career as c};
             let bump_map = |map: &mut Map<String, Value>, key: &str, delta: u64| {
+                if delta == 0 {
+                    return;
+                }
                 let prev = map.get(key).and_then(Value::as_u64).unwrap_or(0);
                 map.insert(key.to_owned(), Value::from(prev.saturating_add(delta)));
             };
-            bump_map(&mut profile.matches, &record.mode_name, 1);
-            if record.won {
-                bump_map(&mut profile.wins, &record.mode_name, 1);
+            let record_stat = |career_map: &mut Map<String, Value>,
+                               hero_guid: u64,
+                               stat_guid: u64,
+                               value: f64| {
+                if !value.is_finite() || value <= 0.0 || stat_guid == 0 {
+                    return;
+                }
+                let hero_key = format!("0x{hero_guid:016X}");
+                let stat_key = format!("0x{stat_guid:016X}");
+                let entry = career_map
+                    .entry(hero_key)
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if !entry.is_object() {
+                    *entry = Value::Object(Map::new());
+                }
+                if let Some(obj) = entry.as_object_mut() {
+                    let prev = obj.get(&stat_key).and_then(Value::as_f64).unwrap_or(0.0);
+                    let next = if c::is_maximum_stat(stat_guid) {
+                        prev.max(value)
+                    } else {
+                        prev + value
+                    };
+                    obj.insert(stat_key, Value::from(next));
+                }
+            };
+            let apply_record_to_career = |target: &mut Map<String, Value>| {
+                let total_hero_time: f64 = record
+                    .per_hero
+                    .values()
+                    .map(|h| h.time_played_secs)
+                    .sum::<f64>();
+                for (&hero_guid, delta) in &record.per_hero {
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::TIME_PLAYED_HERO,
+                        delta.time_played_secs,
+                    );
+                    if record.completed {
+                        let share = if total_hero_time > 0.0 {
+                            (delta.time_played_secs / total_hero_time).clamp(0.0, 1.0)
+                        } else {
+                            1.0 / (record.per_hero.len().max(1) as f64)
+                        };
+                        record_stat(target, hero_guid, c::GAMES_PLAYED, share);
+                        if record.won {
+                            record_stat(target, hero_guid, c::GAMES_WON, share);
+                        }
+                    }
+                    let elims = delta.eliminations as f64;
+                    let deaths = delta.deaths as f64;
+                    let final_blows = delta.final_blows as f64;
+                    let solo_kills = delta.solo_kills as f64;
+                    let obj_kills = delta.objective_kills as f64;
+                    let def_assists = delta.defensive_assists as f64;
+                    let off_assists = delta.offensive_assists as f64;
+                    let env_kills = delta.environmental_kills as f64;
+                    let melee = delta.melee_final_blows as f64;
+                    let turrets = delta.turrets_destroyed as f64;
+                    record_stat(target, hero_guid, c::ELIMINATIONS_HERO, elims);
+                    record_stat(target, hero_guid, c::ELIMINATIONS_BEST_HERO, elims);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::ELIMINATIONS_MOST_IN_LIFE,
+                        delta.most_elims_in_life as f64,
+                    );
+                    record_stat(target, hero_guid, c::DEATHS_HERO, deaths);
+                    record_stat(target, hero_guid, c::FINAL_BLOWS_HERO, final_blows);
+                    record_stat(target, hero_guid, c::FINAL_BLOWS_BEST_HERO, final_blows);
+                    record_stat(target, hero_guid, c::SOLO_KILLS_HERO, solo_kills);
+                    record_stat(target, hero_guid, c::SOLO_KILLS_BEST_HERO, solo_kills);
+                    record_stat(target, hero_guid, c::HERO_DAMAGE_HERO, delta.hero_damage);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::HERO_DAMAGE_BEST_HERO,
+                        delta.hero_damage,
+                    );
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::HERO_DAMAGE_MOST_IN_LIFE,
+                        delta.most_hero_damage_in_life,
+                    );
+                    record_stat(target, hero_guid, c::ALL_DAMAGE_HERO, delta.all_damage);
+                    record_stat(target, hero_guid, c::ALL_DAMAGE_BEST_HERO, delta.all_damage);
+                    record_stat(target, hero_guid, c::BARRIER_DAMAGE, delta.barrier_damage);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::BARRIER_DAMAGE_BEST_HERO,
+                        delta.barrier_damage,
+                    );
+                    record_stat(target, hero_guid, c::HEALING_HERO, delta.healing);
+                    record_stat(target, hero_guid, c::HEALING_BEST_HERO, delta.healing);
+                    record_stat(target, hero_guid, SELF_HEALING, delta.self_healing);
+                    record_stat(target, hero_guid, c::DAMAGE_BLOCKED, delta.damage_blocked);
+                    record_stat(target, hero_guid, c::DAMAGE_TAKEN, delta.damage_taken);
+                    record_stat(target, hero_guid, c::OBJECTIVE_KILLS_HERO, obj_kills);
+                    record_stat(target, hero_guid, c::OBJECTIVE_KILLS_BEST_HERO, obj_kills);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::OBJECTIVE_TIME_HERO,
+                        delta.objective_time_secs,
+                    );
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::OBJECTIVE_TIME_BEST_HERO,
+                        delta.objective_time_secs,
+                    );
+                    record_stat(target, hero_guid, c::TIME_ON_FIRE, delta.time_on_fire_secs);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::TIME_ON_FIRE_BEST_HERO,
+                        delta.time_on_fire_secs,
+                    );
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::KILL_STREAK_BEST_HERO,
+                        delta.kill_streak_best as f64,
+                    );
+                    record_stat(target, hero_guid, c::MULTIKILLS, delta.multikills as f64);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::MULTIKILL_BEST_HERO,
+                        delta.multikill_best as f64,
+                    );
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::ASSISTS_TOTAL,
+                        def_assists + off_assists,
+                    );
+                    record_stat(target, hero_guid, c::DEFENSIVE_ASSISTS, def_assists);
+                    record_stat(target, hero_guid, c::DEFENSIVE_ASSISTS_BEST, def_assists);
+                    record_stat(target, hero_guid, c::OFFENSIVE_ASSISTS, off_assists);
+                    record_stat(target, hero_guid, c::OFFENSIVE_ASSISTS_BEST, off_assists);
+                    record_stat(target, hero_guid, c::ENVIRONMENTAL_KILLS, env_kills);
+                    record_stat(target, hero_guid, c::ENVIRONMENTAL_KILLS_BEST, env_kills);
+                    record_stat(target, hero_guid, c::MELEE_FINAL_BLOWS, melee);
+                    record_stat(target, hero_guid, c::MELEE_FINAL_BLOWS_BEST_HERO, melee);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::CRITICAL_HIT_KILLS,
+                        delta.critical_hit_kills as f64,
+                    );
+                    record_stat(target, hero_guid, c::SHOTS_FIRED, delta.shots_fired as f64);
+                    record_stat(
+                        target,
+                        hero_guid,
+                        c::WEAPON_ACCURACY_BEST,
+                        delta.weapon_accuracy(),
+                    );
+                    record_stat(target, hero_guid, c::TURRETS_DESTROYED, turrets);
+                    record_stat(target, hero_guid, c::TURRETS_DESTROYED_BEST, turrets);
+                    for (&stat_guid, &val) in &delta.custom_stats {
+                        record_stat(target, hero_guid, stat_guid, val);
+                    }
+                }
+
+                // All-Heroes (0x02E00000FFFFFFFF) lifetime totals and match bests.
+                let all = c::ALL_HEROES;
+                let total_time = if total_hero_time > 0.0 {
+                    total_hero_time
+                } else {
+                    record.duration_secs
+                };
+                record_stat(target, all, c::TIME_PLAYED_ALL, total_time);
+                if record.completed {
+                    record_stat(target, all, c::GAMES_PLAYED, 1.0);
+                    if record.won {
+                        record_stat(target, all, c::GAMES_WON, 1.0);
+                    }
+                    let gold = f64::from(record.gold_medals);
+                    let silver = f64::from(record.silver_medals);
+                    let bronze = f64::from(record.bronze_medals);
+                    record_stat(target, all, c::MEDALS_GOLD, gold);
+                    record_stat(target, all, c::MEDALS_SILVER, silver);
+                    record_stat(target, all, c::MEDALS_BRONZE, bronze);
+                    record_stat(target, all, c::MEDALS_TOTAL, gold + silver + bronze);
+                    if record.card_awarded {
+                        record_stat(target, all, c::CARDS, 1.0);
+                    }
+                }
+                let elims = record.eliminations as f64;
+                let deaths = record.deaths as f64;
+                let final_blows = record.final_blows as f64;
+                let solo_kills = record.solo_kills as f64;
+                let hero_dmg = record.hero_damage as f64;
+                let all_dmg = record.all_damage.max(record.hero_damage) as f64;
+                let barrier_dmg = record.barrier_damage as f64;
+                let healing = record.healing as f64;
+                let obj_kills = record.objective_kills as f64;
+                let obj_time = record.objective_time_secs as f64;
+                let def_assists = record.defensive_assists as f64;
+                let off_assists = record.offensive_assists as f64;
+                let env_kills = record.environmental_kills as f64;
+                let melee = record.melee_final_blows as f64;
+                let turrets = record.turrets_destroyed as f64;
+                let acc = if record.shots_fired > 0 {
+                    (record.shots_hit as f64 / record.shots_fired as f64).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                record_stat(target, all, c::ELIMINATIONS_ALL, elims);
+                record_stat(target, all, c::ELIMINATIONS_BEST_ALL, elims);
+                record_stat(
+                    target,
+                    all,
+                    c::ELIMINATIONS_MOST_IN_LIFE,
+                    record.most_elims_in_life as f64,
+                );
+                record_stat(target, all, c::DEATHS_ALL, deaths);
+                record_stat(target, all, c::FINAL_BLOWS_ALL, final_blows);
+                record_stat(target, all, c::FINAL_BLOWS_BEST_ALL, final_blows);
+                record_stat(target, all, c::SOLO_KILLS_ALL, solo_kills);
+                record_stat(target, all, c::SOLO_KILLS_BEST_ALL, solo_kills);
+                record_stat(target, all, c::HERO_DAMAGE_ALL, hero_dmg);
+                record_stat(target, all, c::HERO_DAMAGE_BEST_ALL, hero_dmg);
+                record_stat(
+                    target,
+                    all,
+                    c::HERO_DAMAGE_MOST_IN_LIFE,
+                    record.most_hero_damage_in_life as f64,
+                );
+                record_stat(target, all, c::ALL_DAMAGE_ALL, all_dmg);
+                record_stat(target, all, c::ALL_DAMAGE_BEST_ALL, all_dmg);
+                record_stat(target, all, c::BARRIER_DAMAGE, barrier_dmg);
+                record_stat(target, all, c::BARRIER_DAMAGE_BEST_ALL, barrier_dmg);
+                record_stat(target, all, c::HEALING_ALL, healing);
+                record_stat(target, all, c::HEALING_BEST_ALL, healing);
+                record_stat(target, all, c::DAMAGE_BLOCKED, record.damage_blocked as f64);
+                record_stat(target, all, c::DAMAGE_TAKEN, record.damage_taken as f64);
+                record_stat(target, all, c::OBJECTIVE_KILLS_ALL, obj_kills);
+                record_stat(target, all, c::OBJECTIVE_KILLS_BEST_ALL, obj_kills);
+                record_stat(target, all, c::OBJECTIVE_TIME_ALL, obj_time);
+                record_stat(target, all, c::OBJECTIVE_TIME_BEST_ALL, obj_time);
+                record_stat(target, all, c::TIME_ON_FIRE, record.time_on_fire_secs);
+                record_stat(
+                    target,
+                    all,
+                    c::TIME_ON_FIRE_BEST_ALL,
+                    record.time_on_fire_secs,
+                );
+                record_stat(
+                    target,
+                    all,
+                    c::KILL_STREAK_BEST_ALL,
+                    record.kill_streak_best as f64,
+                );
+                record_stat(target, all, c::MULTIKILLS, record.multikills as f64);
+                record_stat(
+                    target,
+                    all,
+                    c::MULTIKILL_BEST_ALL,
+                    record.multikill_best as f64,
+                );
+                record_stat(target, all, c::ASSISTS_TOTAL, def_assists + off_assists);
+                record_stat(target, all, c::DEFENSIVE_ASSISTS, def_assists);
+                record_stat(target, all, c::DEFENSIVE_ASSISTS_BEST, def_assists);
+                record_stat(target, all, c::OFFENSIVE_ASSISTS, off_assists);
+                record_stat(target, all, c::OFFENSIVE_ASSISTS_BEST, off_assists);
+                record_stat(target, all, c::ENVIRONMENTAL_KILLS, env_kills);
+                record_stat(target, all, c::ENVIRONMENTAL_KILLS_BEST, env_kills);
+                record_stat(target, all, c::MELEE_FINAL_BLOWS, melee);
+                record_stat(target, all, c::MELEE_FINAL_BLOWS_BEST_ALL, melee);
+                record_stat(
+                    target,
+                    all,
+                    c::CRITICAL_HIT_KILLS,
+                    record.critical_hit_kills as f64,
+                );
+                record_stat(target, all, c::SHOTS_FIRED, record.shots_fired as f64);
+                record_stat(target, all, c::WEAPON_ACCURACY_BEST, acc);
+                record_stat(target, all, c::TURRETS_DESTROYED, turrets);
+                record_stat(target, all, c::TURRETS_DESTROYED_BEST, turrets);
+            };
+
+            apply_record_to_career(&mut profile.career);
+            let mode_bucket = normalize_career_mode(&record.mode_name);
+            let mode_entry = profile
+                .career_modes
+                .entry(mode_bucket)
+                .or_insert_with(|| Value::Object(Map::new()));
+            if !mode_entry.is_object() {
+                *mode_entry = Value::Object(Map::new());
             }
+            if let Some(mode_map) = mode_entry.as_object_mut() {
+                apply_record_to_career(mode_map);
+            }
+
             bump_map(&mut profile.stats, "eliminations", record.eliminations);
             bump_map(&mut profile.stats, "deaths", record.deaths);
             bump_map(&mut profile.stats, "hero_damage", record.hero_damage);
@@ -641,6 +952,21 @@ impl Account {
                 record.objective_time_secs,
             );
             bump_map(&mut profile.stats, "final_blows", record.final_blows);
+            bump_map(&mut profile.stats, "solo_kills", record.solo_kills);
+            bump_map(&mut profile.stats, "damage_blocked", record.damage_blocked);
+            bump_map(
+                &mut profile.stats,
+                "time_played_secs",
+                record.duration_secs.round().max(0.0) as u64,
+            );
+
+            if !record.completed {
+                return Ok(Some(0u32));
+            }
+            bump_map(&mut profile.matches, &record.mode_name, 1);
+            if record.won {
+                bump_map(&mut profile.wins, &record.mode_name, 1);
+            }
             bump_map(
                 &mut profile.stats,
                 "gold_medals",
@@ -683,6 +1009,21 @@ impl Account {
             Ok(Some(levels_gained))
         })?;
         Ok(gained.unwrap_or(0))
+    }
+}
+
+fn normalize_career_mode(mode_name: &str) -> String {
+    let lower = mode_name.trim().to_ascii_lowercase();
+    if lower.contains("comp") || lower.contains("ranked") {
+        "competitive".into()
+    } else if lower.contains("practice") || lower.contains("tutorial") {
+        "practice".into()
+    } else if lower.contains("quick") {
+        "quickplay".into()
+    } else if lower.is_empty() {
+        "all".into()
+    } else {
+        lower
     }
 }
 
@@ -1054,5 +1395,135 @@ mod tests {
             reloaded.profile().loadouts["0x02E0000000000003"]["+0x38"],
             json!("0x0250000000004D33")
         );
+    }
+
+    #[test]
+    fn career_match_records_persist_per_hero_all_heroes_sums_and_maximums_across_restart() {
+        use crate::game_progression::{CareerMatchRecord, HeroCareerDelta, MatchXpBreakdown};
+        use crate::game_stats::career as c;
+
+        let directory = tempfile::tempdir().unwrap();
+        let profiles = directory.path().join("profiles");
+        let template = directory.path().join("template.json");
+        let registry = Accounts::new(&profiles, &template).unwrap();
+        let account = registry.get("CareerTester").unwrap();
+        let soldier = 0x02e0_0000_0000_006eu64;
+        let mercy = 0x02e0_0000_0000_0004u64;
+
+        let match1 = CareerMatchRecord {
+            mode_name: "Competitive".into(),
+            mode_guid: 0x0230_0000_0000_0017,
+            completed: true,
+            won: true,
+            card_awarded: true,
+            duration_secs: 300.0,
+            eliminations: 15,
+            deaths: 3,
+            hero_damage: 8500,
+            all_damage: 10_000,
+            barrier_damage: 1500,
+            healing: 400,
+            final_blows: 9,
+            solo_kills: 4,
+            kill_streak_best: 8,
+            gold_medals: 2,
+            silver_medals: 1,
+            per_hero: std::collections::BTreeMap::from([(
+                soldier,
+                HeroCareerDelta {
+                    time_played_secs: 300.0,
+                    eliminations: 15,
+                    deaths: 3,
+                    hero_damage: 8500.0,
+                    all_damage: 10_000.0,
+                    barrier_damage: 1500.0,
+                    healing: 400.0,
+                    final_blows: 9,
+                    solo_kills: 4,
+                    kill_streak_best: 8,
+                    shots_fired: 100,
+                    shots_hit: 45,
+                    ..HeroCareerDelta::default()
+                },
+            )]),
+            xp: MatchXpBreakdown {
+                total_xp: 2000,
+                ..MatchXpBreakdown::default()
+            },
+            ..CareerMatchRecord::default()
+        };
+        account.record_career_match(&match1).unwrap();
+
+        // Second match: fewer elims (6) on Soldier -> cumulative sums increase (21),
+        // while Maximum best-in-game stays at 15! Also partial leave on Mercy adds time
+        // without adding a bogus completed game or win.
+        let match2 = CareerMatchRecord {
+            mode_name: "Practice Range".into(),
+            mode_guid: 0x0230_0000_0000_0018,
+            completed: false,
+            won: false,
+            duration_secs: 120.0,
+            eliminations: 6,
+            hero_damage: 3000,
+            per_hero: std::collections::BTreeMap::from([
+                (
+                    soldier,
+                    HeroCareerDelta {
+                        time_played_secs: 60.0,
+                        eliminations: 6,
+                        hero_damage: 3000.0,
+                        kill_streak_best: 4,
+                        ..HeroCareerDelta::default()
+                    },
+                ),
+                (
+                    mercy,
+                    HeroCareerDelta {
+                        time_played_secs: 60.0,
+                        healing: 1200.0,
+                        ..HeroCareerDelta::default()
+                    },
+                ),
+            ]),
+            ..CareerMatchRecord::default()
+        };
+        account.record_career_match(&match2).unwrap();
+        drop(registry);
+
+        let reopened = Accounts::new(&profiles, &template).unwrap();
+        let reloaded = reopened.get("CareerTester").unwrap();
+        let p = reloaded.profile();
+        let skey = format!("0x{soldier:016X}");
+        let akey = format!("0x{:016X}", c::ALL_HEROES);
+        assert_eq!(
+            p.career[&skey][&format!("0x{:016X}", c::TIME_PLAYED_HERO)].as_f64(),
+            Some(360.0)
+        );
+        assert_eq!(
+            p.career[&skey][&format!("0x{:016X}", c::ELIMINATIONS_HERO)].as_f64(),
+            Some(21.0)
+        );
+        assert_eq!(
+            p.career[&skey][&format!("0x{:016X}", c::ELIMINATIONS_BEST_HERO)].as_f64(),
+            Some(15.0)
+        );
+        assert_eq!(
+            p.career[&skey][&format!("0x{:016X}", c::KILL_STREAK_BEST_HERO)].as_f64(),
+            Some(8.0)
+        );
+        assert_eq!(
+            p.career[&akey][&format!("0x{:016X}", c::GAMES_PLAYED)].as_f64(),
+            Some(1.0)
+        );
+        assert_eq!(
+            p.career[&akey][&format!("0x{:016X}", c::GAMES_WON)].as_f64(),
+            Some(1.0)
+        );
+        assert_eq!(
+            p.career[&akey][&format!("0x{:016X}", c::CARDS)].as_f64(),
+            Some(1.0)
+        );
+        assert!(p.career_modes.contains_key("competitive"));
+        assert!(p.career_modes.contains_key("practice"));
     }
 }

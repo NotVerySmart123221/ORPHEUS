@@ -53,6 +53,15 @@ pub(super) struct ActiveStatusScript {
     retirement_failed: bool,
 }
 
+pub(super) struct ActiveAuraStatusScript {
+    source_body: Entity,
+    target_body: Entity,
+    instance: u16,
+    retirement_failed: bool,
+}
+
+pub(super) type AuraStatusKey = (u32, crate::script_init::Site, u32, u32);
+
 impl RoomSimulation {
     pub(super) fn admits_projectile_control(&mut self, wire: u32, effect: u64) -> bool {
         let legacy = &crate::script_control::LEGACY_PROJECTILE_CONTROL;
@@ -127,22 +136,33 @@ impl RoomSimulation {
             }
             outcome
         } else {
-            let bot = self.state_mut(wire).ok()??;
-            if let Some(script) = bot.stock_script.as_mut() {
-                let outcome = script.status_script(op);
-                if outcome.is_ok() {
-                    let changes = script.take_velocity_changes();
-                    if !changes.is_empty() && !bot.bot.dead && bot.vitals.death().is_none() {
-                        bot.bot.queue_status_velocity_changes(changes);
+            let mut synced_health = None;
+            let outcome = {
+                let bot = self.state_mut(wire).ok()??;
+                if let Some(script) = bot.stock_script.as_mut() {
+                    let before_vitals = script.vitals_snapshot();
+                    let outcome = script.status_script(op);
+                    if outcome.is_ok() {
+                        let changes = script.take_velocity_changes();
+                        if !changes.is_empty() && !bot.bot.dead && bot.vitals.death().is_none() {
+                            bot.bot.queue_status_velocity_changes(changes);
+                        }
+                        if script.sync_vitals_into(&before_vitals, &mut bot.vitals) {
+                            synced_health = Some(super::bot_health_update(bot, false));
+                        }
                     }
+                    outcome
+                } else {
+                    let enemy = bot.enemy.as_mut().filter(|enemy| enemy.fault.is_none())?;
+                    enemy
+                        .scripts
+                        .status_script(&enemy.graphs, &enemy.binding, &mut bot.vitals, op)
                 }
-                outcome
-            } else {
-                let enemy = bot.enemy.as_mut().filter(|enemy| enemy.fault.is_none())?;
-                enemy
-                    .scripts
-                    .status_script(&enemy.graphs, &enemy.binding, &mut bot.vitals, op)
+            };
+            if let Some(update) = synced_health {
+                self.scripted_health.push(update);
             }
+            outcome
         };
         if let Err(error) = &result {
             eprintln!("status script {wire:08X} {op:?}: {error}");
@@ -217,6 +237,108 @@ impl RoomSimulation {
         true
     }
 
+    pub(super) fn attach_aura_status_script(
+        &mut self,
+        source: u32,
+        site: crate::script_init::Site,
+        target: u32,
+        effect: u64,
+    ) -> Vec<super::RoomScriptRequest> {
+        let Some(graph) = self.ability_rules.status_script(effect) else {
+            return Vec::new();
+        };
+        let (Some(source_body), Some(target_body)) =
+            (self.status_body(source), self.status_body(target))
+        else {
+            return Vec::new();
+        };
+        let key = (source, site, target, graph);
+        if self
+            .aura_status_scripts
+            .get(&key)
+            .is_some_and(|link| link.source_body == source_body && link.target_body == target_body)
+        {
+            return Vec::new();
+        }
+        if !self.detach_aura_status_key(key) {
+            return Vec::new();
+        }
+        let Some(instance) =
+            self.run_status_script(target, StatusScriptOp::Attach { graph, source })
+        else {
+            return Vec::new();
+        };
+        self.aura_status_scripts.insert(
+            key,
+            ActiveAuraStatusScript {
+                source_body,
+                target_body,
+                instance,
+                retirement_failed: false,
+            },
+        );
+        self.take_immediate_status_requests(target)
+    }
+
+    pub(super) fn detach_aura_status_script(
+        &mut self,
+        source: u32,
+        site: crate::script_init::Site,
+        target: u32,
+        effect: u64,
+    ) {
+        let Some(graph) = self.ability_rules.status_script(effect) else {
+            return;
+        };
+        self.detach_aura_status_key((source, site, target, graph));
+    }
+
+    fn detach_aura_status_key(&mut self, key: AuraStatusKey) -> bool {
+        let Some(link) = self.aura_status_scripts.get(&key) else {
+            return true;
+        };
+        let (_, _, target, graph) = key;
+        if self.status_body(target) == Some(link.target_body) {
+            if link.retirement_failed {
+                return false;
+            }
+            let op = StatusScriptOp::Detach {
+                graph,
+                instance: link.instance,
+            };
+            if self
+                .try_status_script(target, op)
+                .is_some_and(|result| result.is_err())
+            {
+                if let Some(link) = self.aura_status_scripts.get_mut(&key) {
+                    link.retirement_failed = true;
+                }
+                return false;
+            }
+        }
+        self.aura_status_scripts.shift_remove(&key);
+        true
+    }
+
+    fn take_immediate_status_requests(&mut self, wire: u32) -> Vec<super::RoomScriptRequest> {
+        if let Some(id) = self.player_handle_for_wire(wire) {
+            return self
+                .player_body_mut(id)
+                .and_then(|player| player.runtime.as_mut())
+                .map(|runtime| runtime.take_script_requests())
+                .unwrap_or_default();
+        }
+        if let Ok(Some(bot)) = self.state_mut(wire) {
+            if let Some(script) = bot.stock_script.as_mut() {
+                return script.take_script_requests();
+            }
+            if let Some(enemy) = bot.enemy.as_mut().filter(|e| e.fault.is_none()) {
+                return enemy.scripts.take_script_requests();
+            }
+        }
+        Vec::new()
+    }
+
     pub(super) fn settle_control_scripts(&mut self, tick: u32) {
         let expired: Vec<_> = self
             .status_scripts
@@ -238,6 +360,22 @@ impl RoomSimulation {
             .collect();
         for key in expired {
             self.detach_control_script(key);
+        }
+        let expired_auras: Vec<_> = self
+            .aura_status_scripts
+            .iter()
+            .filter_map(|(&key, link)| {
+                let (source, _, target, _) = key;
+                if link.retirement_failed && self.status_body(target) == Some(link.target_body) {
+                    return None;
+                }
+                (self.status_body(source) != Some(link.source_body)
+                    || self.status_body(target) != Some(link.target_body))
+                .then_some(key)
+            })
+            .collect();
+        for key in expired_auras {
+            self.detach_aura_status_key(key);
         }
     }
 }

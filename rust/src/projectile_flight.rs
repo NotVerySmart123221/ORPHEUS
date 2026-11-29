@@ -968,7 +968,7 @@ pub(crate) fn direct_projectile_direction(
     let base = if let Some(axis_cfg) = launch.get("m_E2FD6F04").filter(|v| !v.is_null()) {
         match evaluate(axis_cfg).ok()? {
             Value::Vector(axis) if axis.iter().all(|c| c.is_finite()) => {
-                lifted_direction(axis, 0.0)?
+                lifted_direction(axis, 0.0).unwrap_or(direction)
             }
             _ => direction,
         }

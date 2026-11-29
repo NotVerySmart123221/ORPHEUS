@@ -828,6 +828,65 @@ impl Bot {
         script: &PatrolScript,
         mut ground: impl FnMut(f64, f64, f64, f64) -> Option<f64>,
     ) -> io::Result<()> {
+        // Apply passive gravity whenever a collision-backed bot is unsupported over empty air
+        // (e.g. knocked off a cliff or ledge) instead of letting patrol/anchor logic walk mid-air.
+        if !self.dead && self.collision.is_some() {
+            let [x, y, z] = self.position;
+            if ground(x, z, y + ARRIVED, y - STEP_UP).is_none() {
+                let dt = TICK_PERIOD.as_secs_f64();
+                let mut velocity = self.velocity;
+                velocity[1] = (velocity[1]
+                    - crate::mover_kinematics::WORLD_GRAVITY * GRAVITY_SCALE * dt)
+                    .max(-30.0);
+                let from = self.position;
+                let intended = [
+                    from[0] + velocity[0] * dt,
+                    from[1] + velocity[1] * dt,
+                    from[2] + velocity[2] * dt,
+                ];
+                let blockers = self.movement_blocker_snapshot(tick);
+                let blocker_slice = blockers.as_deref().unwrap_or(&[]);
+                let mut after = if let Some(collision) = self.collision.as_mut() {
+                    match collision.try_advance(
+                        tick,
+                        from,
+                        intended,
+                        dt,
+                        blocker_slice,
+                        Some(&mut velocity),
+                    ) {
+                        Ok(next) => next,
+                        Err(_) => intended,
+                    }
+                } else {
+                    intended
+                };
+                if let Some(floor_y) = ground(
+                    after[0],
+                    after[2],
+                    from[1] + STEP_UP,
+                    after[1].min(from[1]) - 0.15,
+                ) {
+                    if after[1] <= floor_y + 0.02 && velocity[1] <= 0.0 {
+                        after[1] = floor_y;
+                        velocity[1] = 0.0;
+                        self.movement_flags &= !IN_AIR;
+                    } else {
+                        self.movement_flags |= IN_AIR;
+                    }
+                } else {
+                    self.movement_flags |= IN_AIR;
+                }
+                self.position = after;
+                self.velocity = velocity;
+                self.target = None;
+                self.waypoints.clear();
+                self.held = [0; 2];
+                self.last_tick = Some(tick);
+                self.moved_tick = Some(tick);
+                return Ok(());
+            }
+        }
         let sep = std::mem::take(&mut self.ally_separation);
         if !self.dead && sep != [0.0; 2] && !self.is_stunned(tick) {
             let dt = TICK_PERIOD.as_secs_f64();
@@ -1170,6 +1229,10 @@ impl Bot {
         if let Some(height) = ground(x, z, y + STEP_UP, y - DROP) {
             return height;
         }
+        if self.collision.is_some() {
+            // Never float a collision-backed bot back up toward a target over missing ground.
+            return y;
+        }
         let [sx, sy, sz] = self.start;
         let [tx, ty, tz] = self.target.expect("a walking bot has a target");
         let whole = (tx - sx).hypot(tz - sz);
@@ -1223,6 +1286,25 @@ impl Bot {
         });
         fresh.plans = self.plans.clone();
         fresh.records_from = Some(records_from);
+        fresh
+    }
+
+    /// Respawn a resurrected bot directly at its fallen location instead of its spawn anchor.
+    pub fn respawned_at(
+        &self,
+        entity: u32,
+        records_from: u32,
+        position: [f64; 3],
+        yaw: f64,
+    ) -> Self {
+        let mut fresh = self.respawned(entity, records_from);
+        fresh.position = position;
+        fresh.yaw = yaw;
+        if let Some(collision) = &mut fresh.collision {
+            collision
+                .body
+                .teleport(standing_origin(position, collision.lift));
+        }
         fresh
     }
 
@@ -1407,32 +1489,63 @@ impl Bot {
                 travel_velocity[axis] = (starting_velocity[axis] + velocity[axis]) * 0.5;
             }
         }
-        let mut to = std::array::from_fn(|axis| from[axis] + travel_velocity[axis] * dt);
-        if grounded && to[1] < from[1] {
-            to[1] = from[1];
-        }
         let mut velocity = velocity;
-        let mut after = match collision.try_advance(
-            tick,
-            from,
-            to,
-            dt,
-            blockers.as_deref().unwrap_or(&[]),
-            Some(&mut velocity),
-        ) {
-            Ok(after) => after,
-            Err(_) => {
-                velocity = [0.0; 3];
-                from
+        let step_delta = std::array::from_fn::<f64, 3, _>(|axis| travel_velocity[axis] * dt);
+        let total_dist = step_delta[0].hypot(step_delta[1]).hypot(step_delta[2]);
+        let substeps = ((total_dist / 0.25).ceil() as usize).clamp(1, 4);
+        let sub_dt = dt / substeps as f64;
+        let blocker_slice = blockers.as_deref().unwrap_or(&[]);
+        let mut cur = from;
+        for step_index in 0..substeps {
+            let sub_vel = if step_index == 0 {
+                travel_velocity
+            } else {
+                velocity
+            };
+            let mut sub_to = std::array::from_fn(|axis| cur[axis] + sub_vel[axis] * sub_dt);
+            if grounded && sub_to[1] < cur[1] {
+                sub_to[1] = cur[1];
             }
-        };
+            cur = match collision.try_advance(
+                tick,
+                cur,
+                sub_to,
+                sub_dt,
+                blocker_slice,
+                Some(&mut velocity),
+            ) {
+                Ok(next) => next,
+                Err(_) => {
+                    if grounded {
+                        velocity = [0.0; 3];
+                        break;
+                    }
+                    // Keep airborne gravity active even if a contact query fails mid-air.
+                    [cur[0], cur[1] + velocity[1] * sub_dt, cur[2]]
+                }
+            };
+            // Prevent any intermediate high-speed substep from dipping below walkable ground,
+            // using a probe ceiling above `from[1] + STEP_UP` so a downward actor push (>0.45m)
+            // still resolves back onto the floor without snapping ascending bots to ceilings.
+            if let Some(floor_y) =
+                ground(cur[0], cur[2], from[1] + STEP_UP, cur[1].min(from[1]) - 3.5)
+            {
+                if cur[1] < floor_y {
+                    cur[1] = floor_y;
+                    if velocity[1] < 0.0 {
+                        velocity[1] = 0.0;
+                    }
+                }
+            }
+        }
+        let mut after = cur;
         // Clamp combat-motion vertical position against walkable ground beneath the
         // actor's feet so explosive knockback impulses never push bots under the floor
         // without accidentally snapping upward-launched bots onto overhead geometry.
         let floor_probe = ground(
             after[0],
             after[2],
-            from[1].min(after[1]) + 0.45,
+            from[1] + STEP_UP,
             after[1].min(from[1]) - 3.5,
         );
         if let Some(floor_y) = floor_probe {
@@ -1445,15 +1558,17 @@ impl Bot {
                     self.movement_flags &= !IN_AIR;
                 }
             }
-        } else if grounded && after[1] < from[1] - 0.15 {
-            // If an explosive impulse swept a grounded bot off/under thin geometry where
-            // no walkable floor exists beneath, keep feet at or above the starting height.
-            after[1] = from[1];
-            if velocity[1] < 0.0 {
-                velocity[1] = 0.0;
-            }
+        } else {
+            self.movement_flags |= IN_AIR;
         }
-        self.position = after;
+        self.position = std::array::from_fn(|i| {
+            let v = after[i];
+            if v.is_finite() {
+                v.clamp(-8000.0, 8000.0)
+            } else {
+                from[i]
+            }
+        });
         if after != from {
             self.walk_route = None;
             if self.patrol_active() {
@@ -1470,7 +1585,13 @@ impl Bot {
         }
         // The solver may move an overlapping capsule sideways to separate it.
         // That position correction must not create momentum for the next tick.
-        self.velocity = velocity;
+        self.velocity = velocity.map(|v| {
+            if v.is_finite() {
+                v.clamp(-200.0, 200.0)
+            } else {
+                0.0
+            }
+        });
         self.held = [0; 2];
         self.combat_motion_tick = Some(tick);
         self.last_tick = Some(tick);
@@ -1574,13 +1695,16 @@ impl Bot {
                     if let PathQuery::Found(path) = plan(self.position, destination) {
                         self.waypoints = path.into_iter().skip(1).collect();
                         self.target = Some(self.waypoints.pop_front().unwrap_or(destination));
-                    } else {
+                        self.start = self.position;
+                        self.keys = true;
+                        self.turning = 0.0;
+                    } else if self.collision.is_none() {
                         self.waypoints.clear();
                         self.target = Some(destination);
+                        self.start = self.position;
+                        self.keys = true;
+                        self.turning = 0.0;
                     }
-                    self.start = self.position;
-                    self.keys = true;
-                    self.turning = 0.0;
                 }
             }
             return;
@@ -1705,7 +1829,14 @@ impl Bot {
                 to
             }
         };
-        self.position = after;
+        self.position = std::array::from_fn(|i| {
+            let v = after[i];
+            if v.is_finite() {
+                v.clamp(-8000.0, 8000.0)
+            } else {
+                from[i]
+            }
+        });
         if after != from {
             self.walk_route = None;
             self.moved_tick = Some(tick);

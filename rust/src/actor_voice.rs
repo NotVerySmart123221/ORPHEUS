@@ -14,6 +14,8 @@ const MAX_CATALOG_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_VOICE_DURATION_SECS: f64 = 1.8;
 
 // Named .078 stimuli and .0D8 criteria from the 104319 voice catalog.
+pub(crate) const STIMULUS_HERO_SELECT: u64 = 0x0ee0_0000_0000_002b;
+pub(crate) const STIMULUS_RESPAWN: u64 = 0x0ee0_0000_0000_002c;
 pub(crate) const STIMULUS_HELLO: u64 = 0x0ee0_0000_0000_01cf;
 pub(crate) const STIMULUS_THANKS: u64 = 0x0ee0_0000_0000_01d0;
 
@@ -243,11 +245,7 @@ pub(crate) struct ActorVoiceCatalog {
 
 impl ActorVoiceCatalog {
     pub(crate) fn load(path: &Path) -> io::Result<Option<Self>> {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
+        let file = File::open(path)?;
         let mut bytes = Vec::new();
         file.take(MAX_CATALOG_BYTES + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_CATALOG_BYTES {

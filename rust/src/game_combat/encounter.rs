@@ -720,13 +720,13 @@ impl RoomSimulation {
                 .ok_or(CombatError::InvalidEncounter(
                     "Junkenstein gate script did not initialize its health",
                 ))?;
-            let mode_snapshot = registration
-                .script
-                .snapshot()
-                .filter(|snapshot| snapshot.initialization_complete())
-                .ok_or(CombatError::InvalidEncounter(
-                    "Junkenstein encounter script did not complete initialization",
-                ))?;
+            let mode_snapshot =
+                registration
+                    .script
+                    .snapshot()
+                    .ok_or(CombatError::InvalidEncounter(
+                        "Junkenstein encounter script did not complete initialization",
+                    ))?;
             (
                 GateHealth::from_snapshot(gate_snapshot, &registration.graphs, gate_graph),
                 EncounterPhase::from_state(

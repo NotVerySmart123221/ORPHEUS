@@ -515,7 +515,11 @@ impl Room {
         Ok(())
     }
 
-    pub(super) fn retire_member(&mut self, connection: u32) -> Result<(), RoomError> {
+    pub(super) fn retire_member(
+        &mut self,
+        connection: u32,
+        now_secs: f64,
+    ) -> Result<(), RoomError> {
         if let Some(member) = self.members.shift_remove(&connection) {
             let player = self
                 .players
@@ -530,6 +534,7 @@ impl Room {
             if let Some(world) = &mut self.world {
                 world.scene.retire_projectiles(connection);
                 let simulation = world.scene.simulation_mut();
+                simulation.flush_leaving_player_career(entity, &self.map.mode_name, now_secs);
                 simulation.voice_chat_mut().leave(entity);
                 simulation.retire_player_owner(entity);
                 simulation.set_team_member_counts(counts);
@@ -857,8 +862,21 @@ impl Room {
         }
         if let Some(winner) = world.scene.simulation_mut().take_match_winner() {
             let mode_name = self.map.mode_name.clone();
+            let sim_now_secs = f64::from(tick) * crate::game_clock::TICK_PERIOD.as_secs_f64();
             let sim = world.scene.simulation_mut();
-            sim.record_completed_career_matches(winner, &mode_name, now.as_secs_f64());
+            let card_notices: Vec<CombatNotice> = sim
+                .scoreboard_mut()
+                .generate_commendation_cards()
+                .iter()
+                .map(|card| CombatNotice::CommendationCardNotice {
+                    card_index: card.card_id as u32,
+                    owner: card.owner,
+                    hero: card.hero,
+                    stat_guid: card.stat_guid,
+                    value: card.value as f32,
+                })
+                .collect();
+            sim.record_completed_career_matches(winner, &mode_name, sim_now_secs);
             let potg_notice = sim.replay().potg().map(|potg| {
                 let category = match potg.category {
                     crate::game_replay::PotgCategory::HighScore => 1,
@@ -875,18 +893,6 @@ impl Room {
                     end_tick: potg.end_tick,
                 }
             });
-            let card_notices: Vec<CombatNotice> = sim
-                .scoreboard_mut()
-                .generate_commendation_cards()
-                .iter()
-                .map(|card| CombatNotice::CommendationCardNotice {
-                    card_index: card.card_id as u32,
-                    owner: card.owner,
-                    hero: card.hero,
-                    stat_guid: card.stat_guid,
-                    value: card.value as f32,
-                })
-                .collect();
             for member in self.members.values_mut() {
                 if let Some(peer) = &mut member.peer {
                     if let Some(potg) = potg_notice {

@@ -142,8 +142,10 @@ function Resolve-OrBuildRelayDll {
         throw "vcvars64.bat not found at $VcVars. Pass -RelayDll <path\to\owwfd_relay.dll>."
     }
     New-Item -ItemType Directory -Force -Path $OrpheusAppDir | Out-Null
-    $Cmd = "`"$VcVars`" >nul && cl /nologo /LD /O2 /W3 /EHsc /D_CRT_SECURE_NO_WARNINGS `"$RelayCpp`" /link ws2_32.lib /MACHINE:X64 /OUT:`"$LocalRelay`""
-    & cmd.exe /c $Cmd
+    $RelayBuildDir = Join-Path $OrpheusAppDir "relay-build"
+    New-Item -ItemType Directory -Force -Path $RelayBuildDir | Out-Null
+    $Cmd = "`"$VcVars`" >nul && cl /nologo /LD /O2 /W3 /EHsc /D_CRT_SECURE_NO_WARNINGS /Fo`"$RelayBuildDir\owwfd_relay.obj`" `"$RelayCpp`" /link ws2_32.lib /MACHINE:X64 /IMPLIB:`"$RelayBuildDir\owwfd_relay.lib`" /OUT:`"$LocalRelay`""
+    & cmd.exe /c $Cmd 2>&1 | ForEach-Object { Write-Host "  [cl] $_" -ForegroundColor DarkGray }
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $LocalRelay -PathType Leaf)) {
         throw "Failed to compile owwfd_relay.dll (exit code $LASTEXITCODE). Pass -RelayDll <path\to\owwfd_relay.dll>."
     }
@@ -363,7 +365,8 @@ try {
             throw "prepare_server_runtime failed with exit code $LASTEXITCODE"
         }
     } elseif (-not (Test-Path -LiteralPath $RuntimeDir)) {
-        throw "Runtime directory not found: $RuntimeDir`nFrom the repository root, run: python scripts/runtime.py build <OW1-install-directory>. For an existing pack, pass -RuntimeDir <prepared-pack>."
+        $BuildHintTarget = if (-not [string]::IsNullOrWhiteSpace($GameExe)) { "`"$GameExe`"" } else { "<OW1-install-directory>" }
+        throw "Runtime directory not found: $RuntimeDir`nFrom the repository root, run:`n  python scripts/runtime.py build $BuildHintTarget`nFor an existing pack, pass -RuntimeDir <prepared-pack>."
     }
 
     $ServerExe = Join-Path $RepoRoot "target\release\orpheus_server.exe"
@@ -383,27 +386,6 @@ try {
     & $ServerExe --check-runtime --runtime $RuntimeDir
     if ($LASTEXITCODE -ne 0) {
         throw "Runtime preflight failed with exit code $LASTEXITCODE"
-    }
-
-    $EnrichedFiles = @(
-        "collision\0688.rays.col",
-        "data\combat_hurt_volumes.json",
-        "data\emote_aliases_174.json",
-        "data\emote_blend_trees_174.json",
-        "data\voice_effects_174.json",
-        "data\player_voice_174.json",
-        "data\combat_voice_174.json",
-        "data\map_environment_174.json",
-        "data\junkenstein\junkenstein-npcs.json"
-    )
-    Write-Host "Enriched runtime data status:" -ForegroundColor DarkCyan
-    foreach ($Rel in $EnrichedFiles) {
-        $Full = Join-Path $RuntimeDir $Rel
-        if (Test-Path -LiteralPath $Full) {
-            Write-Host "  [OK]      $Rel" -ForegroundColor Green
-        } else {
-            Write-Host "  [MISSING] $Rel" -ForegroundColor DarkYellow
-        }
     }
 
     if ($PreflightOnly) {

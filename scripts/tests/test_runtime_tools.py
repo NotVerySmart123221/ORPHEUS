@@ -54,6 +54,25 @@ class ExtractionToolsTests(unittest.TestCase):
             with mock.patch.object(subprocess, "check_output", return_value="8.0.404 [sdk]\n"):
                 self.assertEqual(tools._build_sdk(), "dotnet")
 
+    @unittest.skipUnless(os.name == "nt", "Windows extractor")
+    def test_preflight_reports_all_missing_host_tools_at_once(self):
+        with mock.patch.object(tools.shutil, "which", return_value=None):
+            with self.assertRaises(RuntimeError) as raised:
+                tools.preflight_host_tools(require_cargo=True)
+        message = str(raised.exception)
+        self.assertIn("Git", message)
+        self.assertIn(".NET 8 SDK", message)
+        self.assertIn("Cargo", message)
+
+        def which_no_cargo(name):
+            return name if name in ("git", "dotnet") else None
+
+        with mock.patch.object(tools.shutil, "which", side_effect=which_no_cargo), \
+                mock.patch.object(subprocess, "check_output", return_value="8.0.428 [sdk]\n"):
+            tools.preflight_host_tools(require_cargo=False)
+            with self.assertRaisesRegex(RuntimeError, "Cargo"):
+                tools.preflight_host_tools(require_cargo=True)
+
     def test_nested_msbuild_git_never_receives_a_partial_command_config(self):
         sample = dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="example.value", GIT_CONFIG_VALUE_0="",
                       GIT_CONFIG_NOSYSTEM="1", PATH="example")

@@ -303,7 +303,7 @@ def _owlib_state_classes(owlib_types: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
     attr_re = re.compile(r"\[STU\(0x([0-9A-Fa-f]+)")
     cls_re = re.compile(r"public\s+class\s+(\w+)\s*:\s*(\w+)")
-    for path in owlib_types.glob("STU*.cs"):
+    for path in owlib_types.rglob("STU*.cs"):
         text = path.read_text(encoding="utf-8", errors="ignore")
         cm = cls_re.search(text)
         if not cm:
@@ -336,6 +336,9 @@ def build_statescript_codecs(
     if owlib_types is not None:
         known_names.update(_owlib_state_classes(owlib_types))
 
+    non_trivial_by_name = {name: h for h, name, _, _ in NON_TRIVIAL_STATES}
+    seen_names = set(known_names.values()) | set(non_trivial_by_name)
+
     if graph_bundle is not None and graph_bundle.is_file():
         with gzip.open(graph_bundle, "rt", encoding="utf-8") as stream:
             bundle = json.load(stream)
@@ -344,13 +347,16 @@ def build_statescript_codecs(
                 if node.get("state") is None:
                     continue
                 cls = node.get("class")
-                if isinstance(cls, str) and cls:
+                if isinstance(cls, str) and cls and cls not in seen_names:
                     h = _crc32_stu_name(cls)
                     known_names.setdefault(h, cls)
+                    seen_names.add(cls)
 
     classes: dict[str, dict] = {}
     # Add all discovered state classes as verified zero-payload ("none") defaults first.
     for h, name in sorted(known_names.items()):
+        if non_trivial_by_name.get(name, h) != h:
+            continue
         classes[h] = {
             "name": name,
             "stec": False,

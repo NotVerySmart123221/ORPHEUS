@@ -13,7 +13,7 @@ use crate::{
     contact_world::ContactWorld,
     mover_ground::{GroundProbe, NOT_GROUND, ProbePose, pogo, standing_body},
     mover_kinematics::{Ground, MotionInput, Poses, VelocityStep, poses},
-    mover_modifiers::{Modifier, ModifierKey, ModifierTimeline},
+    mover_modifiers::{DirectionModifier, Modifier, ModifierKey, ModifierTimeline},
     mover_posture::{
         CROUCHED, IN_AIR, JUMPED, NOT_GROUND_UNDER, Posture, PostureStep, TOUCHING, snap,
     },
@@ -493,6 +493,14 @@ impl Mover {
         self.modifiers.track(frame, active);
     }
 
+    pub fn track_direction_modifiers(
+        &mut self,
+        frame: u32,
+        active: &BTreeMap<ModifierKey, DirectionModifier>,
+    ) {
+        self.modifiers.track_directions(frame, active);
+    }
+
     pub(crate) fn character_collision_for_snapshot(&self, admitted_at: u32) -> bool {
         // Room ticks and input frames can diverge. Use the next frame on the
         // capsule's own clock to include newly started or retired intervals.
@@ -614,6 +622,7 @@ impl Mover {
     /// pose, current momentum and queued external impulses.
     pub(crate) fn clear_pending_script_motion(&mut self) {
         self.tether = None;
+        self.modifiers.clear_directions();
         self.velocity_changes
             .retain(|(_, change)| matches!(change, VelocityChange::Impulse(_)));
         self.scripted_motion = None;
@@ -1247,7 +1256,14 @@ impl Mover {
         let feet = f64::from(py - lift);
         let floor = rays.lowest() - ABYSS;
         let feet_raw = [f64::from(px), feet.max(floor), f64::from(pz)];
-        self.pose.position = feet_raw.map(snap);
+        self.pose.position = std::array::from_fn(|i| {
+            let v = feet_raw[i];
+            if v.is_finite() {
+                snap(v.clamp(-8000.0, 8000.0))
+            } else {
+                previous_feet[i]
+            }
+        });
         #[cfg(any(test, feature = "inspector"))]
         {
             let point = self.pose.position;
@@ -1361,7 +1377,13 @@ impl Mover {
                 [x, y, z] = std::array::from_fn(|i| [x, y, z][i] - axis[i] * forward);
             }
         }
-        self.pose.velocity = [x, y, z].map(snap);
+        self.pose.velocity = [x, y, z].map(|v| {
+            if v.is_finite() {
+                snap(v.clamp(-500.0, 500.0))
+            } else {
+                0.0
+            }
+        });
         Ok((y, actor_contact, limited.is_some()))
     }
 }

@@ -314,6 +314,7 @@ fn stock_bot_weapon_placement_uses_map_graphs_and_body_slot_bindings() {
         ),
         codecs: Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
         mode: 1,
+        anim_timing: None,
     };
     assert_eq!(bots.len(), 2);
     let mut armed = StockBotScript::start(&catalog, &bots[0], 100, BodyEntry::Initial).unwrap();
@@ -430,6 +431,7 @@ fn prepared_bot_respawn_projects_its_authored_animation_in_the_first_frame() {
         graphs: Arc::new(GraphStore::load(data.join("game_graphs_174.json.gz")).unwrap()),
         codecs: Arc::new(CodecTable::load(data.join("statescript_codecs_174.json")).unwrap()),
         mode: crate::game_content::PRACTICE_RANGE_MODE,
+        anim_timing: None,
     };
     let bots = BotCatalog::load(data.join("ai_spawners_174.json"))
         .unwrap()
@@ -640,6 +642,7 @@ fn prepared_firing_placement_drives_the_stock_weapon_graph() {
         graphs: Arc::new(GraphStore::load(data.join("game_graphs_174.json.gz")).unwrap()),
         codecs: Arc::new(CodecTable::load(data.join("statescript_codecs_174.json")).unwrap()),
         mode: crate::game_content::PRACTICE_RANGE_MODE,
+        anim_timing: None,
     };
     let bots = BotCatalog::load(data.join("ai_spawners_174.json"))
         .unwrap()
@@ -1171,4 +1174,322 @@ fn unsupported_public_stock_bot_script_does_not_remove_room_bot_or_peer_projecti
         .filter_map(|(&entity, case)| case["projects"].as_bool().unwrap().then_some(entity))
         .collect();
     assert_eq!(projected, expected);
+}
+
+#[test]
+#[ignore = "requires a prepared 104319 Practice Range pack"]
+fn prepared_stock_bot_hello_drives_wave_animation_and_voice() {
+    use std::{path::PathBuf, time::Duration};
+
+    use crate::{
+        contact_world::ContactWorld,
+        game_clock::{FIRST_TICK, TICK_PERIOD},
+        game_combat::PlayerBodyState,
+        game_combat_messages::CombatNotice,
+        game_content::GameMap,
+        game_replication::BodyId,
+        mover::Mover,
+        mover_settings::MoverSettings,
+        scene_assets::SceneAssets,
+    };
+
+    let dir = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+    let assets = SceneAssets::load(&dir).unwrap();
+    let mut prepared = assets.prepare(GameMap::practice_range()).unwrap();
+    let (bot_wire, bot_pos) = {
+        let room = prepared.simulation_mut();
+        room.states()
+            .flatten()
+            .find(|s| s.bot.spawn.team == 0 && !s.bot.dead && s.stock_script.is_some())
+            .map(|s| (s.bot.entity, s.bot.position))
+            .expect("friendly training bot")
+    };
+    let player_wire = 0xa000_0201;
+    let player_pos = [bot_pos[0] + 3.0, bot_pos[1], bot_pos[2] + 3.0];
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        player_pos,
+        0,
+        0x18,
+    )
+    .unwrap();
+    prepared
+        .simulation_mut()
+        .spawn_player_body(PlayerBodyState::new(
+            BodyId {
+                entity: player_wire,
+                generation: 1,
+            },
+            0xa000_0101,
+            0,
+            0,
+            crate::game_heroes::SOLDIER,
+            mover,
+            None,
+            FIRST_TICK,
+            None,
+        ))
+        .unwrap();
+    let start_tick = FIRST_TICK + 10;
+    {
+        let (room, queries) = prepared.bot_simulation();
+        room.finish_tick(&queries, start_tick, Duration::from_secs(1))
+            .unwrap();
+        room.trigger_nearby_bot_hello_reply(player_wire, start_tick);
+    }
+
+    let mut saw_0686 = false;
+    let mut saw_0341_wave_anim = false;
+    let mut saw_hello_voice = false;
+    for step in 1..=140u32 {
+        let tick = start_tick + step;
+        let now = Duration::from_secs(1) + TICK_PERIOD * step;
+        let (room, queries) = prepared.bot_simulation();
+        room.finish_tick(&queries, tick, now).unwrap();
+        for cue in room.take_player_cues() {
+            if let CombatNotice::Voice {
+                speaker, stimulus, ..
+            } = cue.notice
+            {
+                if speaker == bot_wire && stimulus == crate::actor_voice::STIMULUS_HELLO {
+                    saw_hello_voice = true;
+                }
+            }
+        }
+        let state = room
+            .world
+            .get::<super::super::BotState>(room.by_wire[&bot_wire])
+            .unwrap();
+        let script = state.stock_script.as_ref().unwrap();
+        assert!(!script.faulted, "stock bot faulted during hello wave");
+        let snapshot = script.component.snapshot().unwrap();
+        for inst in snapshot.instances.values() {
+            if inst.graph == 0x0686 {
+                saw_0686 = true;
+            }
+            if inst.graph == 0x0341 && inst.states.get(&5).is_some_and(|st| st.active) {
+                saw_0341_wave_anim = true;
+            }
+        }
+    }
+    assert!(saw_0686, "0x174F should play 0x0686 communication script");
+    assert!(
+        saw_0341_wave_anim,
+        "0x0686 -> 0x0341 should activate Anim 0x02DE (state 5) wave hand animation"
+    );
+    assert!(
+        saw_hello_voice,
+        "bot should emit authored Hello voice cue alongside wave animation"
+    );
+}
+
+#[test]
+#[ignore = "requires a prepared 104319 Practice Range pack"]
+fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
+    use std::{path::PathBuf, time::Duration};
+
+    use crate::{
+        game_clock::{FIRST_TICK, TICK_PERIOD},
+        game_content::GameMap,
+        scene_assets::SceneAssets,
+        script_init::Site,
+        vitals::Death,
+    };
+
+    let dir = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+    let assets = SceneAssets::load(&dir).unwrap();
+    let mut prepared = assets.prepare(GameMap::practice_range()).unwrap();
+    let (bot_wire, bot_pos) = {
+        let room = prepared.simulation_mut();
+        room.states()
+            .flatten()
+            .find(|s| s.bot.spawn.team == 0 && !s.bot.dead && s.stock_script.is_some())
+            .map(|s| (s.bot.entity, s.bot.position))
+            .expect("friendly training bot")
+    };
+    let mut tick = FIRST_TICK + 10;
+    let mut now = Duration::from_secs(1);
+    {
+        let (room, queries) = prepared.bot_simulation();
+        room.finish_tick(&queries, tick, now).unwrap();
+    }
+
+    // 1. Damage then heal bot: 0x0C17 must not fault on missing attacker position, and 0x003E runs cleanly.
+    let hurt = Death {
+        time: now.as_secs_f64(),
+        frame: tick,
+        killer: 0xa000_9999,
+    };
+    prepared
+        .simulation_mut()
+        .settle_health(
+            bot_wire,
+            super::super::HealthEffect::Damage(120.0),
+            hurt,
+            now,
+        )
+        .unwrap();
+    prepared
+        .simulation_mut()
+        .settle_health(bot_wire, super::super::HealthEffect::Heal(20.0), hurt, now)
+        .unwrap();
+    let (source_wire, hp_before_nano) = {
+        let room = prepared.simulation_mut();
+        let state = room
+            .world
+            .get::<super::super::BotState>(room.by_wire[&bot_wire])
+            .unwrap();
+        assert!(!state.stock_script.as_ref().unwrap().faulted);
+        let hp = state.vitals.total();
+        let other = room
+            .bodies()
+            .unwrap()
+            .find(|b| b.entity != bot_wire && !b.dead)
+            .unwrap()
+            .entity;
+        (other, hp)
+    };
+    assert!(
+        hp_before_nano < 150.0,
+        "bot should be damaged before Nano Boost: hp={hp_before_nano}"
+    );
+
+    // 2. Apply real retail Ana Nano Boost (`0x04A0000000000269` -> `0x0B9F`) via data-driven target aura!
+    //    Verifies instant +250 HP heal, +50% outgoing damage, -50% incoming damage, and clean detach.
+    let nano_site = Site {
+        entity: source_wire,
+        instance: 1,
+        graph: 0x0b9e,
+        node: Some(33),
+    };
+    const ANA_NANO_BOOST_EFFECT: u64 = 0x04a0_0000_0000_0269;
+    {
+        let room = prepared.simulation_mut();
+        assert_eq!(
+            room.ability_rules.status_script(ANA_NANO_BOOST_EFFECT),
+            Some(0x0b9f),
+            "status_scripts_174.json must bind Ana Nano Boost 0x04A0...0269 -> 0x0B9F"
+        );
+        let immediate =
+            room.attach_aura_status_script(source_wire, nano_site, bot_wire, ANA_NANO_BOOST_EFFECT);
+        room.settle_test_script_requests(source_wire, immediate, tick)
+            .unwrap();
+    }
+    tick += 1;
+    now += TICK_PERIOD;
+    {
+        let (room, queries) = prepared.bot_simulation();
+        room.finish_tick(&queries, tick, now).unwrap();
+        let (out_d, in_d, _, _, _) = room.actor_combat_modifiers(bot_wire);
+        assert!(
+            (out_d - 1.5).abs() < 1e-3 && (in_d - 0.5).abs() < 1e-3,
+            "Ana Nano Boost 0x0B9F should apply +50% dmg / -50% taken on stock bot: out_d={out_d}, in_d={in_d}"
+        );
+        let state = room
+            .world
+            .get::<super::super::BotState>(room.by_wire[&bot_wire])
+            .unwrap();
+        assert!(
+            state.vitals.total() > hp_before_nano + 50.0,
+            "Ana Nano Boost 0x0B9F should instantly heal bot (+250 capped at max): before={hp_before_nano}, after={}",
+            state.vitals.total()
+        );
+        assert!(!state.stock_script.as_ref().unwrap().faulted);
+        // Detaching Nano Boost restores modifiers to baseline (1.0, 1.0).
+        room.detach_aura_status_script(source_wire, nano_site, bot_wire, ANA_NANO_BOOST_EFFECT);
+        let (out_after, in_after, _, _, _) = room.actor_combat_modifiers(bot_wire);
+        assert!(
+            (out_after - 1.0).abs() < 1e-3 && (in_after - 1.0).abs() < 1e-3,
+            "Detaching Nano Boost should restore baseline modifiers: out={out_after}, in={in_after}"
+        );
+    }
+
+    // 2b. Apply real retail Mercy Damage Boost (`0x04A0000000000016` -> `0x006C`) and confirm +30% damage!
+    let mercy_site = Site {
+        entity: source_wire,
+        instance: 2,
+        graph: 0x006b,
+        node: Some(66),
+    };
+    const MERCY_DAMAGE_BOOST_EFFECT: u64 = 0x04a0_0000_0000_0016;
+    {
+        let room = prepared.simulation_mut();
+        let immediate = room.attach_aura_status_script(
+            source_wire,
+            mercy_site,
+            bot_wire,
+            MERCY_DAMAGE_BOOST_EFFECT,
+        );
+        room.settle_test_script_requests(source_wire, immediate, tick)
+            .unwrap();
+    }
+    tick += 1;
+    now += TICK_PERIOD;
+    {
+        let (room, queries) = prepared.bot_simulation();
+        room.finish_tick(&queries, tick, now).unwrap();
+        let (out_d, _, _, _, _) = room.actor_combat_modifiers(bot_wire);
+        assert!(
+            (out_d - 1.3).abs() < 1e-3,
+            "Mercy Damage Boost 0x006C should apply +30% outgoing damage on stock bot: out_d={out_d}"
+        );
+        room.detach_aura_status_script(
+            source_wire,
+            mercy_site,
+            bot_wire,
+            MERCY_DAMAGE_BOOST_EFFECT,
+        );
+        let (out_after, _, _, _, _) = room.actor_combat_modifiers(bot_wire);
+        assert!(
+            (out_after - 1.0).abs() < 1e-3,
+            "Detaching Mercy Damage Boost should restore baseline damage: out={out_after}"
+        );
+    }
+
+    // 3. Kill friendly bot -> verify SoulAnchor is recorded -> Mercy resurrects it at death_pos immediately!
+    let lethal = Death {
+        time: now.as_secs_f64(),
+        frame: tick,
+        killer: 0xa000_9999,
+    };
+    prepared
+        .simulation_mut()
+        .settle_health(
+            bot_wire,
+            super::super::HealthEffect::Damage(2000.0),
+            lethal,
+            now,
+        )
+        .unwrap();
+    let resurrected = prepared.simulation_mut().try_resurrect_nearest_ally(
+        0xa000_0301,
+        0,
+        [bot_pos[0] + 1.0, bot_pos[1], bot_pos[2]],
+        tick,
+        now,
+    );
+    assert!(
+        resurrected.is_some_and(|a| a.bot == Some(bot_wire)),
+        "Mercy Resurrect should find dead friendly bot SoulAnchor"
+    );
+    tick += 1;
+    now += TICK_PERIOD;
+    let (room, queries) = prepared.bot_simulation();
+    let replacements = room.finish_tick(&queries, tick, now).unwrap();
+    let replacement = replacements
+        .iter()
+        .find(|r| r.retired == bot_wire)
+        .expect("resurrected friendly bot should respawn immediately");
+    let revived = room
+        .world
+        .get::<super::super::BotState>(room.by_wire[&replacement.created.entity])
+        .unwrap();
+    assert!(!revived.bot.dead);
+    let dist = (revived.bot.position[0] - bot_pos[0]).hypot(revived.bot.position[2] - bot_pos[2]);
+    assert!(
+        dist < 0.25,
+        "resurrected bot should revive at death location (dist={dist})"
+    );
+    assert!(!revived.stock_script.as_ref().unwrap().faulted);
 }

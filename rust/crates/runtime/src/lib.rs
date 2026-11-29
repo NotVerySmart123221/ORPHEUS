@@ -33,13 +33,24 @@ pub const MATCH_RUNTIME_DATA: &[&str] = &[
     "ai_spawners_174.json",
     "collision_keys_174.json",
     "collision_props_174.json",
+    "combat_hurt_volumes.json",
+    "combat_voice_174.json",
+    "emote_aliases_174.json",
+    "emote_blend_trees_174.json",
+    "emote_durations_174.json",
+    "emote_scalar_tracks_174.json",
     "game_graphs_174.json.gz",
     "game_heroes_174.json",
     "game_maps_174.json",
     "game_movers_174.json",
     "game_schemas_174.json",
     "game_stats_174.json",
+    "greeting_durations_174.json",
+    "map_environment_174.json",
+    "player_voice_174.json",
     "statescript_codecs_174.json",
+    "status_scripts_174.json",
+    "voice_effects_174.json",
 ];
 pub const BNET_DESCRIPTORS: &str = "bnet/descriptors.pb";
 pub const JUNKENSTEIN_MAP_WORLD: &str = "data/junkenstein/junkenstein-map-world.json";
@@ -52,7 +63,13 @@ pub const ACTOR_VOICE_CATALOG: &str = "data/player_voice_174.json";
 pub const STATUS_SCRIPTS: &str = "data/status_scripts_174.json";
 pub const COMBAT_VOICE_CATALOG: &str = "data/combat_voice_174.json";
 pub const MAP_ENVIRONMENT: &str = "data/map_environment_174.json";
-const PRACTICE_COLLISION: &str = "collision/0688.col";
+const REQUIRED_COLLISION: &[&str] = &[
+    "collision/0688.col",
+    "collision/0688.rays.col",
+    "collision/06C9.col",
+    "collision/06C9.rays.col",
+];
+const REQUIRED_JUNKENSTEIN: &[&str] = &[JUNKENSTEIN_MAP_WORLD, JUNKENSTEIN_NPCS];
 const SIGNING_INPUT: &str = "data/lobby_state_blob.key";
 const CONTENT_KEY_TABLE: &str = "data/resource_keys_174.json";
 const MANIFEST_SCHEMA: &str = "orpheus-runtime-copy-v1";
@@ -61,20 +78,24 @@ const GRAPH_BUNDLE: &str = "data/game_graphs_174.json.gz";
 /// Names of required inputs absent from a selected external runtime root.
 pub fn missing_runtime_files(root: &Path, matches: bool, bnet: bool) -> Vec<String> {
     let match_files = if matches { MATCH_RUNTIME_DATA } else { &[] };
+    let junkenstein_files = if matches { REQUIRED_JUNKENSTEIN } else { &[] };
     LOBBY_RUNTIME_DATA
         .iter()
         .chain(match_files)
         .map(|name| format!("data/{name}"))
+        .chain(junkenstein_files.iter().map(|name| (*name).to_owned()))
         .chain(bnet.then(|| BNET_DESCRIPTORS.to_owned()))
         .filter(|name| !root.join(name).is_file())
         .collect()
 }
 
-/// Check the files needed before opening the native Practice Range listeners.
+/// Check all required files before opening the native server listeners.
 pub fn check_practice_runtime(root: &Path) -> io::Result<()> {
     let mut missing = missing_runtime_files(root, true, true);
-    if !root.join(PRACTICE_COLLISION).is_file() {
-        missing.push(PRACTICE_COLLISION.into());
+    for cache in REQUIRED_COLLISION {
+        if !root.join(cache).is_file() {
+            missing.push((*cache).into());
+        }
     }
     let signing = root.join(SIGNING_INPUT);
     let invalid_signing = signing.is_file() && fs::metadata(signing)?.len() != 64;
@@ -88,21 +109,12 @@ pub fn check_practice_runtime(root: &Path) -> io::Result<()> {
     for path in &missing {
         let group = match path.as_str() {
             SIGNING_INPUT | CONTENT_KEY_TABLE => &mut restricted,
-            PRACTICE_COLLISION
-            | "data/extracted_items.json"
-            | "data/extracted_general_unlocks.json"
-            | "data/extracted_heroes.json"
-            | "data/extracted_maps.json"
-            | "data/arcade_cards_174.json"
-            | "data/game_queues_174.json"
-            | "data/ai_spawners_174.json"
-            | "data/collision_keys_174.json"
-            | "data/game_graphs_174.json.gz"
-            | "data/game_heroes_174.json"
-            | "data/game_maps_174.json"
-            | "data/game_movers_174.json"
-            | "data/game_stats_174.json" => &mut generated,
-            _ => &mut prepared,
+            "data/schemas_174.json"
+            | "data/game_schemas_174.json"
+            | "data/retail_templates.json"
+            | "data/statescript_codecs_174.json"
+            | BNET_DESCRIPTORS => &mut prepared,
+            _ => &mut generated,
         };
         group.push(path.as_str());
     }
@@ -255,8 +267,7 @@ fn inputs(
     }
     for cache in caches {
         let rays = cache.with_extension("rays.col");
-        for path in std::iter::once(cache).chain(rays.is_file().then_some(rays)) {
-            // The index and suffix were limited to ASCII by caches().
+        for path in [cache, rays] {
             let filename = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -264,30 +275,12 @@ fn inputs(
             inputs.insert(format!("collision/{filename}"), path);
         }
     }
-    for name in [JUNKENSTEIN_MAP_WORLD, JUNKENSTEIN_NPCS] {
-        let input = source.join(name);
-        if inputs.contains_key("collision/06C9.col") && input.is_file() {
-            inputs.insert(name.into(), input);
-        }
+    for name in REQUIRED_JUNKENSTEIN {
+        inputs.insert((*name).into(), source.join(name));
     }
-    for name in [
-        COMBAT_HURT_VOLUMES,
-        ACTOR_VOICE_CATALOG,
-        STATUS_SCRIPTS,
-        WHEEL_VOICE_EFFECTS,
-        WHEEL_EMOTE_ALIASES,
-        WHEEL_EMOTE_BLEND_TREES,
-        "data/emote_durations_174.json",
-        "data/emote_scalar_tracks_174.json",
-        "data/greeting_durations_174.json",
-        "data/statescript_names_174.json",
-        COMBAT_VOICE_CATALOG,
-        MAP_ENVIRONMENT,
-    ] {
-        let path = source.join(name);
-        if path.is_file() {
-            inputs.insert(name.into(), path);
-        }
+    let names_path = source.join("data/statescript_names_174.json");
+    if names_path.is_file() {
+        inputs.insert("data/statescript_names_174.json".into(), names_path);
     }
 
     let missing: Vec<_> = inputs
@@ -540,12 +533,28 @@ mod tests {
 
         fn source(&self) -> PathBuf {
             for name in LOBBY_RUNTIME_DATA.iter().chain(MATCH_RUNTIME_DATA) {
-                self.write(&format!("source/data/{name}"), name.as_bytes());
+                let bytes = if *name == "game_movers_174.json" {
+                    br#"{"0x0400000000000001":{}}"#.as_slice()
+                } else {
+                    name.as_bytes()
+                };
+                self.write(&format!("source/data/{name}"), bytes);
             }
+            self.write(
+                &format!("source/{JUNKENSTEIN_MAP_WORLD}"),
+                b"{\"version\":1}",
+            );
+            self.write(
+                &format!("source/{JUNKENSTEIN_NPCS}"),
+                br#"{"format_version":1,"definitions":[{"key":"1","hero":"0x02E0000000000001","body":"0x0400000000000001","name":"Fixture","health":100}]}"#,
+            );
             self.write("source/ow174/bnet/descriptors.pb", b"synthetic descriptor");
             self.write("source/cache/collision/0688.col", b"practice");
             self.write("source/cache/collision/0688.rays.col", b"practice rays");
+            self.write("source/cache/collision/06C9.col", b"junkenstein");
+            self.write("source/cache/collision/06C9.rays.col", b"junkenstein rays");
             self.write("source/cache/collision/ABCD.col", b"another map");
+            self.write("source/cache/collision/ABCD.rays.col", b"another map rays");
             self.write("source/cache/collision/not-a-map.col", b"ignore me");
             self.root.join("source")
         }
@@ -586,7 +595,10 @@ mod tests {
                 {"id":7,"body":"0x00000000000000B1","value":null}
             ],"engine_settings":[]}]"#,
         );
-        fixture.write("xml/000000000001.003.xml", b"<STUEntityDefinition/>");
+        fixture.write(
+            "xml/000000000001.003.xml",
+            &npc_movers::tests::fixture().into_bytes(),
+        );
 
         let selected = fixture.root.join("selected.json.gz");
         let rules = fixture.root.join("rules.json");
@@ -752,7 +764,7 @@ mod tests {
         assert_eq!(fs::read(output.join(COMBAT_VOICE_CATALOG)).unwrap(), voice);
         assert_eq!(
             entries.len(),
-            LOBBY_RUNTIME_DATA.len() + MATCH_RUNTIME_DATA.len() + 6 + optional.len()
+            LOBBY_RUNTIME_DATA.len() + MATCH_RUNTIME_DATA.len() + REQUIRED_JUNKENSTEIN.len() + 4
         );
         for (name, hash) in entries {
             let copied = fs::read(output.join(name)).unwrap();
@@ -841,6 +853,9 @@ mod tests {
                     <STU_76AF64F0 d:key="1991206128">
                         <STU_76AF64F0 d:name="dragon:value"/>
                     </STU_76AF64F0>
+                    <STUCharacterMoverComponent>
+                        <STUCharacterMoverComponent d:name="dragon:value" m_1972C687="4" m_7A70E3E3="1" m_4A576BC2="1" m_03E04168="4" m_915FF368="1" m_D97B3735="1" m_6B7FDB90="1" m_E54438F7="1" m_AEBAD1B0="1" m_08FFAA0A="1" m_CFD3E635="1" m_61D6B4E9="1" m_19452F15="1" m_B470B8DA="1" m_AA6F4CE1="1" m_0DDD18C3="1" m_DAA0618B="1" m_E631BA84="1" m_E0A0FE25="1" m_6F25AA23="1" m_4E03E892="1" m_142DA8D4="1" m_031FE7EE="1" m_8895A9C8="1" m_EC289987="1" m_C2C40969="1" m_B74245E8="1" m_975F21A5="1" m_B99EC983="1" m_CEF4898C="1"/>
+                    </STUCharacterMoverComponent>
                 </d:map>
             </STUEntityDefinition>"#,
         );

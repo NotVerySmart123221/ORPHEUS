@@ -189,6 +189,19 @@ pub(crate) fn for_each_authored_hitscan_direction(
         }
         return;
     }
+    if let Some(axis_cfg) = launch
+        .filter(|launch| launch["$"] == "STU_239B571E")
+        .and_then(|launch| launch.get("m_E2FD6F04"))
+        .filter(|value| !value.is_null())
+    {
+        if let Ok(Value::Vector(axis)) = evaluate(axis_cfg) {
+            let len = norm(axis);
+            if axis.iter().all(|c| c.is_finite()) && len > 1.0e-6 {
+                emit(axis.map(|c| c / len));
+                return;
+            }
+        }
+    }
     let mut degrees = |key: &str| {
         node.field(key)
             .filter(|value| !value.is_null())

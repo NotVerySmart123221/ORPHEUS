@@ -426,7 +426,7 @@ impl State {
                 if exists {
                     let resolved = self.resolve(connection)?;
                     if release && resolved.is_some() && !self.links.cancel_handoff(connection) {
-                        self.send_home(connection, now)?;
+                        self.send_home(connection, now, "lobby released seat")?;
                     }
                     let _ = reply.send(resolved.is_some());
                 } else {
@@ -779,9 +779,24 @@ impl State {
                 "retired connection belongs to conflicting rooms",
             ));
         }
+        let clock_frame = self.clock.frame();
         let result = self.room_work(id, RoomStage::Retire, Some(connection), |room| {
-            room.retire_member(connection)
+            let room_tick = room.sim_tick(clock_frame);
+            let now_secs = f64::from(room_tick) * crate::game_clock::TICK_PERIOD.as_secs_f64();
+            room.retire_member(connection, now_secs)
         })?;
+        if let Some(recorder) = &self.career_recorder {
+            if let Some(room) = self.rooms.get_mut(&id) {
+                if let Some(world) = &mut room.world {
+                    let records = world.scene.simulation_mut().take_completed_career_records();
+                    for (owner, record) in records {
+                        if let Some(player) = room.players.iter().find(|p| p.entity == owner) {
+                            recorder(&player.info.name, &record);
+                        }
+                    }
+                }
+            }
+        }
         if result.is_some() {
             self.links.revoke(connection);
             self.routes.remove(&connection);
@@ -855,7 +870,7 @@ impl State {
             self.order.insert(connection, ());
         }
         if draining && received.admitted {
-            self.send_home(connection, now)?;
+            self.send_home(connection, now, "server draining on admit")?;
         }
         Ok(())
     }
@@ -916,7 +931,7 @@ impl State {
                 peer_limit_hits += 1;
             }
             if leave {
-                self.send_home(connection, now)?;
+                self.send_home(connection, now, "input queue requested leave")?;
             }
             if remaining == 0 {
                 break;
@@ -940,11 +955,17 @@ impl State {
         Ok(backlog)
     }
 
-    fn send_home(&mut self, connection: u32, now: Duration) -> Result<(), WorkerError> {
+    fn send_home(
+        &mut self,
+        connection: u32,
+        now: Duration,
+        reason: &'static str,
+    ) -> Result<(), WorkerError> {
         let Some(id) = self.resolve(connection)? else {
             return Ok(());
         };
         if self.links.begin_leaving(connection, now) {
+            eprintln!("game peer {connection:08X} sent home: {reason}");
             let schemas = Arc::clone(&self.schemas);
             self.room_work(id, RoomStage::Loading, Some(connection), |room| {
                 room.with_peer(connection, |_, peer, _| {
@@ -1001,7 +1022,7 @@ impl State {
                         }
                         let connections: Vec<_> = self.order.keys().copied().collect();
                         for connection in connections {
-                            self.send_home(connection, now)?;
+                            self.send_home(connection, now, "game clock drain")?;
                         }
                     }
                     (frame, send_reliable, true, force)
@@ -1076,7 +1097,7 @@ impl State {
                             room.input(connection, plan.tick, plan.now, INPUT_PER_PEER)
                         })?;
                     if matches!(result, Some((_, true))) {
-                        self.send_home(connection, now)?;
+                        self.send_home(connection, now, "debug step input leave")?;
                     }
                 }
             }
@@ -1335,7 +1356,7 @@ impl State {
             })?;
             let Some(leave) = loaded else { continue };
             if leave {
-                self.send_home(connection, now)?;
+                self.send_home(connection, now, "loading or encounter finished")?;
             }
             if !send_frames || !self.rooms.contains_key(&id) {
                 continue;

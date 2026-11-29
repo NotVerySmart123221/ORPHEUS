@@ -118,10 +118,22 @@ impl ProjectileView {
                     impact,
                     point,
                 } => {
-                    let boundary_pad =
-                        u32::from(point.is_none() && real_through % super::SEND_EVERY == 0);
+                    let horizon = if impact && point.is_some() {
+                        through.max(real_through)
+                    } else {
+                        through
+                    };
+                    let boundary_pad = if real_through % super::SEND_EVERY == 0 {
+                        if impact && point.is_some() {
+                            super::SEND_EVERY.saturating_sub(1)
+                        } else {
+                            u32::from(point.is_none())
+                        }
+                    } else {
+                        0
+                    };
                     (
-                        all || frame <= through.saturating_add(boundary_pad),
+                        all || frame <= horizon.saturating_add(boundary_pad),
                         impact.then_some((frame, point)),
                     )
                 }
@@ -134,7 +146,12 @@ impl ProjectileView {
                         entity,
                         operation: Some(Operation::Destroy),
                         ch2: impact_info.and_then(|(frame, point)| match point {
-                            Some(pos) => projectile_wire::release_at(frame, pos, 1).ok(),
+                            Some(pos) => projectile_wire::release_at(
+                                real_through.max(frame).saturating_add(4096),
+                                pos,
+                                1,
+                            )
+                            .ok(),
                             None => projectile_wire::release(frame.saturating_add(4096), 1).ok(),
                         }),
                         ..Default::default()
@@ -931,5 +948,111 @@ mod tests {
             destroys[0].update.operation,
             Some(Operation::Destroy)
         ));
+    }
+
+    #[test]
+    fn authoritative_impact_retires_immediately_with_future_frame_ch2_release() {
+        let input = Input {
+            source: 0xc000_0001,
+            graph: 0x0ba3,
+            instance: 1,
+            state: 28,
+            activation: 1,
+            launch: 100,
+            flight_ticks: 20,
+            early_contact_ticks: 4,
+            count: 1,
+            presentation_variable: 233,
+            presentation_value: true,
+        };
+        let mut snap = project(&input, 1);
+        let event = ShotEvent {
+            entity: input.source,
+            instance: input.instance,
+            raw_state: input.state,
+            graph: input.graph,
+            frame: input.launch,
+            time_ms: u64::from(input.launch) * crate::script_runtime::FRAME_MS,
+            activation: input.activation,
+            activation_ms: u64::from(input.launch) * crate::script_runtime::FRAME_MS,
+            ordinal: 0,
+        };
+        let var = Variable {
+            scope: Scope::Instance,
+            id: input.presentation_variable,
+        };
+        let volley = snap
+            .freeze_volley(event, vec![(var, Value::Bool(true))])
+            .unwrap();
+        snap.instances
+            .get_mut(&input.instance)
+            .unwrap()
+            .variables
+            .values
+            .insert(var.id, Value::Bool(true));
+
+        let mut world = WorldDelivery::new(103);
+        world.started = Some(100);
+        world
+            .bots
+            .insert(input.source, super::super::BotLifetime::Live);
+        let mut source = BodyStream::new(input.source);
+        source.create_arrived();
+        let chunk = source.full(&BitWriter::new(), snap).unwrap();
+        assert!(source.arrived(chunk.last).advanced);
+        world.scene_views.insert(input.source, source);
+
+        world.observe_projectiles(&[
+            ObservedProjectileEvent::Launched {
+                id: 9,
+                presentation: Arc::new(ObservedShot {
+                    volley,
+                    definition: 0x0400_0000_0000_1476,
+                    origin: [0.0, 1.5, 0.0],
+                    direction: [0.0, 0.0, 1.0],
+                    launched: 100,
+                    lifetime_ticks: 60,
+                    skip_owner: false,
+                }),
+                count: 1,
+            },
+            ObservedProjectileEvent::Completed {
+                id: 9,
+                ordinal: 0,
+                frame: 108,
+                impact: true,
+                point: Some([0.0, 1.5, 4.5]),
+            },
+        ]);
+        world.advance_observed_projectiles(100).unwrap();
+        let creates = outgoing(&mut world);
+        acknowledge(&mut world, creates, true);
+        // Launch is sent 6 ticks late (sent_at = 106), so `through` lags behind real_through.
+        world.advance_observed_projectiles(106).unwrap();
+        let launch_rec = send_launch(&mut world, 106, 1);
+        acknowledge(&mut world, vec![launch_rec], true);
+        // At tick 108 (real_through = 108), the authoritative impact point triggers immediate
+        // retirement instead of lagging by 6+ ticks and visually piercing through the bot.
+        world.advance_observed_projectiles(108).unwrap();
+        let destroys = outgoing(&mut world);
+        assert_eq!(destroys.len(), 1);
+        assert!(matches!(
+            destroys[0].update.operation,
+            Some(Operation::Destroy)
+        ));
+        let ch2 = destroys[0]
+            .update
+            .ch2
+            .as_ref()
+            .expect("authoritative impact must carry ch2 release_at");
+        let mut reader = BitReader::new(ch2.as_bytes());
+        assert!(!reader.bit().unwrap()); // no shot events
+        assert!(reader.bit().unwrap()); // one projectile state
+        assert_eq!(reader.var_b().unwrap(), u32::MAX); // NO_BASELINE
+        let ch2_frame = reader.var_b().unwrap();
+        assert!(
+            ch2_frame > 108 + 1000,
+            "ch2 release_at frame must be in the future (got {ch2_frame})"
+        );
     }
 }

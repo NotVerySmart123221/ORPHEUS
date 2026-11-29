@@ -144,6 +144,11 @@ class _PeSchemaReader:
         }
 
 
+# RVA of the 64-byte HMAC-SHA256 key used to sign the 104319 lobby state blob in Overwatch.exe (.rdata).
+LOBBY_STATE_BLOB_KEY_RVA = 0x278CF30
+LOBBY_STATE_BLOB_KEY_LEN = 64
+
+
 def locate_client_executable(game_dir: Path) -> Path:
     for candidate in (game_dir / "_retail_/Overwatch.exe", game_dir / "Overwatch.exe"):
         if candidate.is_file():
@@ -151,8 +156,21 @@ def locate_client_executable(game_dir: Path) -> Path:
     raise ValueError(f"Expected Overwatch.exe inside {game_dir}")
 
 
-def extract_pe_schemas(exe_path: Path) -> tuple[dict, dict]:
-    """Return (lobby_schemas, game_schemas) extracted offline from Overwatch.exe."""
+def extract_lobby_signing_key_from_image(image: bytes, scan_ranges: list[tuple[int, int]]) -> bytes:
+    """Extract the 64-byte lobby state-blob HMAC signing key from a mapped 104319 PE image."""
+    end = LOBBY_STATE_BLOB_KEY_RVA + LOBBY_STATE_BLOB_KEY_LEN
+    if end > len(image):
+        raise ValueError("PE image is too small to contain the 104319 lobby signing key")
+    if scan_ranges and not any(lo <= LOBBY_STATE_BLOB_KEY_RVA and end <= hi for lo, hi in scan_ranges):
+        raise ValueError("104319 lobby signing key RVA is outside mapped .rdata/.data sections")
+    key = image[LOBBY_STATE_BLOB_KEY_RVA:end]
+    if len(key) != LOBBY_STATE_BLOB_KEY_LEN or not any(key):
+        raise ValueError("Extracted 104319 lobby signing key is empty")
+    return key
+
+
+def extract_pe_artifacts(exe_path: Path) -> tuple[dict, dict, bytes]:
+    """Return (lobby_schemas, game_schemas, lobby_signing_key) extracted offline from Overwatch.exe."""
     base, image, ranges = map_pe_image(exe_path)
     reader = _PeSchemaReader(base, image, ranges)
     lobby = reader.extract(set(LOBBY_CRCS))
@@ -164,13 +182,21 @@ def extract_pe_schemas(exe_path: Path) -> tuple[dict, dict]:
             f"Incomplete JAM schema extraction from {exe_path.name}: "
             f"missing {len(missing_lobby)} lobby and {len(missing_game)} game-link protocols"
         )
+    signing_key = extract_lobby_signing_key_from_image(image, ranges)
+    return lobby, game, signing_key
+
+
+def extract_pe_schemas(exe_path: Path) -> tuple[dict, dict]:
+    """Return (lobby_schemas, game_schemas) extracted offline from Overwatch.exe."""
+    lobby, game, _ = extract_pe_artifacts(exe_path)
     return lobby, game
 
 
 def write_pe_schemas(game_dir: Path, out_dir: Path) -> tuple[int, int]:
     exe = locate_client_executable(game_dir)
-    lobby, game = extract_pe_schemas(exe)
+    lobby, game, signing_key = extract_pe_artifacts(exe)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "schemas_174.json").write_text(json.dumps(lobby), encoding="utf-8")
     (out_dir / "game_schemas_174.json").write_text(json.dumps(game), encoding="utf-8")
+    (out_dir / "lobby_state_blob.key").write_bytes(signing_key)
     return len(lobby), len(game)

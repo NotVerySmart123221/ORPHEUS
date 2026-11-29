@@ -182,7 +182,10 @@ fn layout(index: u8) -> Result<&'static [Field], WorldError> {
             fields[index] = match index {
                 // These nested fields have no writer in the reference.
                 0..=4 => Unsupported,
-                5..=18 => U64,
+                // Retail 104319 encodes the 14 stat GUIDs as compact byte-masked IDs
+                // (not raw u64); raw u64 desyncs fields 19 (score), 20 (threshold),
+                // 21..=34 (stat values), and 36 (on_fire).
+                5..=18 => Id,
                 _ => F32,
             };
             index += 1;
@@ -197,6 +200,7 @@ fn layout(index: u8) -> Result<&'static [Field], WorldError> {
         51 => &HEALTH,
         64 => &STATS,
         EQUIPPED_COSMETICS => &[Id; 9],
+        72 => &[Entity],
         74 => &[Id, I16, I8, U8, U8, I8, U8, U8, U8],
         75 => &[Id; 6],
         90 => &[Leases],
@@ -577,6 +581,11 @@ pub struct Create {
     pub rotation: [f32; 4],
     pub movement: Option<Movement>,
     pub frame_back: u32,
+    /// When set, stamp the embedded movement record `lead` ticks ahead of the
+    /// packet frame (`CREATE_BASE - (tick + lead)`) at serialization time.
+    /// Keeps the own body's initial movement ahead of client-predicted frames
+    /// without saturating at `0xFFFF_FFFE`.
+    pub frame_lead: Option<u32>,
     pub skin: SkinTheme,
     pub movement_parent: Option<u32>,
 }
@@ -591,6 +600,7 @@ impl Create {
             rotation: [0.0, 0.0, 0.0, 1.0],
             movement: None,
             frame_back: 1,
+            frame_lead: None,
             skin: SkinTheme::default(),
             movement_parent: None,
         }
@@ -599,6 +609,10 @@ impl Create {
 
 /// Create a definition-based entity. The origin is its bit offset in the payload.
 pub fn create(origin: usize, entity: &Create) -> Result<BitWriter, WorldError> {
+    create_at(origin, entity, None)
+}
+
+fn create_at(origin: usize, entity: &Create, tick: Option<u32>) -> Result<BitWriter, WorldError> {
     let mut flags = entity.flags;
     if entity.movement.is_some() {
         flags |= WITH_MOVEMENT;
@@ -625,10 +639,14 @@ pub fn create(origin: usize, entity: &Create) -> Result<BitWriter, WorldError> {
         }
     }
     if let Some(movement) = &entity.movement {
+        let frame_back = match (entity.frame_lead, tick) {
+            (Some(lead), Some(tick)) => CREATE_BASE.wrapping_sub(tick.wrapping_add(lead)),
+            _ => entity.frame_back,
+        };
         write_movement(
             &mut out,
             movement,
-            Some(entity.frame_back),
+            Some(frame_back),
             Some(CREATE_BASE),
             entity.movement_parent,
         )?;
@@ -708,7 +726,7 @@ fn write_entity(out: &mut BitWriter, item: &EntityUpdate, tick: u32) -> Result<(
     out.bits(opcode, 2)?;
     let origin = out.bit_len() + 14;
     let record = match operation {
-        Operation::Create(entity) => Some(create(origin, entity)?),
+        Operation::Create(entity) => Some(create_at(origin, entity, Some(tick))?),
         Operation::Placeable(index) => Some(create_placeable(origin, *index)?),
         Operation::Update(components) => Some(update(origin, components)?),
         Operation::Destroy => None,

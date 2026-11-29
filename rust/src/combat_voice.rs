@@ -50,13 +50,9 @@ pub struct CombatVoiceCatalog {
 }
 
 impl CombatVoiceCatalog {
-    /// Load an optional combat voice catalog, returning an empty catalog when absent.
+    /// Load the combat voice catalog from the runtime pack.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(text) => Self::from_json(&text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
-        }
+        Self::from_json(&fs::read_to_string(path)?)
     }
 
     /// Parse and validate a combat voice catalog from JSON.
@@ -418,11 +414,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_loads_empty_default() {
+    fn missing_file_returns_not_found() {
         let dir = tempfile::tempdir().unwrap();
-        let catalog = CombatVoiceCatalog::load(dir.path().join("missing.json")).unwrap();
-        assert!(catalog.is_empty());
-        assert_eq!(catalog.multikill_cue(2, 0), None);
+        let error = CombatVoiceCatalog::load(dir.path().join("missing.json")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

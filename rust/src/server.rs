@@ -826,6 +826,23 @@ impl Lobby {
                 }
                 continue;
             }
+            if let Some(ux) = crate::lobby_player_messages::UxStateRequest::read(&request) {
+                match ux.apply(&login.account) {
+                    Ok(reply) => {
+                        session.send(&reply)?;
+                    }
+                    Err(error) => {
+                        eprintln!("[lobby] ignoring invalid UX state update: {error}");
+                    }
+                }
+                continue;
+            }
+            if let Some(seen) = crate::lobby_ranked::SeasonSeenRequest::read(&request) {
+                if let Err(error) = seen.apply(&login.account) {
+                    eprintln!("[lobby] ignoring invalid season-seen update: {error}");
+                }
+                continue;
+            }
             if let Some(equip) = EquipRequest::read(&request) {
                 if let Some(equipped) = equip.apply(&login, &self.collection, wall_time)? {
                     if let (Some(seat), Some(skin)) = (&lease.seat, equipped.skin) {
@@ -965,7 +982,17 @@ fn serve(listener: TcpListener, lobby: Arc<Lobby>, shutdown: mpsc::Receiver<()>)
                 id = id.wrapping_add(1);
                 let lobby = Arc::clone(&lobby);
                 let _ = peers.spawn("orpheus-lobby-peer", socket, move |stream| {
-                    let _ = lobby.serve_peer(stream, id);
+                    if let Err(error) = lobby.serve_peer(stream, id) {
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::BrokenPipe
+                        ) {
+                            eprintln!("[lobby] peer {id} error: {error}");
+                        }
+                    }
                 });
             }
         } else if !matches!(

@@ -256,6 +256,37 @@ fn entity_create_update(
     vitals: Option<&Vitals>,
     supported: (bool, bool),
 ) -> Option<EntityUpdate> {
+    entity_create_update_ext(
+        wire,
+        team,
+        actor_flags,
+        definition,
+        attach,
+        position,
+        yaw,
+        local_offset,
+        vitals,
+        supported,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn entity_create_update_ext(
+    wire: u32,
+    team: u8,
+    actor_flags: u64,
+    definition: u64,
+    attach: Option<u32>,
+    position: Vec3,
+    yaw: i32,
+    local_offset: Option<Vec3>,
+    vitals: Option<&Vitals>,
+    supported: (bool, bool),
+    pet_owner: Option<u32>,
+    with_movement: bool,
+) -> Option<EntityUpdate> {
     if definition >> 48 != 0x0400 || !position.into_iter().all(f64::is_finite) {
         return None;
     }
@@ -269,7 +300,14 @@ fn entity_create_update(
             components.push(vitals.component());
         }
     }
+    if let Some(owner) = pet_owner.filter(|&e| valid_entity(e)) {
+        components.push(crate::world::Component {
+            index: 72,
+            fields: vec![Some(crate::world::ComponentValue::Entity(owner))],
+        });
+    }
     let mut create = Create::new(definition, components);
+    let mut update_movement = None;
     if let Some(parent) = attach {
         create.movement_parent = Some(parent);
         let offset = local_offset
@@ -289,10 +327,19 @@ fn entity_create_update(
     } else {
         create.position = position.map(|v| v as f32);
         create.rotation = yaw_rotation(f64::from(yaw));
+        if with_movement {
+            update_movement = Some(Movement {
+                flags: 0,
+                position,
+                yaw,
+                ..Movement::default()
+            });
+        }
     }
     Some(EntityUpdate {
         entity: wire,
         operation: Some(Operation::Create(Box::new(create))),
+        movement: update_movement,
         ..EntityUpdate::default()
     })
 }
@@ -843,6 +890,8 @@ pub(super) struct RoomDeployable {
     pub(super) yaw: i32,
     pub(super) vitals: Option<Vitals>,
     create_components: (bool, bool),
+    has_pet_owner: bool,
+    has_projectile_visual: bool,
     proximity: Option<proximity::Proximity>,
     spawned_tick: u32,
     max_ticks: u32,
@@ -912,7 +961,7 @@ impl RoomSimulation {
                 {
                     return None;
                 }
-                entity_create_update(
+                entity_create_update_ext(
                     wire,
                     deployable.team,
                     0,
@@ -923,6 +972,8 @@ impl RoomSimulation {
                     None,
                     deployable.vitals.as_ref(),
                     deployable.create_components,
+                    deployable.has_pet_owner.then_some(deployable.owner),
+                    deployable.has_projectile_visual,
                 )
             });
         pets.chain(deployables)
@@ -961,7 +1012,7 @@ impl RoomSimulation {
     #[cfg(test)]
     pub(crate) fn deployable_creates(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
         self.room_deployables.iter().filter_map(|(&entity, dep)| {
-            entity_create_update(
+            entity_create_update_ext(
                 entity,
                 dep.team,
                 0,
@@ -972,6 +1023,8 @@ impl RoomSimulation {
                 None,
                 dep.vitals.as_ref(),
                 dep.create_components,
+                dep.has_pet_owner.then_some(dep.owner),
+                dep.has_projectile_visual,
             )
         })
     }
@@ -1325,7 +1378,10 @@ impl RoomSimulation {
                 )
             },
         );
-        let Some(update) = entity_create_update(
+        let has_pet_owner = body.is_some_and(|b| b.components.contains("STUPetComponent"));
+        let has_projectile_visual =
+            body.is_some_and(|b| b.components.contains("STUProjectileVisualComponent"));
+        let Some(update) = entity_create_update_ext(
             entity,
             team,
             0, // A deployed projectile inherits team affiliation alone.
@@ -1336,6 +1392,8 @@ impl RoomSimulation {
             None,
             vitals.as_ref(),
             supported,
+            has_pet_owner.then_some(owner),
+            has_projectile_visual,
         ) else {
             return;
         };
@@ -1380,6 +1438,8 @@ impl RoomSimulation {
                 yaw,
                 vitals,
                 create_components: supported,
+                has_pet_owner,
+                has_projectile_visual,
                 proximity,
                 spawned_tick: tick,
                 max_ticks,
@@ -1580,27 +1640,60 @@ impl RoomSimulation {
         };
         let health = if is_pet {
             self.room_pets.get_mut(&wire).and_then(|pet| {
+                let owner = pet.owner;
+                let is_barrier = pet.attach.is_some()
+                    || pet.solid_wall
+                    || pet
+                        .vitals
+                        .as_ref()
+                        .is_some_and(|v| v.maximum() >= 450.0 && pet.ai_fire_cooldown == 0);
                 pet.vitals
                     .as_mut()
-                    .map(|vitals| (vitals, pet.create_components.1))
+                    .map(|vitals| (vitals, pet.create_components.1, owner, is_barrier))
             })
         } else {
             self.room_deployables.get_mut(&wire).and_then(|dep| {
+                let owner = dep.owner;
+                let is_barrier = dep
+                    .vitals
+                    .as_ref()
+                    .is_some_and(|v| v.maximum() >= 450.0 && dep.proximity.is_none());
                 dep.vitals
                     .as_mut()
-                    .map(|vitals| (vitals, dep.create_components.1))
+                    .map(|vitals| (vitals, dep.create_components.1, owner, is_barrier))
             })
         };
-        let Some((vitals, wire_vitals)) = health else {
+        let Some((vitals, wire_vitals, prop_owner, is_barrier)) = health else {
             return 0.0;
         };
         if vitals.death().is_some() {
             return 0.0;
         }
+        let max_hp = vitals.maximum();
         let outcome = vitals.damage(damage, death);
         if outcome.dealt > 0.0 || outcome.killed {
             self.scripted_health
                 .extend(take_entity_health(wire, vitals, wire_vitals));
+        }
+        if outcome.dealt > 0.0 && is_barrier && source != prop_owner {
+            let now_secs = Self::sim_now_secs(tick);
+            if let Some((blocker_owner, _)) = self.resolve_player_owner(prop_owner) {
+                self.scoreboard
+                    .record_damage_blocked(blocker_owner, outcome.dealt, now_secs);
+            }
+            if let Some((attacker_owner, _)) = self.resolve_player_owner(source) {
+                self.scoreboard
+                    .record_barrier_damage(attacker_owner, outcome.dealt, now_secs);
+            }
+        }
+        if outcome.killed && !is_barrier && source != prop_owner {
+            let points = if max_hp >= 500.0 { 50 } else { 25 };
+            self.award_retail_score_event(
+                source,
+                points,
+                crate::game_progression::SCORE_LABEL_PET_ELIMINATION,
+                tick,
+            );
         }
         outcome.dealt
     }
@@ -1700,13 +1793,25 @@ impl RoomSimulation {
             } else {
                 75.0 * falloff
             };
-            let _ = self.apply_health(
+            if let Ok(Some(outcome)) = self.apply_health(
                 target,
                 crate::game_combat::HealthEffect::Damage(burst),
                 death,
                 now,
                 None,
-            );
+            ) {
+                if outcome.delta < 0.0 {
+                    self.emit_ability_damage_feedback(
+                        shooter,
+                        target,
+                        tick,
+                        -outcome.delta,
+                        outcome.killed,
+                        outcome.elim_fire,
+                        None,
+                    );
+                }
+            }
             let entry = self.actor_statuses.entry(target).or_default();
             entry.dot_ticks = burn_ticks;
             entry.dot_per_tick = if target == shooter {
@@ -1750,40 +1855,47 @@ impl RoomSimulation {
     /// Teleporter interact (`F`): when an allied player presses Interact within 2.5m
     /// of one pad of a paired allied deployable/pet (e.g. Symmetra Teleporter),
     /// return the paired exit pad position.
-    pub(super) fn teleporter_exit_for(&self, position: Vec3, team: u8) -> Option<Vec3> {
-        let pads: Vec<(u32, u64, Vec3)> = self
+    pub(super) fn teleporter_exit_for(&self, position: Vec3, team: u8) -> Option<(Vec3, u32)> {
+        let pads: Vec<(u32, u64, Vec3, u32)> = self
             .room_pets
             .iter()
             .filter(|(_, p)| p.team == team && p.attach.is_none())
-            .map(|(&w, p)| (w, p.definition, p.position))
+            .map(|(&w, p)| (w, p.definition, p.position, p.owner))
             .chain(
                 self.room_deployables
                     .iter()
                     .filter(|(_, d)| d.team == team)
-                    .map(|(&w, d)| (w, d.definition, d.position)),
+                    .map(|(&w, d)| (w, d.definition, d.position, d.owner)),
             )
             .collect();
-        for &(wire, def, pos) in &pads {
+        for &(wire, def, pos, owner) in &pads {
             let dist = (pos[0] - position[0])
                 .hypot(pos[2] - position[2])
                 .hypot(pos[1] - position[1]);
             if dist <= 2.5 {
-                if let Some(&(_, _, dest)) = pads
+                if let Some(&(_, _, dest, _)) = pads
                     .iter()
-                    .find(|&&(other_w, other_def, _)| other_w != wire && other_def == def)
+                    .find(|&&(other_w, other_def, _, _)| other_w != wire && other_def == def)
                 {
-                    return Some([dest[0], dest[1] + 0.1, dest[2]]);
+                    return Some(([dest[0], dest[1] + 0.1, dest[2]], owner));
                 }
             }
         }
         None
     }
 
+    #[cfg(test)]
     pub(super) fn advance_deployables(&mut self, tick: u32) {
+        let now =
+            Duration::from_secs_f64(f64::from(tick) * crate::game_clock::TICK_PERIOD.as_secs_f64());
+        self.advance_deployables_at(tick, now);
+    }
+
+    pub(super) fn advance_deployables_at(&mut self, tick: u32, now: Duration) {
         self.step_status_effects(tick);
         self.advance_scheduled_voices(tick);
         self.advance_progression_and_replay(tick);
-        self.step_hero_mechanics(tick);
+        self.step_hero_mechanics(tick, now);
         let frame = self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f));
 
         // Step active room pets (barriers, turrets, walls, teleporters).
@@ -1905,9 +2017,7 @@ impl RoomSimulation {
     /// - Gliding Self-Destruct bombs (3s glide + 1000-dmg 20m LOS/barrier-occluded blast)
     /// - Echo Duplicate 15s expiry revert
     /// - Mercy Resurrect soul anchor expiry
-    fn step_hero_mechanics(&mut self, tick: u32) {
-        let now =
-            Duration::from_secs_f64(f64::from(tick) * crate::game_clock::TICK_PERIOD.as_secs_f64());
+    fn step_hero_mechanics(&mut self, tick: u32, now: Duration) {
         let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
 
         // 1. Expire old fallen-ally Soul Anchors (10s window).
@@ -2045,13 +2155,25 @@ impl RoomSimulation {
                     }
                 }
                 let dmg = (1000.0 * (1.0 - (d / radius) * 0.9)).clamp(100.0, 1000.0);
-                let _ = self.apply_health(
+                if let Ok(Some(outcome)) = self.apply_health(
                     target,
                     crate::game_combat::HealthEffect::Damage(dmg),
                     death,
                     now,
                     None,
-                );
+                ) {
+                    if outcome.delta < 0.0 {
+                        self.emit_ability_damage_feedback(
+                            bomb.owner,
+                            target,
+                            tick,
+                            -outcome.delta,
+                            outcome.killed,
+                            outcome.elim_fire,
+                            None,
+                        );
+                    }
+                }
                 let _ =
                     self.queue_combat_impulse(target, tick, [dir[0] * 12.0, 7.5, dir[2] * 12.0]);
             }
@@ -2135,13 +2257,25 @@ impl RoomSimulation {
                         impulse: velocity,
                         geometry: None,
                     };
-                    let _ = self.apply_health(
+                    if let Ok(Some(outcome)) = self.apply_health(
                         entity,
                         crate::game_combat::HealthEffect::Damage(damage),
                         death,
                         now,
                         Some(&impact),
-                    );
+                    ) {
+                        if outcome.delta < 0.0 {
+                            self.emit_ability_damage_feedback(
+                                death.killer,
+                                entity,
+                                tick,
+                                -outcome.delta,
+                                outcome.killed,
+                                outcome.elim_fire,
+                                impact.loadout,
+                            );
+                        }
+                    }
                     if let Some(velocity) = velocity {
                         let _ = self.queue_combat_impulse(entity, tick, velocity);
                     }
@@ -2186,19 +2320,44 @@ impl RoomSimulation {
                     frame: tick,
                     killer: trap_owner,
                 };
-                let _ = self.apply_health(
+                if let Ok(Some(outcome)) = self.apply_health(
                     victim,
                     crate::game_combat::HealthEffect::Damage(trap_rule.damage),
                     death,
                     now,
                     None,
-                );
+                ) {
+                    if outcome.delta < 0.0 {
+                        self.emit_ability_damage_feedback(
+                            trap_owner,
+                            victim,
+                            tick,
+                            -outcome.delta,
+                            outcome.killed,
+                            outcome.elim_fire,
+                            None,
+                        );
+                    }
+                }
                 let st = self.actor_statuses.entry(victim).or_default();
                 st.rooted_until = Some(
                     st.rooted_until
                         .unwrap_or(0)
                         .max(tick.saturating_add(trap_rule.root_ticks)),
                 );
+                self.award_retail_score_event(
+                    trap_owner,
+                    25,
+                    crate::game_progression::SCORE_LABEL_ENEMY_TRAPPED,
+                    tick,
+                );
+                if let Some((owner, _)) = self.resolve_player_owner(trap_owner) {
+                    self.scoreboard.record_offensive_assist_link(
+                        owner,
+                        victim,
+                        Self::sim_now_secs(tick),
+                    );
+                }
             }
 
             let mut ai_hits: Vec<(u32, u32, f64, Option<Vec3>)> = Vec::new();
@@ -2322,13 +2481,25 @@ impl RoomSimulation {
                     frame: tick,
                     killer: owner,
                 };
-                let _ = self.apply_health(
+                if let Ok(Some(outcome)) = self.apply_health(
                     target,
                     crate::game_combat::HealthEffect::Damage(dmg),
                     death,
                     now,
                     None,
-                );
+                ) {
+                    if outcome.delta < 0.0 {
+                        self.emit_ability_damage_feedback(
+                            owner,
+                            target,
+                            tick,
+                            -outcome.delta,
+                            outcome.killed,
+                            outcome.elim_fire,
+                            None,
+                        );
+                    }
+                }
                 if let Some(imp) = impulse {
                     let _ = self.queue_combat_impulse(target, tick, imp);
                 }
@@ -2431,6 +2602,19 @@ impl RoomSimulation {
         self.apply_actor_stun(victim_wire, tick, hook.pull_ticks);
         let st = self.actor_statuses.entry(victim_wire).or_default();
         st.hook_pull = Some((puller_wire, dest, tick.saturating_add(hook.pull_ticks)));
+        self.award_retail_score_event(
+            puller_wire,
+            25,
+            crate::game_progression::SCORE_LABEL_ENEMY_HOOKED,
+            tick,
+        );
+        if let Some((owner, _)) = self.resolve_player_owner(puller_wire) {
+            self.scoreboard.record_offensive_assist_link(
+                owner,
+                victim_wire,
+                Self::sim_now_secs(tick),
+            );
+        }
     }
 
     /// Detonate owner's oldest Junkrat Concussion Mine for AoE damage +
@@ -2498,13 +2682,25 @@ impl RoomSimulation {
             } else {
                 let falloff = (1.0 - (d / mine.blast_radius) * falloff_span)
                     .clamp(mine.min_damage_ratio, 1.0);
-                let _ = self.apply_health(
+                if let Ok(Some(outcome)) = self.apply_health(
                     target,
                     crate::game_combat::HealthEffect::Damage(mine.max_damage * falloff),
                     death,
                     now,
                     None,
-                );
+                ) {
+                    if outcome.delta < 0.0 {
+                        self.emit_ability_damage_feedback(
+                            owner_wire,
+                            target,
+                            tick,
+                            -outcome.delta,
+                            outcome.killed,
+                            outcome.elim_fire,
+                            None,
+                        );
+                    }
+                }
                 let _ = self.queue_combat_impulse(
                     target,
                     tick,
@@ -2560,10 +2756,11 @@ impl RoomSimulation {
         self.pending_duplicate_reverts.insert(owner, target_body);
     }
 
-    /// Mercy Resurrect: revive the nearest fallen ally soul anchor within 5.5m
-    /// by clearing their respawn timer immediately.
+    /// Mercy Resurrect: revive the nearest fallen ally soul anchor (player or
+    /// friendly bot) within 5.5m by clearing their respawn timer immediately.
     pub(super) fn try_resurrect_nearest_ally(
         &mut self,
+        healer_wire: u32,
         healer_team: u8,
         healer_pos: Vec3,
         tick: u32,
@@ -2583,7 +2780,16 @@ impl RoomSimulation {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)?;
         let anchor = self.soul_anchors.swap_remove(idx);
-        self.schedule_player_respawn(anchor.body, now);
+        if let Some(bot_wire) = anchor.bot {
+            if let Ok(Some(state)) = self.state_mut(bot_wire) {
+                if state.bot.dead {
+                    state.resurrect_pending = Some((anchor.position, state.bot.yaw, healer_wire));
+                    state.respawn_at = Some(now);
+                }
+            }
+        } else {
+            self.schedule_player_respawn(anchor.body, now);
+        }
         Some(anchor)
     }
 
@@ -2660,13 +2866,25 @@ impl RoomSimulation {
             let dx = pos[0] - center[0];
             let dz = pos[2] - center[2];
             let len = dx.hypot(dz).max(1e-4);
-            let _ = self.apply_health(
+            if let Ok(Some(outcome)) = self.apply_health(
                 target,
                 crate::game_combat::HealthEffect::Damage(dva.call_mech_crush_damage),
                 death,
                 now,
                 None,
-            );
+            ) {
+                if outcome.delta < 0.0 {
+                    self.emit_ability_damage_feedback(
+                        owner_wire,
+                        target,
+                        tick,
+                        -outcome.delta,
+                        outcome.killed,
+                        outcome.elim_fire,
+                        None,
+                    );
+                }
+            }
             let _ = self.queue_combat_impulse(target, tick, [dx / len * 9.0, 5.5, dz / len * 9.0]);
         }
     }
@@ -3440,16 +3658,17 @@ mod tests {
         };
         sim.soul_anchors.push(crate::game_combat::SoulAnchor {
             body,
+            bot: None,
             team: 0,
             position: [10.0, 0.0, 10.0],
             expires_tick: 1000,
         });
         assert!(
-            sim.try_resurrect_nearest_ally(0, [25.0, 0.0, 25.0], 200, Duration::from_secs(3))
+            sim.try_resurrect_nearest_ally(0, 0, [25.0, 0.0, 25.0], 200, Duration::from_secs(3))
                 .is_none()
         );
         let revived =
-            sim.try_resurrect_nearest_ally(0, [12.0, 0.0, 11.0], 200, Duration::from_secs(3));
+            sim.try_resurrect_nearest_ally(0, 0, [12.0, 0.0, 11.0], 200, Duration::from_secs(3));
         assert_eq!(revived.map(|a| a.body), Some(body));
         assert!(sim.soul_anchors.is_empty());
     }

@@ -15,6 +15,22 @@ from runtime_voice import VOICE_CATALOGS
 GRAPH = "data/game_graphs_174.json.gz"
 PRACTICE_MODE = "0x0230000000000018"
 PRACTICE_COLLISION = ("collision/0688.col", "collision/0688.rays.col")
+JUNKENSTEIN_COLLISION = ("collision/06C9.col", "collision/06C9.rays.col")
+REQUIRED_COLLISION = (*PRACTICE_COLLISION, *JUNKENSTEIN_COLLISION)
+REQUIRED_JUNKENSTEIN = (
+    "data/junkenstein/junkenstein-npcs.json",
+    "data/junkenstein/junkenstein-map-world.json",
+)
+REQUIRED_ENRICHED = (
+    "data/emote_aliases_174.json",
+    "data/emote_blend_trees_174.json",
+    "data/emote_durations_174.json",
+    "data/emote_scalar_tracks_174.json",
+    "data/greeting_durations_174.json",
+    "data/combat_hurt_volumes.json",
+    "data/combat_voice_174.json",
+    "data/map_environment_174.json",
+)
 
 
 def stock_model_issue(bodies):
@@ -169,8 +185,8 @@ def _check_graphs(bundle):
         print("Referenced graphs absent from this bundle: " + ", ".join(f"{index:04X}" for index in missing))
 
 
-def validate_pack(path: Path, *, require_gameplay_data: bool = False) -> None:
-    """Verify the runtime and report stock model coverage for gameplay."""
+def validate_pack(path: Path, *, require_gameplay_data: bool = True) -> None:
+    """Verify that the runtime pack contains all required Practice Range, Junkenstein, and enriched gameplay data."""
     try:
         root = Path(path).resolve(strict=True)
         entries = verify_manifest(root)
@@ -180,8 +196,17 @@ def validate_pack(path: Path, *, require_gameplay_data: bool = False) -> None:
         with gzip.open(_pack_file(root, GRAPH), "rt", encoding="utf-8") as source:
             graph = json.load(source)
         _check_graphs(graph)
-        issues = [f"Missing Practice Range collision cache: {name}" for name in PRACTICE_COLLISION
+        issues = [f"Missing required collision cache: {name}" for name in REQUIRED_COLLISION
                   if name not in entries]
+        issues.extend(f"Missing required Junkenstein data: {name}" for name in REQUIRED_JUNKENSTEIN
+                      if name not in entries)
+        issues.extend(f"Missing required enriched gameplay catalog: {name}" for name in REQUIRED_ENRICHED
+                      if name not in entries)
+        if not (isinstance(graph.get("junkenstein"), dict) and graph["junkenstein"].get("pairs")):
+            issues.append("Missing Junkenstein enemy graph overlay in data/game_graphs_174.json.gz")
+        if not (isinstance(graph.get("asset_categories"), dict) and graph["asset_categories"]
+                and isinstance(graph.get("asset_textures"), dict) and graph["asset_textures"]):
+            issues.append("Missing wheel asset_categories or asset_textures in data/game_graphs_174.json.gz")
         for name in VOICE_CATALOGS:
             if f"data/{name}" not in entries:
                 issues.append(f"Missing player voice metadata: data/{name}")
@@ -209,8 +234,8 @@ def validate_pack(path: Path, *, require_gameplay_data: bool = False) -> None:
         raise ValueError(f"runtime validation failed: {error}") from error
 
     if issues:
-        message = ("\n".join(issues) + "\nRebuild from the installation with the old pack as input:\n"
-                   '  python scripts/runtime.py build "<OW1 folder>" --inputs "<old pack>" --output "<new directory>"')
+        message = ("\n".join(issues) + "\nRebuild from the installation:\n"
+                   '  python scripts/runtime.py build "<OW1 folder>" --output "<new directory>"')
         if require_gameplay_data:
             raise ValueError(message)
         print(message, flush=True)

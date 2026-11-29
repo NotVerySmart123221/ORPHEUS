@@ -14,7 +14,7 @@ use serde_json::Value as Json;
 use crate::{
     script_expr::{self, EmptyContext, EvalError, StackPriority, Variable},
     script_graph::{Body, GraphBinding, GraphStore, Node, asset_guid},
-    script_modifiers::{Modifier, ModifierKey},
+    script_modifiers::{DirectionModifier, Modifier, ModifierKey},
     script_runtime::{FRAME_MS, frame_start},
     script_wire::{Value, Variables},
 };
@@ -700,6 +700,13 @@ impl Component {
             .snapshot
             .initialization_complete()
             .then(|| self.machine.movement_modifiers.clone()))
+    }
+
+    /// Read active channel-2 `MOVE_DIRECTION` vector modifiers published by
+    /// `STU_316CFEF2` states (e.g. Doomfist Rocket Punch `0x0D06:76`).
+    pub fn direction_modifiers(&self) -> Option<&BTreeMap<ModifierKey, DirectionModifier>> {
+        (!self.halted && self.machine.snapshot.initialization_complete())
+            .then_some(&self.machine.direction_modifiers)
     }
 
     /// Read the tether belonging to a live ticking state of this body.

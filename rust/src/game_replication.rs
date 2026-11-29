@@ -50,9 +50,9 @@ const BODY_REUSE_DELAY: Duration = Duration::from_secs(30);
 // Resource bound for this worker. The reference keeps 64 predicted states and
 // 32 commands. A farther-ahead command can be retried once the clock catches up.
 const MAX_INPUT_LEAD: u32 = 96;
-// Several retransmit windows fit before a peer exhausts this queue. One final
-// leave marker may follow the accepted prefix when the cap is reached.
-const MAX_PENDING_INPUT: usize = 256;
+// Several retransmit windows and brief client hitches fit before a peer exhausts
+// this queue. One final leave marker may follow the accepted prefix when the cap is reached.
+const MAX_PENDING_INPUT: usize = 1024;
 // BodyScript.command retains this many intermediate VM frames before its
 // requested frame. The first neutral release runs even across a larger gap.
 const MAX_SCRIPT_TAIL: u32 = 256;
@@ -215,6 +215,14 @@ pub(crate) trait OwnerBodyRuntime: Send + Sync {
     }
 
     fn mover_override(&self) -> Option<crate::mover_settings::MoverSettings> {
+        None
+    }
+
+    fn direction_modifiers(
+        &self,
+    ) -> Option<
+        &BTreeMap<crate::mover_modifiers::ModifierKey, crate::mover_modifiers::DirectionModifier>,
+    > {
         None
     }
 

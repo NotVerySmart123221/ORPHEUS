@@ -13,6 +13,9 @@ STATUS_SCRIPTS = "status_scripts_174.json"
 NS = "{https://yretenai.com/dragonml/v1}"
 
 
+STATUS_SCRIPT_FIELDS = ("m_5A4051BC", "m_14AA219A")
+
+
 def status_scripts(xml: Path):
     result = {}
     for path in sorted(xml.glob("*.053.xml")):
@@ -24,10 +27,15 @@ def status_scripts(xml: Path):
             raise ValueError(f"Malformed status definition {path.name}: {error}") from error
         if root.tag != "STU_76F2C784":
             continue
-        entries = [child for child in root if child.get(NS + "name") == "m_5A4051BC"]
+        entries = [
+            child
+            for child in root
+            if child.get(NS + "name") in STATUS_SCRIPT_FIELDS
+        ]
         if not entries:
             continue
-        if (len(entries) != 1 or root.get("m_5A4051BC") is not None or
+        field_name = entries[0].get(NS + "name")
+        if (len(entries) != 1 or root.get(field_name) is not None or
                 entries[0].tag != NS + "ref" or entries[0].get("Target") != "STU_6BE90C5C"):
             raise ValueError(f"Ambiguous on-apply script field in {path.name}")
         guid = entries[0].get("GUID", "")

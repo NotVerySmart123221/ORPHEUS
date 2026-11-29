@@ -323,6 +323,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .map(crate::mover_settings::MoverSettings::from)
     }
 
+    fn direction_modifiers(
+        &self,
+    ) -> Option<
+        &BTreeMap<crate::mover_modifiers::ModifierKey, crate::mover_modifiers::DirectionModifier>,
+    > {
+        if self.world.vitals.death().is_some() {
+            return None;
+        }
+        self.component.direction_modifiers()
+    }
+
     fn take_body_swap(&mut self) -> Option<u64> {
         self.world.pending_body_swap.take()
     }
@@ -522,11 +533,13 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 })
                 .unwrap_or([0.0, 0.0, -1.0]);
             let params = damage_taken_parameters(result.dealt, hit_dir, source.killer, tags);
-            let _ = self.component.queue_entity_message_from(
-                source.killer,
-                DAMAGE_TAKEN_MESSAGE,
-                params,
-            );
+            if self
+                .component
+                .queue_entity_message_from(source.killer, DAMAGE_TAKEN_MESSAGE, params)
+                .is_ok_and(|queued| queued > 0)
+            {
+                let _ = self.component.run_now(&mut self.world);
+            }
         }
         Self::sync_body_health_logged(self);
         result
@@ -783,10 +796,20 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         }
                     }
                 }
-                if let Some(&Value::Entity(entity)) = snapshot.variables.get(&2337) {
-                    if crate::script_expr::valid_entity(entity) && entity != shot.entity {
+                match snapshot.variables.get(&2337) {
+                    Some(&Value::Entity(entity))
+                        if crate::script_expr::valid_entity(entity) && entity != shot.entity =>
+                    {
                         return Some(entity);
                     }
+                    Some(Value::Array(entities)) => {
+                        if let Some(&Value::Entity(entity)) = entities.first() {
+                            if crate::script_expr::valid_entity(entity) && entity != shot.entity {
+                                return Some(entity);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 None
             });

@@ -1512,6 +1512,10 @@ impl Body {
     pub fn has_model_hardpoints(&self) -> bool {
         !self.model_hardpoints.is_empty()
     }
+
+    pub fn has_only_stock_model_hardpoints(&self) -> bool {
+        self.model_hardpoints.len() == 1 && self.model_hardpoints.contains_key(&0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -96,7 +96,10 @@ pub struct MotionInput {
 
 impl MotionInput {
     pub(crate) fn with_modifiers(mut self, modifiers: &ActiveModifiers) -> Self {
-        (self.right, self.forward) = modifiers.throttles(self.right, self.forward);
+        let angle = f64::from(self.yaw) * TURN;
+        let facing = [angle.sin() as f32, angle.cos() as f32];
+        (self.right, self.forward) =
+            modifiers.throttles_with_facing(self.right, self.forward, facing);
         self
     }
 }

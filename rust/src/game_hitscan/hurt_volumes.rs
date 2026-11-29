@@ -432,11 +432,7 @@ pub(crate) struct HurtVolumeCatalog {
 
 impl HurtVolumeCatalog {
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
-        match fs::read_to_string(path) {
-            Ok(text) => Self::from_json(&text),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
-        }
+        Self::from_json(&fs::read_to_string(path)?)
     }
 
     pub(crate) fn from_json(text: &str) -> io::Result<Self> {
@@ -474,6 +470,38 @@ impl HurtVolumeCatalog {
                         cap.b[1] += 1.32;
                         cap.a[2] += 0.22;
                         cap.b[2] += 0.22;
+                    }
+                }
+            }
+            // Generic bind-pose hover normalization: when a hovering model's raw bind-pose
+            // capsules extend significantly underground (`min_y < -0.15`) and place a large
+            // spherical crit volume (`r >= 0.35`) at chest level (`y < 1.55`), lift all
+            // capsules into their standing hover pose (`+0.43m`) so torso shots register as
+            // body, headshots align with the visual head (~1.91m), and base spheres hover
+            // cleanly above the floor. Automatically a no-op once CASC idle pose is baked in.
+            if !raw.capsules.is_empty() {
+                let min_y = raw
+                    .capsules
+                    .iter()
+                    .map(|c| c.a[1].min(c.b[1]) - c.radius)
+                    .fold(f64::INFINITY, f64::min);
+                let low_sphere_crit = raw.capsules.iter().any(|c| {
+                    c.critical
+                        && (c.a[1] - c.b[1]).abs() <= 1e-4
+                        && c.radius >= 0.35
+                        && c.a[1] < 1.55
+                });
+                if min_y < -0.15 && low_sphere_crit {
+                    const HOVER_LIFT: f64 = 0.43;
+                    raw.body.lower += HOVER_LIFT;
+                    raw.body.upper += HOVER_LIFT;
+                    if let Some(head) = &mut raw.head {
+                        head.lower += HOVER_LIFT;
+                        head.upper += HOVER_LIFT;
+                    }
+                    for cap in &mut raw.capsules {
+                        cap.a[1] += HOVER_LIFT;
+                        cap.b[1] += HOVER_LIFT;
                     }
                 }
             }

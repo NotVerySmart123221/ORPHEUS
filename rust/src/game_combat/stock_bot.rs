@@ -41,6 +41,9 @@ mod tests;
 
 const HUD_HEALTH: u32 = 1732;
 const RESET_MESSAGE: u64 = 0x0240_0000_0000_0013;
+const HEALED_MESSAGE: u64 = 0x0240_0000_0000_003e;
+const RESURRECTED_MESSAGE: u64 = 0x0240_0000_0000_006b;
+const HELLO_MESSAGE: u64 = 0x0240_0000_0000_0b9c;
 const YAW_UNITS: f64 = 65_536.0;
 
 #[derive(Clone)]
@@ -48,6 +51,7 @@ pub(crate) struct StockBotCatalog {
     pub(crate) graphs: Arc<GraphStore>,
     pub(crate) codecs: Arc<CodecTable>,
     pub(crate) mode: u64,
+    pub(crate) anim_timing: Option<Arc<crate::anim_timing::AnimationTiming>>,
 }
 
 #[derive(Clone)]
@@ -67,9 +71,12 @@ pub(super) struct StockBotWorld {
     target_tag_effects: TargetTagEffects,
     display_names: HashMap<Site, u64>,
     ai_control_overrides: BTreeMap<(u16, u16), AiControlOverride>,
+    combat_mods: BTreeMap<Site, crate::script_init::CombatModEntry>,
+    anim_timing: Option<Arc<crate::anim_timing::AnimationTiming>>,
     placement_graphs: Vec<u32>,
     spatial_frame: Option<Arc<RoomSpatialFrame>>,
     script_requests: RoomScriptRequests,
+    pending_self_play_scripts: Vec<(Site, crate::script_init::PlayScript)>,
     velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
     voice_variant_counter: usize,
 }
@@ -81,6 +88,137 @@ impl StockBotWorld {
 }
 
 impl World for StockBotWorld {
+    fn admits_generic_player_runtime(&self, site: Site) -> bool {
+        site.entity == self.entity && !self.placement_graphs.contains(&site.graph)
+    }
+
+    fn set_combat_mod(
+        &mut self,
+        site: Site,
+        entry: Option<crate::script_init::CombatModEntry>,
+    ) -> bool {
+        if site.entity != self.entity {
+            return false;
+        }
+        match entry {
+            Some(entry) => {
+                self.combat_mods.insert(site, entry);
+            }
+            None => {
+                self.combat_mods.remove(&site);
+            }
+        }
+        true
+    }
+
+    fn animation_duration(
+        &mut self,
+        site: Site,
+        blend_tree: u64,
+        alias: u64,
+        category: u64,
+    ) -> Option<f64> {
+        (site.entity == self.entity).then_some(())?;
+        self.anim_timing
+            .as_deref()?
+            .duration(self.body, blend_tree, alias, category)
+    }
+
+    fn play_script(
+        &mut self,
+        site: Site,
+        target: u32,
+        request: crate::script_init::PlayScript,
+    ) -> bool {
+        if site.entity != self.entity || self.dead {
+            return false;
+        }
+        if target == self.entity {
+            if self.pending_self_play_scripts.len() < MAX_INIT_WORK {
+                self.pending_self_play_scripts.push((site, request));
+                return true;
+            }
+            return false;
+        }
+        self.spatial_frame.as_deref().is_some_and(|frame| {
+            self.script_requests
+                .queue_play_script(frame, site, target, request)
+        })
+    }
+
+    fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
+        if site.entity != self.entity || !delta.is_finite() || delta == 0.0 {
+            return false;
+        }
+        if self
+            .spatial_frame
+            .as_deref()
+            .is_some_and(|frame| self.script_requests.queue_health(frame, target, delta))
+        {
+            return true;
+        }
+        if target == self.entity && delta > 0.0 && !self.dead && self.vitals.death().is_none() {
+            self.vitals.heal(delta);
+            return true;
+        }
+        false
+    }
+
+    fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
+        if site.entity != self.entity {
+            return false;
+        }
+        self.spatial_frame
+            .as_deref()
+            .is_some_and(|frame| self.script_requests.queue_health_changes(frame, changes))
+    }
+
+    fn tracked_targets(
+        &mut self,
+        site: Site,
+        _origin: u32,
+        _offset: [f64; 3],
+        radius: f64,
+        _filter: &Json,
+    ) -> Option<Vec<u32>> {
+        (site.entity == self.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
+    }
+
+    fn cone_targets(
+        &self,
+        site: Site,
+        _origin: u32,
+        _offset: [f64; 3],
+        radius: f64,
+        _angle: f64,
+        _visible: bool,
+        _filter: &Json,
+    ) -> Option<Vec<u32>> {
+        (site.entity == self.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
+    }
+
+    fn swept_tracked_targets(
+        &mut self,
+        site: Site,
+        _origin: u32,
+        _start_offset: [f64; 3],
+        _end_offset: Option<[f64; 3]>,
+        _local_space: bool,
+        radius: f64,
+        _visible: bool,
+        _filter: &Json,
+    ) -> Option<Vec<crate::script_init::TrackedTarget>> {
+        (site.entity == self.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
+    }
+
+    fn view_targets(
+        &self,
+        site: Site,
+        _query: &crate::script_init::ViewTargetQuery<'_>,
+    ) -> Option<Vec<u32>> {
+        (site.entity == self.entity).then(Vec::new)
+    }
+
     fn admits_velocity_ops(&self, site: Site) -> bool {
         site.entity == self.entity && !self.dead
     }
@@ -174,6 +312,14 @@ impl World for StockBotWorld {
                 .map(|variables| variables.get(&id).copied().map_or(Value::Null, Value::from));
         }
         if entity != self.entity {
+            if let Some(frame) = self.spatial_frame.as_deref() {
+                if let Some(value) = frame.actor_variable(entity, id) {
+                    return Some(value);
+                }
+                if frame.actor_pose(entity).is_some() {
+                    return Some(Value::Null);
+                }
+            }
             return None;
         }
         match id {
@@ -187,10 +333,11 @@ impl World for StockBotWorld {
         if entity == self.entity {
             return Some(self.position);
         }
-        self.spatial_frame
-            .as_deref()?
+        let frame = self.spatial_frame.as_deref()?;
+        frame
             .actor_pose(entity)
             .map(|(position, _)| position)
+            .or_else(|| frame.dead_position(entity))
     }
 
     fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
@@ -205,8 +352,33 @@ impl World for StockBotWorld {
         Some(crate::game_hitscan::direction_for_angles(yaw, pitch))
     }
 
+    fn pitch(&self, entity: u32) -> Option<f64> {
+        let forward = self.forward(entity)?;
+        Some(forward[1].clamp(-1.0, 1.0).asin().to_degrees())
+    }
+
+    fn body_angle(
+        &self,
+        entity: u32,
+        axis: crate::script_expr::BodyAngle,
+    ) -> crate::script_expr::AngleQuery {
+        let Some(forward) = self.forward(entity) else {
+            return crate::script_expr::AngleQuery::Unbound;
+        };
+        let degrees = match axis {
+            crate::script_expr::BodyAngle::Yaw => forward[0].atan2(forward[2]).to_degrees(),
+            crate::script_expr::BodyAngle::Pitch => forward[1].clamp(-1.0, 1.0).asin().to_degrees(),
+        };
+        crate::script_expr::AngleQuery::Present(degrees)
+    }
+
     fn authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
-        self.position(entity)
+        self.known_position(entity).or_else(|| {
+            self.spatial_frame
+                .as_deref()
+                .filter(|frame| frame.is_retired(entity))
+                .map(|_| self.position)
+        })
     }
 
     fn authored_forward(&self, entity: u32) -> Option<[f64; 3]> {
@@ -420,6 +592,18 @@ impl World for StockBotWorld {
         (site.entity == self.entity).then_some(false)
     }
 
+    fn voice_category_service_available(&self, site: Site) -> Option<bool> {
+        (site.entity == self.entity).then_some(false)
+    }
+
+    fn set_cinematic_aim_lock(&mut self, site: Site, _active: bool) -> bool {
+        site.entity == self.entity
+    }
+
+    fn set_captured_aim_lock(&mut self, site: Site, _degrees: Option<[f64; 2]>) -> bool {
+        site.entity == self.entity
+    }
+
     fn body_active(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then_some(true)
     }
@@ -621,7 +805,125 @@ impl StockBotScript {
             .run(&mut self.component, &mut world)
             .map_err(|error| error.to_string())?;
         self.world = world;
+        self.drain_self_play_scripts();
         Ok(outcome)
+    }
+
+    pub(super) fn set_anim_timing(&mut self, timing: Arc<crate::anim_timing::AnimationTiming>) {
+        self.world.anim_timing = Some(timing);
+    }
+
+    pub(super) fn combat_modifiers(&self) -> (f64, f64, f64, f64, bool) {
+        const OUT_DMG: u64 = 0x0d80_0000_0000_0317;
+        const IN_DMG: u64 = 0x0d80_0000_0000_0318;
+        const OUT_HEAL: u64 = 0x0d80_0000_0000_0319;
+        const IN_HEAL: u64 = 0x0d80_0000_0000_031a;
+        let (mut out_d, mut in_d, mut out_h, mut in_h, mut cc_immune) =
+            (1.0_f64, 1.0_f64, 1.0_f64, 1.0_f64, false);
+        for entry in self.world.combat_mods.values() {
+            cc_immune |= entry.cc_immune;
+            let apply = |slot: &mut f64| {
+                if entry.multiplicative {
+                    *slot *= entry.value.max(0.0);
+                } else {
+                    *slot = (*slot + entry.value).max(0.0);
+                }
+            };
+            match entry.stat {
+                OUT_DMG => apply(&mut out_d),
+                IN_DMG => apply(&mut in_d),
+                OUT_HEAL => apply(&mut out_h),
+                IN_HEAL => apply(&mut in_h),
+                _ => {}
+            }
+        }
+        (
+            out_d.clamp(0.0, 5.0),
+            in_d.clamp(0.0, 5.0),
+            out_h.clamp(0.0, 5.0),
+            in_h.clamp(0.0, 5.0),
+            cc_immune,
+        )
+    }
+
+    /// Snapshot the bot's StateScript vitals before a step/status call so callers
+    /// can detect temporary shield/armor pool mutations and replicate Component 51.
+    pub(super) fn vitals_snapshot(&self) -> Vitals {
+        self.world.vitals.clone()
+    }
+
+    /// Copy StateScript-authored vitals changes (e.g. Sound Barrier temporary
+    /// shields, Rally/Repair Pack armor pools) into the room's authoritative
+    /// `BotState::vitals`. Returns `true` when the pools changed.
+    pub(super) fn sync_vitals_into(&self, previous: &Vitals, target: &mut Vitals) -> bool {
+        if self.world.vitals == *previous {
+            return false;
+        }
+        *target = self.world.vitals.clone();
+        true
+    }
+
+    fn drain_self_play_scripts(&mut self) {
+        if self.faulted || self.world.dead {
+            self.world.pending_self_play_scripts.clear();
+            return;
+        }
+        let mut depth = 0usize;
+        while !self.world.pending_self_play_scripts.is_empty() && depth < 4 {
+            depth += 1;
+            let pending = std::mem::take(&mut self.world.pending_self_play_scripts);
+            for (caller, request) in pending {
+                let mut world = self.world.clone();
+                if self
+                    .component
+                    .receive_room_play_script(caller, &request, &mut world)
+                    .is_ok()
+                {
+                    self.world = world;
+                }
+            }
+        }
+        self.world.pending_self_play_scripts.clear();
+    }
+
+    pub(super) fn on_hello(&mut self, speaker: u32) -> bool {
+        if self.faulted || self.world.dead {
+            return false;
+        }
+        let queued =
+            self.component
+                .queue_entity_message_from(speaker, HELLO_MESSAGE, Variables::new());
+        match queued {
+            Ok(count) if count > 0 => {
+                let result = self.component.run_now(&mut self.world);
+                self.drain_self_play_scripts();
+                self.check_projection(result);
+                !self.faulted
+            }
+            Ok(_) => false,
+            Err(error) => {
+                self.check_projection(Err(error));
+                false
+            }
+        }
+    }
+
+    pub(super) fn on_resurrected(&mut self, healer: u32) {
+        if self.faulted || self.world.dead {
+            return;
+        }
+        let result = self
+            .component
+            .queue_entity_message_from(healer, RESURRECTED_MESSAGE, Variables::new())
+            .and_then(|count| {
+                if count == 0 {
+                    Ok(())
+                } else {
+                    self.component.run_now(&mut self.world)
+                }
+            });
+        self.drain_self_play_scripts();
+        self.check_projection(result);
     }
 
     pub(super) fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange)> {
@@ -698,9 +1000,12 @@ impl StockBotScript {
             target_tag_effects: TargetTagEffects::default(),
             display_names: HashMap::new(),
             ai_control_overrides: BTreeMap::new(),
+            combat_mods: BTreeMap::new(),
+            anim_timing: catalog.anim_timing.clone(),
             placement_graphs,
             spatial_frame: None,
             script_requests: RoomScriptRequests::default(),
+            pending_self_play_scripts: Vec::new(),
             velocity_changes: Vec::new(),
             voice_variant_counter: 0,
         };
@@ -821,14 +1126,31 @@ impl StockBotScript {
         self.check_projection(result);
     }
 
-    pub(super) fn on_heal(&mut self, current_health: f64) {
+    pub(super) fn on_heal(&mut self, healer: u32, current_health: f64, dealt: f64) {
         if self.faulted || self.world.dead {
             return;
         }
-        self.world
-            .vitals
-            .heal(current_health - self.world.vitals.total());
-        let result = self.publish_health(current_health);
+        let delta = current_health - self.world.vitals.total();
+        if delta > 0.0 {
+            self.world.vitals.heal(delta);
+        }
+        let result = self.publish_health(current_health).and_then(|()| {
+            if dealt > 0.0 && crate::script_expr::valid_entity(healer) {
+                let params = Variables::from([
+                    (0x12, Value::Entity(healer)),
+                    (0x3d, Value::Array(Vec::new())),
+                ]);
+                if self
+                    .component
+                    .queue_entity_message_from(healer, HEALED_MESSAGE, params)?
+                    > 0
+                {
+                    self.component.run_now(&mut self.world)?;
+                }
+            }
+            Ok(())
+        });
+        self.drain_self_play_scripts();
         self.check_projection(result);
     }
 
@@ -953,6 +1275,7 @@ impl StockBotScript {
             self.component.advance_frame(tick, &mut self.world)
         }
         .and_then(|()| self.component.poll_voice(&mut self.world));
+        self.drain_self_play_scripts();
         self.check_projection(result);
     }
 

@@ -781,7 +781,7 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
                             victim: entity,
                             loadout: 0,
                             fire: 100,
-                            critical: false,
+                            assist: false,
                         })
                     );
                     let current = room
@@ -2244,4 +2244,77 @@ fn junkenstein_room_clock_starts_countdown_once_after_cassidy_selection() {
             .instances
             .contains_key(&first_instance)
     );
+}
+
+#[test]
+#[ignore = "requires the separately prepared 104319 Junkenstein runtime"]
+fn junkenstein_allows_selecting_multiple_heroes_beyond_cassidy() {
+    use crate::game_content::{JUNKENSTEIN_MAP, MapCatalog};
+    let runtime = std::path::PathBuf::from(
+        std::env::var_os("ORPHEUS_RUNTIME_DIR").expect("ORPHEUS_RUNTIME_DIR"),
+    );
+    let assets = SceneAssets::load(&runtime).unwrap();
+    let maps = MapCatalog::load(runtime.join("data/game_maps_174.json")).unwrap();
+    let card = JunkensteinCard::from_index(0x3c).unwrap();
+    let map = maps
+        .game_map(
+            JUNKENSTEIN_MAP,
+            card.mode,
+            "Junkenstein's Revenge",
+            false,
+            &[card.players, 0],
+        )
+        .unwrap();
+    let mut scene = assets.prepare(map).unwrap();
+    scene
+        .simulation_mut()
+        .prepare_spatial_frame(FIRST_TICK)
+        .unwrap();
+
+    // Cassidy, Soldier: 76, Ana, Torbjorn, Doomfist, Wrecking Ball (locale-independent GUIDs)
+    for (idx, guid) in [
+        0x02e0_0000_0000_0042_u64, // Cassidy
+        0x02e0_0000_0000_006e_u64, // Soldier: 76
+        0x02e0_0000_0000_013b_u64, // Ana
+        0x02e0_0000_0000_0006_u64, // Torbjorn
+        0x02e0_0000_0000_012f_u64, // Doomfist
+        0x02e0_0000_0000_01ca_u64, // Wrecking Ball
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hero = scene.heroes().get(guid).unwrap().clone();
+        let mover = scene.player_spawn_mover(hero.body, 0).unwrap();
+        let entity = 0xa000_0101 + (idx as u32) * 2;
+        let owner = scene
+            .owner_body_runtime(
+                &hero,
+                OwnerBodySpawn {
+                    slot: 0,
+                    controller: entity - 1,
+                    entity,
+                    body_filter: team_bit(0).unwrap(),
+                    frame: FIRST_TICK,
+                    pose: mover.pose(),
+                    eye_position: script_eye_position(hero.guid, &mover),
+                    skin: 0,
+                    quanta: RETAIL_QUANTA,
+                },
+            )
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected owner runtime for hero {:016x} ({})",
+                    hero.guid, hero.name
+                )
+            });
+        let snapshot = owner.snapshot().expect("started hero snapshot");
+        assert!(
+            snapshot.diagnostics.iter().all(|d| d.server_only),
+            "hero {:016x} ({}) started with diagnostics: {:?}",
+            hero.guid,
+            hero.name,
+            snapshot.diagnostics
+        );
+    }
 }

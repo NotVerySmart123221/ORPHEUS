@@ -269,10 +269,11 @@ pub(super) struct ActorStatus {
     pub(super) beam_last_hit_tick: u32,
 }
 
-/// Fallen ally soul anchor spawned on player death (10s window) for Mercy Resurrect.
+/// Fallen ally soul anchor spawned on player or bot death (10s window) for Mercy Resurrect.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SoulAnchor {
     pub(super) body: BodyId,
+    pub(super) bot: Option<u32>,
     pub(super) team: u8,
     pub(super) position: Vec3,
     pub(super) expires_tick: u32,
@@ -364,7 +365,9 @@ use enemy::{BotState, EnemyState};
 use health::HealthEffect;
 use health_events::{HealthDamageEvidence, HealthEventContext, SampledBody};
 pub(crate) use observed_projectiles::{ObservedProjectileEvent, ObservedShot};
-pub(crate) use player::{PlayerBodyEvent, PlayerBodyHandle, PlayerBodyState, PlayerDeath};
+pub(crate) use player::{
+    PlayerBodyEvent, PlayerBodyHandle, PlayerBodyState, PlayerDeath, PlayerSpawnVoice,
+};
 use script_requests::{ActorHealthSnapshot, PlayerRoomCue, RoomScriptTarget};
 pub(crate) use script_requests::{RoomScriptRequest, RoomScriptRequests};
 
@@ -406,6 +409,7 @@ pub(crate) struct RoomSpatialFrame {
     actor_capsules: Option<BTreeMap<u32, TargetPose>>,
     entity_facts: Option<BTreeMap<u32, RoomEntityFacts>>,
     script_targets: HashMap<u32, RoomScriptTarget>,
+    dead_positions: HashMap<u32, Vec3>,
     dead_voice: HashMap<u32, script_requests::DeathVoiceBody>,
     player_wires: HashMap<u32, u32>,
     ground: Arc<CollisionScene>,
@@ -425,6 +429,10 @@ pub(crate) const DAMAGEABLE_BODY_MASK: u64 = 1 << 6;
 impl RoomSpatialFrame {
     pub(crate) fn is_retired(&self, wire: u32) -> bool {
         self.retired.contains(&wire)
+    }
+
+    pub(crate) fn dead_position(&self, wire: u32) -> Option<Vec3> {
+        self.dead_positions.get(&wire).copied()
     }
 
     pub(crate) fn body_generation(&self, wire: u32) -> Option<u64> {
@@ -596,6 +604,7 @@ impl RoomSpatialFrame {
             if distance <= 1e-6 || distance > radius + target.radius {
                 continue;
             }
+            let mut angular_error = distance;
             if check_cone {
                 let projection: f64 = delta.iter().zip(forward).map(|(a, b)| a * b).sum();
                 if projection <= 0.0 {
@@ -607,14 +616,21 @@ impl RoomSpatialFrame {
                 if perp_sq > allowed_radius * allowed_radius {
                     continue;
                 }
+                // For directional targeting cones (Tactical Visor, Moira RMB, Mercy beam),
+                // rank targets closest to the aim axis first, breaking ties by 3D distance.
+                angular_error = 1.0 - (projection / distance).clamp(-1.0, 1.0);
             }
             if visible && !self.aim_point_visible(origin, target) {
                 continue;
             }
-            matches.push((distance, candidate.entity));
+            matches.push((angular_error, distance, candidate.entity));
         }
-        matches.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        Some(matches.into_iter().map(|(_, entity)| entity).collect())
+        matches.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        Some(matches.into_iter().map(|(_, _, entity)| entity).collect())
     }
 
     pub(crate) fn actor_eye_position(&self, entity: u32) -> Option<Vec3> {
@@ -1113,6 +1129,8 @@ pub(crate) struct RoomSimulation {
     room_deployables: IndexMap<u32, deployables::RoomDeployable>,
     actor_statuses: HashMap<u32, ActorStatus>,
     status_scripts: IndexMap<(u32, u32), status_scripts::ActiveStatusScript>,
+    aura_status_scripts:
+        IndexMap<status_scripts::AuraStatusKey, status_scripts::ActiveAuraStatusScript>,
     soul_anchors: Vec<SoulAnchor>,
     active_duplicates: HashMap<u32, DuplicateState>,
     pending_duplicate_reverts: HashMap<u32, u64>,
@@ -1123,6 +1141,8 @@ pub(crate) struct RoomSimulation {
     bot_reply_cooldowns: HashMap<u32, u32>,
     banter_scheduled: bool,
     scoreboard: crate::game_progression::MatchScoreboard,
+    /// Tracks `(victim_wire -> (attacker_body_wire, tick))` for environmental cliff kills.
+    recent_attackers: HashMap<u32, (u32, u32)>,
     stats_catalog: Option<(Arc<crate::game_stats::StatsCatalog>, u64)>,
     replay: crate::game_replay::HighlightRecorder,
     voice_chat: crate::game_replay::VoiceChatRouter,
@@ -1133,6 +1153,7 @@ pub(crate) struct RoomSimulation {
     pending_match_winner: Option<u8>,
     last_pvp_payload_pos: Option<[f64; 3]>,
     last_pvp_hud_key: Option<(u8, i32, u8, u8)>,
+    last_mode_clock_second: Option<u32>,
     completed_career_records: Vec<(u32, crate::game_progression::CareerMatchRecord)>,
     player_names: HashMap<u32, String>,
     #[cfg(feature = "lua-mods")]
@@ -1275,6 +1296,7 @@ impl RoomSimulation {
             vitals,
             history: TargetHistory::new(None),
             respawn_at: None,
+            resurrect_pending: None,
             stock_script: None,
             base_target_tags: Default::default(),
             enemy: Some(EnemyState {
@@ -1401,6 +1423,7 @@ impl RoomSimulation {
             graphs,
             codecs,
             mode,
+            anim_timing: None,
         };
         let entities: Vec<_> = self.by_wire.values().copied().collect();
         for entity in entities {
@@ -1418,6 +1441,22 @@ impl RoomSimulation {
             }
         }
         self.stock_bots = Some(catalog);
+    }
+
+    pub(crate) fn set_stock_bot_anim_timing(
+        &mut self,
+        timing: Arc<crate::anim_timing::AnimationTiming>,
+    ) {
+        if let Some(catalog) = self.stock_bots.as_mut() {
+            catalog.anim_timing = Some(Arc::clone(&timing));
+        }
+        for &entity in self.by_wire.values() {
+            if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
+                if let Some(script) = state.stock_script.as_mut() {
+                    script.set_anim_timing(Arc::clone(&timing));
+                }
+            }
+        }
     }
 
     pub(crate) fn seat_bots(&mut self, map: &crate::game_content::GameMap, player_count: usize) {
@@ -1505,6 +1544,7 @@ impl RoomSimulation {
                 .into_inner();
             if let Some(script) = state.stock_script.as_mut() {
                 let bot = &mut state.bot;
+                let before_vitals = script.vitals_snapshot();
                 let prior_walk = script.walk_request();
                 if let Some((destination, speed)) = prior_walk
                     .filter(|_| !bot.dead && !bot.is_stunned(tick) && !bot.patrol_active())
@@ -1518,7 +1558,11 @@ impl RoomSimulation {
                 if prior_walk.is_some() && !bot.patrol_active() && script.walk_request().is_none() {
                     bot.end_walk_request(tick);
                 }
+                let vitals_changed = script.sync_vitals_into(&before_vitals, &mut state.vitals);
                 launches.extend(script.take_projectiles(tick, &state.bot));
+                if vitals_changed {
+                    self.scripted_health.push(bot_health_update(state, false));
+                }
             }
         }
         launches
@@ -1649,6 +1693,7 @@ impl RoomSimulation {
             room_deployables: IndexMap::new(),
             actor_statuses: HashMap::new(),
             status_scripts: IndexMap::new(),
+            aura_status_scripts: IndexMap::new(),
             soul_anchors: Vec::new(),
             active_duplicates: HashMap::new(),
             pending_duplicate_reverts: HashMap::new(),
@@ -1659,6 +1704,7 @@ impl RoomSimulation {
             bot_reply_cooldowns: HashMap::new(),
             banter_scheduled: false,
             scoreboard: crate::game_progression::MatchScoreboard::default(),
+            recent_attackers: HashMap::new(),
             stats_catalog: None,
             replay: crate::game_replay::HighlightRecorder::default(),
             voice_chat: crate::game_replay::VoiceChatRouter::default(),
@@ -1669,6 +1715,7 @@ impl RoomSimulation {
             pending_match_winner: None,
             last_pvp_payload_pos: None,
             last_pvp_hud_key: None,
+            last_mode_clock_second: None,
             completed_career_records: Vec::new(),
             player_names: HashMap::new(),
             #[cfg(feature = "lua-mods")]
@@ -1732,7 +1779,7 @@ impl RoomSimulation {
         let has_mods = self.mod_host.is_some();
         #[cfg(not(feature = "lua-mods"))]
         let has_mods = false;
-        let mut teleports: Vec<(BodyId, u32, Vec3)> = Vec::new();
+        let mut teleports: Vec<(BodyId, u32, Vec3, u32)> = Vec::new();
         if has_props || has_mods {
             let tp_candidates: Vec<(BodyId, u8, u32, Vec3)> = self
                 .players_by_wire
@@ -1754,16 +1801,24 @@ impl RoomSimulation {
                 })
                 .collect();
             for (id, team, frame, pos) in tp_candidates {
-                if let Some(exit) = self.teleporter_exit_for(pos, team) {
-                    teleports.push((id, frame, exit));
+                if let Some((exit, tp_owner)) = self.teleporter_exit_for(pos, team) {
+                    teleports.push((id, frame, exit, tp_owner));
                 }
             }
-            for (id, frame, exit) in teleports {
+            for (id, frame, exit, tp_owner) in teleports {
                 if let Some(reloc) = crate::script_init::Relocation::new(exit) {
                     if let Some(state) = self.player_body_mut(id) {
                         state.mover.queue_scripted_motion(
                             frame.saturating_add(1),
                             crate::script_init::ScriptedMotion::Teleport(reloc),
+                        );
+                    }
+                    if tp_owner != id.entity {
+                        self.award_retail_score_event(
+                            tp_owner,
+                            25,
+                            crate::game_progression::SCORE_LABEL_PLAYER_TELEPORTED,
+                            tick,
                         );
                     }
                 }
@@ -1873,9 +1928,19 @@ impl RoomSimulation {
             }
             pvp.advance(now_secs, &actors);
             let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+            let (obj_label, obj_min, obj_cd) = if pvp.payload_entity_update().is_some() {
+                (crate::game_progression::SCORE_LABEL_PAYLOAD, 25.0, 5.0)
+            } else {
+                (
+                    crate::game_progression::SCORE_LABEL_CAPTURE_POINT,
+                    25.0,
+                    2.5,
+                )
+            };
             for wire in pvp.objective_occupants(&actors) {
                 if let Some(&owner) = wire_to_owner.get(&wire) {
-                    self.scoreboard.record_objective_time(owner, dt, now_secs);
+                    self.scoreboard
+                        .record_objective_progress(owner, dt, obj_label, obj_min, obj_cd, now_secs);
                 }
             }
             if !self.pvp_completion_emitted {
@@ -1897,13 +1962,65 @@ impl RoomSimulation {
                     self.scripted_health.push(update);
                 }
             }
-            // Replicate live GAME_MODE_ENTITY HUD countdown & phase whenever state changes.
+            // Replicate live GAME_MODE_ENTITY HUD countdown, phase & TAB match timer whenever state changes.
             let hud_key = pvp.hud_state_key(now_secs);
-            if self.last_pvp_hud_key != Some(hud_key) {
+            let elapsed_sec = now_secs.max(0.0).floor() as u32;
+            if self.last_pvp_hud_key != Some(hud_key)
+                || self.last_mode_clock_second != Some(elapsed_sec)
+            {
                 self.last_pvp_hud_key = Some(hud_key);
-                if let Some((graphs, _)) = &self.script_graphs {
-                    let vars = pvp.hud_variables(now_secs);
-                    if let Ok(payload) = crate::match_scene::mode_ui(graphs, &vars) {
+                self.last_mode_clock_second = Some(elapsed_sec);
+                if let Some((graphs, mode_guid)) = &self.script_graphs {
+                    let mut vars = crate::script_wire::Variables::new();
+                    if let Some(authored) = graphs.mode_variables(*mode_guid) {
+                        for (&id, &value) in authored {
+                            vars.insert(id, crate::script_wire::Value::from(value));
+                        }
+                    }
+                    for (id, value) in pvp.hud_variables(now_secs) {
+                        vars.insert(id, value);
+                    }
+                    vars.insert(
+                        crate::match_scene::MATCH_ELAPSED_VAR,
+                        crate::script_wire::Value::Float(f64::from(elapsed_sec)),
+                    );
+                    if let Ok(payload) = crate::match_scene::mode_presentation_for_mode(
+                        graphs,
+                        *mode_guid,
+                        Some(pvp.phase()),
+                        &vars,
+                        None,
+                    ) {
+                        if let Ok(chunk) = crate::script_wire::chunk(&payload, 0, 1) {
+                            self.scripted_health.push(EntityUpdate {
+                                entity: crate::world::GAME_MODE_ENTITY,
+                                chunk: Some(chunk),
+                                ..EntityUpdate::default()
+                            });
+                        }
+                    }
+                }
+            }
+        } else if self.encounter_entity.is_none() && !self.players_by_wire.is_empty() {
+            // Replicate live TAB match elapsed time (var 2499) once per second for non-PvP modes
+            // while keeping the authored mode graph + 06DF scoreboard state active.
+            let elapsed_sec = now_secs.max(0.0).floor() as u32;
+            if elapsed_sec > 0 && self.last_mode_clock_second != Some(elapsed_sec) {
+                self.last_mode_clock_second = Some(elapsed_sec);
+                if let Some((graphs, mode_guid)) = &self.script_graphs {
+                    let mut vars = crate::script_wire::Variables::new();
+                    if let Some(authored) = graphs.mode_variables(*mode_guid) {
+                        for (&id, &value) in authored {
+                            vars.insert(id, crate::script_wire::Value::from(value));
+                        }
+                    }
+                    vars.insert(
+                        crate::match_scene::MATCH_ELAPSED_VAR,
+                        crate::script_wire::Value::Float(f64::from(elapsed_sec)),
+                    );
+                    if let Ok(payload) = crate::match_scene::mode_presentation_for_mode(
+                        graphs, *mode_guid, None, &vars, None,
+                    ) {
                         if let Ok(chunk) = crate::script_wire::chunk(&payload, 0, 1) {
                             self.scripted_health.push(EntityUpdate {
                                 entity: crate::world::GAME_MODE_ENTITY,
@@ -1942,8 +2059,26 @@ impl RoomSimulation {
                 .scoreboard
                 .build_career_record(catalog, *mode, mode_name, owner, won, false, now_secs)
             {
+                self.scoreboard.mark_career_flushed(owner);
                 self.completed_career_records.push((owner, rec));
             }
+        }
+    }
+
+    /// Flush a leaving player's partial per-hero time & combat stats (e.g. mid-match leave
+    /// or Practice Range exit) without double-counting completed matches.
+    pub(crate) fn flush_leaving_player_career(
+        &mut self,
+        owner: u32,
+        mode_name: &str,
+        now_secs: f64,
+    ) {
+        let mode = self.stats_catalog.as_ref().map_or(0, |(_, mode)| *mode);
+        if let Some(rec) = self
+            .scoreboard
+            .build_leave_career_record(mode, mode_name, owner, now_secs)
+        {
+            self.completed_career_records.push((owner, rec));
         }
     }
 
@@ -2008,10 +2143,95 @@ impl RoomSimulation {
         &mut self.voice_chat
     }
 
+    pub(super) fn sim_now_secs(tick: u32) -> f64 {
+        f64::from(tick) * crate::game_clock::TICK_PERIOD.as_secs_f64()
+    }
+
+    /// Resolve a player body wire (or a pet/deployable wire owned by a player)
+    /// into `(controller_owner, body_wire)`.
+    pub(super) fn resolve_player_owner(&self, wire: u32) -> Option<(u32, u32)> {
+        let body_wire = if self.players_by_wire.contains_key(&wire) {
+            wire
+        } else if let Some(pet) = self.room_pets.get(&wire) {
+            pet.owner
+        } else {
+            self.room_deployables.get(&wire)?.owner
+        };
+        let id = self.player_handle_for_wire(body_wire)?;
+        let player = self.player_body(id)?;
+        Some((player.owner, body_wire))
+    }
+
+    pub(super) fn record_recent_attacker(
+        &mut self,
+        attacker_wire: u32,
+        victim_wire: u32,
+        tick: u32,
+    ) {
+        if attacker_wire == victim_wire || !crate::script_expr::valid_entity(attacker_wire) {
+            return;
+        }
+        let body_wire = self
+            .resolve_player_owner(attacker_wire)
+            .map_or(attacker_wire, |(_, b)| b);
+        if body_wire == victim_wire {
+            return;
+        }
+        let hostile = self.free_for_all
+            || match (self.actor_team(body_wire), self.actor_team(victim_wire)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            };
+        if hostile {
+            self.recent_attackers.insert(victim_wire, (body_wire, tick));
+        }
+    }
+
+    pub(super) fn recent_attacker_for_environmental_kill(
+        &self,
+        victim_wire: u32,
+        tick: u32,
+    ) -> Option<u32> {
+        const ENVIRONMENTAL_CREDIT_TICKS: u32 = 625; // 10 seconds at 62.5 Hz
+        let &(attacker, at_tick) = self.recent_attackers.get(&victim_wire)?;
+        (tick.saturating_sub(at_tick) <= ENVIRONMENTAL_CREDIT_TICKS).then_some(attacker)
+    }
+
+    pub(super) fn award_retail_score_event(
+        &mut self,
+        actor_wire: u32,
+        points: u16,
+        label: u64,
+        tick: u32,
+    ) {
+        if let Some((owner, _)) = self.resolve_player_owner(actor_wire) {
+            self.scoreboard
+                .record_score_event(owner, points, label, Self::sim_now_secs(tick));
+        }
+    }
+
     pub(super) fn advance_progression_and_replay(&mut self, tick: u32) {
         let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
-        let now_secs = f64::from(tick) * dt;
+        let now_secs = Self::sim_now_secs(tick);
         self.scoreboard.tick_on_fire(dt, now_secs);
+        for popup in self.scoreboard.take_score_popups() {
+            if let Some(&handle) = self.players_by_owner.get(&popup.owner) {
+                if let Some(player) = self.world.get::<PlayerBodyState>(handle.entity) {
+                    self.player_cues.push(PlayerRoomCue {
+                        owner: popup.owner,
+                        listener: player.id,
+                        source: crate::script_init::RoomBodyIdentity {
+                            wire: player.id.entity,
+                            generation: handle.entity.to_bits(),
+                        },
+                        notice: CombatNotice::ScorePopup {
+                            score: popup.score,
+                            label: popup.label,
+                        },
+                    });
+                }
+            }
+        }
         let owner_fire_states: Vec<(u32, bool)> = self
             .players_by_owner
             .keys()
@@ -2034,12 +2254,13 @@ impl RoomSimulation {
             }
         }
         if let Some((catalog, mode)) = &self.stats_catalog {
-            let updates = self
+            let (owner_updates, observer_updates) = self
                 .scoreboard
-                .collect_board_updates(catalog, *mode, tick, 2);
-            for (_, update) in updates {
+                .collect_board_updates_with_observers(catalog, *mode, tick, 6);
+            for (_, update) in owner_updates {
                 self.scripted_health.push(update);
             }
+            self.observer_player_health.extend(observer_updates);
         }
         // Record compact 30Hz actor snapshots for Killcam & POTG playback.
         if tick % 2 == 0 && !self.players_by_wire.is_empty() {
@@ -2150,7 +2371,46 @@ impl RoomSimulation {
             }
         }
         if let Some((_, bot_wire)) = nearest {
-            self.schedule_bot_voice_reply(bot_wire, crate::actor_voice::STIMULUS_HELLO, 28, tick);
+            if self
+                .bot_reply_cooldowns
+                .get(&bot_wire)
+                .is_some_and(|&until| tick < until)
+            {
+                return;
+            }
+            let mut handled_by_script = false;
+            if let Some(&entity) = self.by_wire.get(&bot_wire) {
+                if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
+                    if !state.bot.dead {
+                        // Face stationary, non-firing bots toward the greeting speaker.
+                        if !state.bot.patrol_active() && state.bot.spawn.placement_graphs.is_empty()
+                        {
+                            let dx = speaker_pos[0] - state.bot.position[0];
+                            let dz = speaker_pos[2] - state.bot.position[2];
+                            if dx.hypot(dz) > 0.25 {
+                                state.bot.apply_encounter_facing([dx, 0.0, dz], tick);
+                            }
+                        }
+                        if let Some(script) = state.stock_script.as_mut() {
+                            handled_by_script = script.on_hello(speaker_wire);
+                        }
+                    }
+                }
+            }
+            if handled_by_script {
+                // Retail `0x174F` -> `0x0686` -> `0x0341` drives both the 3rd-person
+                // wave animation (`Anim 0x02DE`) and the authored Hello voice line;
+                // schedule the voice line only as a fallback when actor voice is missing.
+                self.bot_reply_cooldowns
+                    .insert(bot_wire, tick.saturating_add(62 * 6));
+            } else {
+                self.schedule_bot_voice_reply(
+                    bot_wire,
+                    crate::actor_voice::STIMULUS_HELLO,
+                    28,
+                    tick,
+                );
+            }
         }
     }
 
@@ -2288,6 +2548,7 @@ impl RoomSimulation {
         let mut entity_facts = (queries.needs >= RoomSpatialNeeds::EntityFacts).then(BTreeMap::new);
         let include_tags = queries.needs == RoomSpatialNeeds::EntityTags;
         let mut script_targets = HashMap::with_capacity(capacity);
+        let mut dead_positions = HashMap::new();
         let mut dead_voice = HashMap::new();
         let mut player_wires = HashMap::with_capacity(self.players_by_wire.len());
         let actor_voice = queries.actor_voice.as_ref().map(Arc::clone);
@@ -2296,6 +2557,9 @@ impl RoomSimulation {
             let bot = &state.bot;
             let alive = !bot.dead && state.vitals.death().is_none();
             let team = (!queries.free_for_all).then_some(bot.spawn.team);
+            if !alive {
+                dead_positions.insert(bot.entity, bot.position);
+            }
             if !alive && actor_voice.is_some() && state.stock_script.is_some() {
                 dead_voice.insert(
                     bot.entity,
@@ -2381,6 +2645,9 @@ impl RoomSimulation {
             player_wires.insert(state.owner, wire);
             let alive = state.alive();
             let team = (!queries.free_for_all).then_some(state.team);
+            if !alive {
+                dead_positions.insert(wire, state.mover.pose().position);
+            }
             if !alive && actor_voice.is_some() {
                 dead_voice.insert(
                     wire,
@@ -2502,6 +2769,7 @@ impl RoomSimulation {
             actor_capsules,
             entity_facts,
             script_targets,
+            dead_positions,
             dead_voice,
             player_wires,
             ground: Arc::clone(&queries.ground),
@@ -3127,6 +3395,13 @@ impl RoomSimulation {
                 }
             }
         }
+        if let Some(&entity) = self.by_wire.get(&wire) {
+            if let Some(bot) = self.world.get::<BotState>(entity) {
+                if let Some(script) = bot.stock_script.as_ref() {
+                    return script.combat_modifiers();
+                }
+            }
+        }
         (1.0, 1.0, 1.0, 1.0, false)
     }
 
@@ -3214,6 +3489,17 @@ impl RoomSimulation {
         context: ShotContext,
         visible: impl Fn(u32) -> bool,
     ) -> Result<Option<BotHit>, CombatError> {
+        let shooter_owner = policy
+            .affects_enemies
+            .then(|| {
+                self.resolve_player_owner(shot.source)
+                    .map(|(owner, _)| owner)
+            })
+            .flatten();
+        if let Some(owner) = shooter_owner {
+            self.scoreboard
+                .record_shot_fired(owner, Self::sim_now_secs(context.tick));
+        }
         let view = ViewFrame::from_command(&shot.command, context.quanta);
         let ray = HitscanShot::with_direction(shot.origin, shot.direction, shot.reach, shot.hit);
         // Scene order breaks exact ray ties.
@@ -3242,7 +3528,18 @@ impl RoomSimulation {
                 continue;
             }
             if let Some(pose) = state.history.at(view, queries.target(bot)) {
-                candidates.push((bot.entity, queries.hurt_pose(bot.spawn.body, pose)));
+                candidates.push((
+                    bot.entity,
+                    queries.hurt_pose(bot.spawn.body, pose).with_stance(
+                        crate::game_hitscan::SkeletalStance {
+                            yaw: bot.yaw.round_ties_even() as i32,
+                            speed: bot.velocity[0].hypot(bot.velocity[2]),
+                            crouched: false,
+                            head_protected: false,
+                            posture: crate::game_hitscan::HurtPosture::Standard,
+                        },
+                    ),
+                ));
             }
         }
         self.push_player_hitscan_candidates_with_policy(
@@ -3425,6 +3722,10 @@ impl RoomSimulation {
             }
             return Ok(None);
         }
+        if let Some(owner) = shooter_owner {
+            self.scoreboard
+                .record_shot_hit(owner, Self::sim_now_secs(context.tick));
+        }
         if is_ana_rifle {
             let mut dot_impact = impact;
             dot_impact.damage = impact.damage * 0.25;
@@ -3521,6 +3822,7 @@ impl RoomSimulation {
             if status_scale <= 0.0 {
                 continue;
             }
+            let (_, _, _, victim_in_heal, _) = self.actor_combat_modifiers(wire);
             let state = self
                 .world
                 .get_mut::<BotState>(entity)
@@ -3533,6 +3835,7 @@ impl RoomSimulation {
             }
             let amount = HealingPulse::total_at(pulses, queries.target(bot))
                 * source_out_heal
+                * victim_in_heal
                 * status_scale;
             #[cfg(feature = "lua-mods")]
             let amount = amount * healing_scale;
@@ -3541,7 +3844,7 @@ impl RoomSimulation {
                 continue;
             }
             if let Some(script) = &mut state.stock_script {
-                script.on_heal(state.vitals.total());
+                script.on_heal(source.map_or(0, |s| s.wire), state.vitals.total(), healed);
             }
             self.scripted_health.push(bot_health_update(state, false));
             if let Some(owner_body) = source {
@@ -3580,7 +3883,15 @@ impl RoomSimulation {
                 targets.push(WeaponTarget {
                     wire: bot.entity,
                     team: bot.spawn.team,
-                    pose: queries.hurt_pose(bot.spawn.body, queries.target(bot)),
+                    pose: queries
+                        .hurt_pose(bot.spawn.body, queries.target(bot))
+                        .with_stance(crate::game_hitscan::SkeletalStance {
+                            yaw: bot.yaw.round_ties_even() as i32,
+                            speed: bot.velocity[0].hypot(bot.velocity[2]),
+                            crouched: false,
+                            head_protected: false,
+                            posture: crate::game_hitscan::HurtPosture::Standard,
+                        }),
                 });
             }
         }
@@ -3656,6 +3967,15 @@ impl RoomSimulation {
             .projectiles
             .remove(&connection)
             .map_or_else(Vec::new, |batch| batch.order);
+        let proj_shooter_owner = self.resolve_player_owner(owner.entity).map(|(o, _)| o);
+        if let Some(p_owner) = proj_shooter_owner {
+            let now_secs = Self::sim_now_secs(context.tick);
+            for launch in &launches {
+                if launch.flight.target_policy().affects_enemies {
+                    self.scoreboard.record_shot_fired(p_owner, now_secs);
+                }
+            }
+        }
         self.spawn_admitted_launches(launches, &mut order);
         let mut outcomes = Vec::new();
         let mut hits = Vec::new();
@@ -3834,11 +4154,19 @@ impl RoomSimulation {
                     if let Some(hit) =
                         self.apply_player_impact(owner.entity, launch_frame, context, impact)?
                     {
+                        if let Some(p_owner) = proj_shooter_owner {
+                            self.scoreboard
+                                .record_shot_hit(p_owner, Self::sim_now_secs(context.tick));
+                        }
                         hits.push(hit);
                     }
                 } else if let Some(hit) =
                     self.apply_bot_impact(owner.entity, launch_frame, context, impact)?
                 {
+                    if let Some(p_owner) = proj_shooter_owner {
+                        self.scoreboard
+                            .record_shot_hit(p_owner, Self::sim_now_secs(context.tick));
+                    }
                     hits.push(hit);
                 }
                 if let Some(effect_guid) = direct_effect {
@@ -4279,14 +4607,32 @@ impl RoomSimulation {
         };
         let entity = state.bot.entity;
         let victim_team = state.bot.spawn.team;
+        let victim_hero = state.bot.spawn.hero;
+        let victim_is_pve_enemy = state.enemy.is_some();
+        let target_facts = state.health_target_facts();
         let health = bot_health_update(state, result.killed);
+        self.scripted_health.push(health);
+        self.record_recent_attacker(source, entity, context.tick);
+        let attacker_owner = self.resolve_player_owner(source).map(|(owner, _)| owner);
+        if let Some(attacker_owner) = attacker_owner {
+            self.scoreboard.record_damage(
+                attacker_owner,
+                entity,
+                result.dealt,
+                impact.critical,
+                Self::sim_now_secs(context.tick),
+            );
+        }
+        let elim_fire = attacker_owner.map_or(100, |owner| {
+            self.scoreboard.preview_elimination_fire(owner, entity)
+        });
         let hit = BotHit {
             damage: AppliedDamage {
                 source,
                 amount: result.dealt,
                 named_pool_losses: result.named_pool_losses,
                 tags: impact.tags,
-                target_facts: state.health_target_facts(),
+                target_facts,
             },
             notices: [
                 Some(CombatNotice::Hit {
@@ -4300,24 +4646,11 @@ impl RoomSimulation {
                     killer: source,
                     victim: entity,
                     loadout: impact.loadout.unwrap_or(0),
-                    fire: 100,
-                    critical: impact.critical,
+                    fire: elim_fire,
+                    assist: false,
                 }),
             ],
         };
-        self.scripted_health.push(health);
-        if let Some(attacker_owner) = self
-            .player_handle_for_wire(source)
-            .and_then(|id| self.player_body(id).map(|p| p.owner))
-        {
-            self.scoreboard.record_damage(
-                attacker_owner,
-                entity,
-                result.dealt,
-                impact.critical,
-                context.now.as_secs_f64(),
-            );
-        }
         self.record_health_applied(
             source,
             entity,
@@ -4338,7 +4671,29 @@ impl RoomSimulation {
             context.tick,
         );
         if result.killed {
+            self.recent_attackers.remove(&entity);
             self.record_enemy_elimination(source, entity, victim_team, context.tick);
+            if let Some(attacker_owner) = attacker_owner {
+                let now_secs = Self::sim_now_secs(context.tick);
+                if impact.critical {
+                    self.scoreboard.record_elimination_detail(
+                        attacker_owner,
+                        true,
+                        false,
+                        false,
+                        now_secs,
+                    );
+                }
+                if victim_is_pve_enemy {
+                    let stat = if crate::npc_catalog::is_junkenstein_boss(victim_hero) {
+                        crate::game_stats::ELITE_KILLS
+                    } else {
+                        crate::game_stats::ZOMNIC_KILLS
+                    };
+                    self.scoreboard
+                        .record_hero_stat(attacker_owner, stat, 1.0, now_secs);
+                }
+            }
             #[cfg(feature = "lua-mods")]
             self.mod_on_kill(source, entity, impact.critical, context.tick, context.now);
         }
@@ -4428,7 +4783,7 @@ impl RoomSimulation {
             self.activate_combat();
         }
         if !self.combat_active {
-            self.advance_deployables(tick);
+            self.advance_deployables_at(tick, now);
             self.collect_local_health_events();
             self.settle_authored_requests(tick, now)?;
             self.settle_environment(tick, now)?;
@@ -4855,7 +5210,7 @@ impl RoomSimulation {
                 self.external_enemy_damage.push(hit);
             }
         }
-        self.advance_deployables(tick);
+        self.advance_deployables_at(tick, now);
         self.settle_authored_requests(tick, now)?;
         for wire in retired {
             let entity = self.by_wire.shift_remove(&wire).expect("retired NPC body");
@@ -4993,7 +5348,15 @@ impl RoomSimulation {
                         .map(|state| {
                             (
                                 seed.source,
-                                queries.hurt_pose(state.bot.spawn.body, queries.target(&state.bot)),
+                                queries
+                                    .hurt_pose(state.bot.spawn.body, queries.target(&state.bot))
+                                    .with_stance(crate::game_hitscan::SkeletalStance {
+                                        yaw: state.bot.yaw.round_ties_even() as i32,
+                                        speed: state.bot.velocity[0].hypot(state.bot.velocity[2]),
+                                        crouched: false,
+                                        head_protected: false,
+                                        posture: crate::game_hitscan::HurtPosture::Standard,
+                                    }),
                             )
                         })
                 } else {
@@ -5009,6 +5372,7 @@ impl RoomSimulation {
                 .get_mut::<EnemyProjectile>(handle)
                 .expect("live enemy projectile");
             let blast_radius = projectile.flight.blast_radius();
+            let barrier_damage = projectile.flight.barrier_impact_damage();
             let advanced = projectile.flight.advance_combat(
                 tick,
                 &candidates,
@@ -5017,7 +5381,10 @@ impl RoomSimulation {
                     queries.projectile_wall_readonly(origin, direction, reach, radius)
                 },
             );
-            let next_pos = projectile.flight.position();
+            let next_pos = match &advanced {
+                Ok(Some(end)) => end.point,
+                _ => projectile.flight.position(),
+            };
             let step_delta = [
                 next_pos[0] - prev_pos[0],
                 next_pos[1] - prev_pos[1],
@@ -5034,7 +5401,7 @@ impl RoomSimulation {
                     prev_pos,
                     dir,
                     step_dist,
-                    15.0,
+                    barrier_damage,
                     seed_source,
                     tick,
                     Duration::from_secs_f64(
@@ -5175,9 +5542,18 @@ impl RoomSimulation {
             if self.by_wire.contains_key(&next_bot) {
                 return Err(CombatError::BotIdInUse(next_bot));
             }
-            let fresh = state
-                .bot
-                .respawned(next_bot, tick.saturating_add(BOT_RECORD_DELAY));
+            let resurrect = state.resurrect_pending;
+            let fresh = match resurrect {
+                Some((pos, yaw, _)) => state.bot.respawned_at(
+                    next_bot,
+                    tick.saturating_add(BOT_RECORD_DELAY),
+                    pos,
+                    yaw,
+                ),
+                None => state
+                    .bot
+                    .respawned(next_bot, tick.saturating_add(BOT_RECORD_DELAY)),
+            };
             next_bot = next_bot
                 .checked_add(1)
                 .ok_or(CombatError::BotIdsExhausted)?;
@@ -5193,10 +5569,12 @@ impl RoomSimulation {
                 state.base_target_tags.clone(),
                 state.bot.entity,
                 created,
+                resurrect.map(|(_, _, healer)| healer),
             ));
         }
         let mut replacements = Vec::with_capacity(prepared.len());
-        for (slot, previous, fresh, base_target_tags, retired, created) in prepared {
+        for (slot, previous, fresh, base_target_tags, retired, created, resurrected_by) in prepared
+        {
             let fresh_wire = fresh.entity;
             if !self.world.despawn(previous) {
                 return Err(CombatError::MissingBot {
@@ -5204,8 +5582,12 @@ impl RoomSimulation {
                     entity: previous,
                 });
             }
+            self.soul_anchors
+                .retain(|anchor| anchor.bot != Some(retired));
             self.actor_statuses.remove(&retired);
             self.status_scripts.retain(|&(wire, _), _| wire != retired);
+            self.aura_status_scripts
+                .retain(|&(source, _, target, _), _| source != retired && target != retired);
             let mut next_state = BotState::new(fresh, Some(tick));
             next_state.base_target_tags = base_target_tags;
             if let Some(catalog) = &self.stock_bots {
@@ -5215,6 +5597,14 @@ impl RoomSimulation {
                     tick,
                     stock_bot::BodyEntry::Respawn,
                 );
+                if let (Some(healer), Some(script)) =
+                    (resurrected_by, next_state.stock_script.as_mut())
+                {
+                    if let Some((_, frame)) = &self.spatial_frame {
+                        script.set_spatial_frame(Arc::clone(frame));
+                    }
+                    script.on_resurrected(healer);
+                }
             }
             let waits_for_presentation = next_state
                 .stock_script
@@ -5293,6 +5683,7 @@ impl RoomSimulation {
         self.pending_match_winner = None;
         self.last_pvp_payload_pos = None;
         self.last_pvp_hud_key = None;
+        self.last_mode_clock_second = None;
         self.completed_career_records.clear();
         self.soul_anchors.clear();
         self.active_duplicates.clear();

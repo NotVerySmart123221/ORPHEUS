@@ -234,6 +234,9 @@ impl BodyScript {
         } else if self.continuous_corrections {
             return Err(invalid("body VM lost its movement projection"));
         }
+        if let Some(directions) = runtime.direction_modifiers() {
+            mover.track_direction_modifiers(command.frame, directions);
+        }
         if let Some(history) = self
             .corrections
             .as_mut()
@@ -587,7 +590,7 @@ impl InputQueue {
             return false;
         }
         if self.work.len() == MAX_PENDING_INPUT {
-            self.close_after_prefix();
+            self.close_after_prefix("pending input queue overflow");
             return false;
         }
         self.work.push_back(work);
@@ -609,12 +612,19 @@ impl InputQueue {
             self.first_admitted.get_or_insert(command.frame);
             self.admitted = Some(command.frame);
         }
-        if boundary.is_some() {
-            self.close_after_prefix();
+        if let Some(frame) = boundary {
+            eprintln!("input queue hit lease frame boundary at frame {frame}");
+            self.close_after_prefix("command lease frame boundary");
         }
     }
 
-    fn close_after_prefix(&mut self) {
+    fn close_after_prefix(&mut self, reason: &'static str) {
+        eprintln!(
+            "input queue closing peer after prefix ({reason}; queued={}, admitted={:?}, processed={:?})",
+            self.work.len(),
+            self.admitted,
+            self.processed
+        );
         self.work.push_back(InputWork::Leave);
         self.closing = true;
     }

@@ -1297,7 +1297,7 @@ impl Evaluator {
                 }
                 let value = self.config(child(config, "m_entity"), context, nested)?;
                 match first_scalar(&value) {
-                    Some(Value::Entity(0) | Value::Null) => initial,
+                    None | Some(Value::Entity(0) | Value::Null) => initial,
                     Some(Value::Entity(entity)) => Value::Vector(
                         context
                             .known_position(*entity)
@@ -1896,6 +1896,10 @@ impl Evaluator {
                     },
                     result => result,
                 };
+            }
+            "STU_383710EE" if native_shape(config, class, Some("m_entity")) => {
+                let _ = self.config(child(config, "m_entity"), context, nested)?;
+                Value::Float(0.0)
             }
             "STU_1ED4F039" if native_shape(config, class, Some("m_entity")) => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());

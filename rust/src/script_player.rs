@@ -26,17 +26,22 @@ use crate::{
     game_instance::{RETAIL_QUANTA, TeamMemberCounts},
     game_pools::{BODY_GRAPH, FALLBACK_POOLS, HealthPools},
     game_projectiles::ProjectileLeases,
-    game_replication::{OwnerBodyRuntime, OwnerRoomActivity},
+    game_replication::OwnerRoomActivity,
     script_codecs::CodecTable,
     script_graph::GraphStore,
     script_init::{Component, InitFault, MAX_INIT_WORK, Root, TargetTagEffects},
-    script_snapshot_wire::{SnapshotError, View},
     script_wire::Variables,
     vitals::Vitals,
     world::Movement,
 };
 #[cfg(test)]
-use crate::{game_heroes::SOLDIER, script_init::World, script_runtime::FRAME_MS};
+use crate::{
+    game_heroes::SOLDIER,
+    game_replication::OwnerBodyRuntime,
+    script_init::World,
+    script_runtime::FRAME_MS,
+    script_snapshot_wire::{SnapshotError, View},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct OwnerBodySpawn {
@@ -97,8 +102,10 @@ pub(crate) enum OwnerBodyPreparationError {
     CompatibilityChargeRoot(u32),
     #[error(transparent)]
     Start(#[from] OwnerBodyStartupError),
+    #[cfg(test)]
     #[error(transparent)]
     Projection(SnapshotError),
+    #[cfg(test)]
     #[error(transparent)]
     Encoding(SnapshotError),
 }
@@ -227,6 +234,7 @@ impl PlayerBodyFactory {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn probe_startup(
         &self,
         spawn: OwnerBodySpawn,
@@ -323,6 +331,11 @@ impl PlayerBodyFactory {
             wheel_cosmetics: Default::default(),
             model_hardpoints: self.graphs.bodies().get(&self.body).and_then(|body| {
                 body.model_geometry(spawn.skin)
+                    .or_else(|| {
+                        body.has_only_stock_model_hardpoints()
+                            .then(|| body.model_geometry(0))
+                            .flatten()
+                    })
                     .or_else(|| (!body.has_model_hardpoints()).then(Arc::default))
             }),
             target_tag_effects: TargetTagEffects::default(),

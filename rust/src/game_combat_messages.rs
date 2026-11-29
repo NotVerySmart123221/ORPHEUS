@@ -79,12 +79,17 @@ pub enum CombatNotice {
         source: u32,
         killed_by: bool,
     },
+    /// Retail `25005` -> client StateScript `0x0240000000000F76` (`0x1FC0:9 -> 0x1FC0:12`).
+    ///
+    /// Wire field `@0x88` is the On-Fire score percentage (`0..=100`).
+    /// Wire field `@0x89` (`assist`) selects `0x0DE00000000001F0` (`ASSIST` / 助攻消灭) when `true`
+    /// vs `0x0DE0000000001126` (`ELIMINATED` / 消灭) when `false` (and `0x4BDE` vs `0x1159` for pets).
     Elimination {
         killer: u32,
         victim: u32,
         loadout: u64,
         fire: u8,
-        critical: bool,
+        assist: bool,
     },
     ScorePopup {
         score: u16,
@@ -319,7 +324,7 @@ impl CombatNotice {
                 victim,
                 loadout,
                 fire,
-                critical,
+                assist,
             } => (
                 ELIMINATION,
                 Fields::from([
@@ -327,7 +332,7 @@ impl CombatNotice {
                     (0x80, entity(killer)),
                     (0x84, entity(victim)),
                     (0x88, Value::Unsigned(u64::from(fire))),
-                    (0x89, Value::Bool(critical)),
+                    (0x89, Value::Bool(assist)),
                 ]),
             ),
             Self::ScorePopup { score, label } => (
@@ -476,7 +481,7 @@ mod tests {
                     victim: TARGET,
                     loadout: 0,
                     fire: 0,
-                    critical: false,
+                    assist: false,
                 },
                 Some(TARGET),
                 b"\x02\x05\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x00\xa0\x10\x00\x04\xa0\x00\x00",
@@ -525,7 +530,7 @@ mod tests {
             victim: 0xc000_1005,
             loadout: 0,
             fire: 0,
-            critical: false,
+            assist: false,
         }
         .encode(&schemas)
         .unwrap();

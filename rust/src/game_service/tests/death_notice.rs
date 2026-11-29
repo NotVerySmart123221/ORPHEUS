@@ -165,7 +165,7 @@ fn bot_hit_feedback_waits_for_possession_and_keeps_its_shooter_generation() {
                 victim: target,
                 loadout: 0,
                 fire: 100,
-                critical: false,
+                assist: false,
             }),
         ],
     };

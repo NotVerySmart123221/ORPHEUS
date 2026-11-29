@@ -34,11 +34,13 @@ impl HealthEffect {
 pub(super) struct SettledHealth {
     pub(super) delta: f64,
     pub(super) killed: bool,
+    pub(super) elim_fire: u8,
     pub(super) named_pool_losses: Vec<crate::vitals::NamedPoolLoss>,
 }
 
 impl RoomSimulation {
     /// Return whether this room owns the target, including a dead or immune body.
+    #[cfg(test)]
     pub(super) fn settle_health(
         &mut self,
         wire: u32,
@@ -176,14 +178,35 @@ impl RoomSimulation {
                 }
                 HealthEffect::Heal(_) => (0.0, false, None),
             };
+            let bot_death_pos = state.bot.position;
+            let mut elim_fire = 100u8;
             if delta != 0.0 {
                 if delta > 0.0 {
                     if let Some(script) = &mut state.stock_script {
-                        script.on_heal(state.vitals.total());
+                        script.on_heal(source.killer, state.vitals.total(), delta);
                     }
                 }
                 let update = super::bot_health_update(state, killed);
                 self.scripted_health.push(update);
+                if delta < 0.0 {
+                    self.record_recent_attacker(source.killer, wire, source.frame);
+                    if let Some((attacker_owner, attacker_body)) =
+                        self.resolve_player_owner(source.killer)
+                    {
+                        if attacker_body != wire {
+                            self.scoreboard.record_damage(
+                                attacker_owner,
+                                wire,
+                                -delta,
+                                critical,
+                                Self::sim_now_secs(source.frame),
+                            );
+                            elim_fire = self
+                                .scoreboard
+                                .preview_elimination_fire(attacker_owner, wire);
+                        }
+                    }
+                }
                 self.record_health_applied(
                     source.killer,
                     wire,
@@ -208,6 +231,17 @@ impl RoomSimulation {
                     );
                 }
                 if killed {
+                    self.soul_anchors.push(super::SoulAnchor {
+                        body: crate::game_replication::BodyId {
+                            entity: wire,
+                            generation: 0,
+                        },
+                        bot: Some(wire),
+                        team: victim_team,
+                        position: bot_death_pos,
+                        expires_tick: source.frame.saturating_add(62 * 10),
+                    });
+                    self.recent_attackers.remove(&wire);
                     self.record_enemy_elimination(source.killer, wire, victim_team, source.frame);
                     #[cfg(feature = "lua-mods")]
                     self.mod_on_kill(source.killer, wire, critical, source.frame, now);
@@ -220,6 +254,7 @@ impl RoomSimulation {
             return Ok(Some(SettledHealth {
                 delta,
                 killed,
+                elim_fire,
                 named_pool_losses: named_pool_losses.unwrap_or_default(),
             }));
         }
@@ -255,6 +290,7 @@ impl RoomSimulation {
                     return Ok(Some(SettledHealth {
                         delta: -dealt,
                         killed,
+                        elim_fire: 0,
                         named_pool_losses: Vec::new(),
                     }));
                 }
@@ -272,9 +308,35 @@ impl RoomSimulation {
                     self.damage_player_body_by_wire(id, amount, source, evidence)
                 {
                     self.scripted_health.extend(health);
+                    let mut elim_fire = 100u8;
+                    if outcome.dealt > 0.0 {
+                        let now_secs = Self::sim_now_secs(source.frame);
+                        self.record_recent_attacker(source.killer, wire, source.frame);
+                        if source.killer != wire {
+                            self.scoreboard
+                                .record_damage_taken(owner, outcome.dealt, now_secs);
+                        }
+                        if let Some((attacker_owner, attacker_body)) =
+                            self.resolve_player_owner(source.killer)
+                        {
+                            if attacker_body != wire {
+                                self.scoreboard.record_damage(
+                                    attacker_owner,
+                                    wire,
+                                    outcome.dealt,
+                                    critical,
+                                    now_secs,
+                                );
+                                elim_fire = self
+                                    .scoreboard
+                                    .preview_elimination_fire(attacker_owner, wire);
+                            }
+                        }
+                    }
                     settled = SettledHealth {
                         delta: -outcome.dealt,
                         killed: outcome.killed,
+                        elim_fire,
                         named_pool_losses: outcome.named_pool_losses,
                     };
                     if outcome.dealt > 0.0 || outcome.killed {
@@ -304,12 +366,13 @@ impl RoomSimulation {
                                 .unwrap_or([0.0; 3]);
                             self.soul_anchors.push(super::SoulAnchor {
                                 body: id,
+                                bot: None,
                                 team: victim_team,
                                 position: death_pos,
                                 expires_tick: source.frame.saturating_add(62 * 10),
                             });
                             self.actor_statuses.remove(&wire);
-                            self.scoreboard.record_death(owner, wire);
+                            self.recent_attackers.remove(&wire);
                             self.player_deaths.push(PlayerDeath {
                                 owner,
                                 body: id,
@@ -322,6 +385,7 @@ impl RoomSimulation {
                                 victim_team,
                                 source.frame,
                             );
+                            self.scoreboard.record_death(owner, wire);
                             #[cfg(feature = "lua-mods")]
                             self.mod_on_kill(source.killer, wire, critical, source.frame, now);
                         }
@@ -476,6 +540,19 @@ impl RoomSimulation {
                         ticks,
                     );
                     self.emit_status_vfx_feedback(source_wire, target_wire);
+                    self.award_retail_score_event(
+                        source_wire,
+                        25,
+                        crate::game_progression::SCORE_LABEL_ENEMY_STUNNED,
+                        tick,
+                    );
+                    if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                        self.scoreboard.record_offensive_assist_link(
+                            owner,
+                            target_wire,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
                 }
             }
             EffectBehavior::Sleep {
@@ -493,6 +570,19 @@ impl RoomSimulation {
                         sleep_ticks,
                     );
                     self.emit_status_vfx_feedback(source_wire, target_wire);
+                    self.award_retail_score_event(
+                        source_wire,
+                        25,
+                        crate::game_progression::SCORE_LABEL_ENEMY_SLEPT,
+                        tick,
+                    );
+                    if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                        self.scoreboard.record_offensive_assist_link(
+                            owner,
+                            target_wire,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
                 }
             }
             EffectBehavior::ChillFreeze {
@@ -513,6 +603,19 @@ impl RoomSimulation {
                             secs_to_ticks(authored_secs(wrapper_graph, fallback_secs));
                         self.apply_actor_stun(target_wire, tick, freeze_ticks);
                         self.emit_status_vfx_feedback(source_wire, target_wire);
+                        self.award_retail_score_event(
+                            source_wire,
+                            25,
+                            crate::game_progression::SCORE_LABEL_ENEMY_FROZEN,
+                            tick,
+                        );
+                        if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                            self.scoreboard.record_offensive_assist_link(
+                                owner,
+                                target_wire,
+                                Self::sim_now_secs(tick),
+                            );
+                        }
                     }
                 }
             }
@@ -522,9 +625,26 @@ impl RoomSimulation {
                 let entry = self.actor_statuses.entry(target_wire).or_default();
                 if is_ally {
                     entry.heal_boost_until = Some(until);
+                    if let (Some((supporter, _)), Some((ally, _))) = (
+                        self.resolve_player_owner(source_wire),
+                        self.resolve_player_owner(target_wire),
+                    ) {
+                        self.scoreboard.record_defensive_assist_link(
+                            supporter,
+                            ally,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
                 } else {
                     entry.anti_heal_until = Some(until);
                     self.emit_status_vfx_feedback(source_wire, target_wire);
+                    if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                        self.scoreboard.record_offensive_assist_link(
+                            owner,
+                            target_wire,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
                 }
             }
             EffectBehavior::HoT {
@@ -745,7 +865,21 @@ impl RoomSimulation {
                 frame: tick,
                 killer: source,
             };
-            let _ = self.apply_health(target, HealthEffect::Damage(amount), death, now, None);
+            if let Ok(Some(outcome)) =
+                self.apply_health(target, HealthEffect::Damage(amount), death, now, None)
+            {
+                if outcome.delta < 0.0 {
+                    self.emit_ability_damage_feedback(
+                        source,
+                        target,
+                        tick,
+                        -outcome.delta,
+                        outcome.killed,
+                        outcome.elim_fire,
+                        None,
+                    );
+                }
+            }
         }
     }
 }

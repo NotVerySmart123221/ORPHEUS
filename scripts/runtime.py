@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import shutil
 import subprocess
 import sys
@@ -16,7 +15,7 @@ import tempfile
 
 from runtime_projectiles import persistent_entity_issue
 from runtime_status import STATUS_SCRIPTS, status_graph_issue
-from runtime_validation import PRACTICE_COLLISION, stock_model_issue, validate_pack
+from runtime_validation import REQUIRED_COLLISION, REQUIRED_JUNKENSTEIN, stock_model_issue, validate_pack
 from runtime_voice import VOICE_CATALOGS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,11 +26,18 @@ PRIVATE_INPUTS = (
     "data/statescript_codecs_174.json", "bnet/descriptors.pb",
     "data/resource_keys_174.json", "data/lobby_state_blob.key",
 )
+ENRICHED_CATALOGS = (
+    "emote_aliases_174.json", "emote_blend_trees_174.json",
+    "emote_durations_174.json", "emote_scalar_tracks_174.json",
+    "greeting_durations_174.json", "combat_hurt_volumes.json",
+    "combat_voice_174.json", "map_environment_174.json",
+)
 GENERATED = (
     "extracted_items.json", "extracted_general_unlocks.json", "extracted_heroes.json",
     "extracted_maps.json", "arcade_cards_174.json", "ai_spawners_174.json", "game_heroes_174.json",
     "game_maps_174.json", "game_movers_174.json", "game_stats_174.json", GRAPH,
-    "collision_props_174.json", "collision_keys_174.json", STATUS_SCRIPTS, *VOICE_CATALOGS,
+    "collision_props_174.json", "collision_keys_174.json", STATUS_SCRIPTS,
+    *VOICE_CATALOGS, *ENRICHED_CATALOGS,
 )
 
 
@@ -57,10 +63,10 @@ def native(binary, *args):
     subprocess.run([*command, *map(str, args)], cwd=ROOT, check=True)
 
 
-def check(pack, *, require_gameplay_data=False):
+def check(pack, *, require_gameplay_data=True):
     validate_pack(pack, require_gameplay_data=require_gameplay_data)
     native("orpheus_server", "--runtime", pack.resolve(), "--check-runtime-graphs")
-    print(f"Verified build {VERSION}, manifest hashes and Practice Range startup data: {pack}", flush=True)
+    print(f"Verified build {VERSION}, manifest hashes and complete Practice Range + Junkenstein runtime data: {pack}", flush=True)
 
 
 def link_input(source, target):
@@ -108,7 +114,7 @@ def stage_inputs(source, view, verified=None):
 
 def graph_status(path):
     if not path.is_file():
-        return False, False, False, False, False, False
+        return False, False, False, False, False, False, False, False
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         graph = json.load(stream)
     if not isinstance(graph, dict) or not isinstance(graph.get("bodies"), dict):
@@ -118,7 +124,10 @@ def graph_status(path):
             bool(bodies) and all(b.get("target_tags") for b in bodies.values()),
             stock_model_issue(bodies) is None, bool(graph.get("mode_rulesets")),
             persistent_entity_issue(graph) is None,
-            status_graph_issue(graph, path.with_name(STATUS_SCRIPTS)) is None)
+            status_graph_issue(graph, path.with_name(STATUS_SCRIPTS)) is None,
+            isinstance(graph.get("junkenstein"), dict) and bool(graph["junkenstein"].get("pairs")),
+            isinstance(graph.get("asset_categories"), dict) and bool(graph["asset_categories"])
+            and isinstance(graph.get("asset_textures"), dict) and bool(graph["asset_textures"]))
 
 
 def raw_cache(cache, game):
@@ -155,11 +164,8 @@ def build(game, dest, source, cache):
             verified = verify_manifest(source)
         stage_inputs(source, view, verified)
         data = view / "data"
-        mode, tags, anchors, rules, projectiles, statuses = graph_status(data / GRAPH)
+        mode, tags, anchors, rules, projectiles, statuses, junkenstein, wheel_assets = graph_status(data / GRAPH)
         raw = raw_cache(cache, game)
-        if not (view / "data/lobby_state_blob.key").is_file():
-            (view / "data/lobby_state_blob.key").write_bytes(secrets.token_bytes(64))
-            print("Generated local 64-byte lobby signing key.", flush=True)
         if not (view / "bnet/descriptors.pb").is_file():
             from runtime_bnet_descriptors import write_bnet_descriptors
             write_bnet_descriptors(view / "bnet/descriptors.pb")
@@ -169,6 +175,7 @@ def build(game, dest, source, cache):
             for name in (
                 "data/schemas_174.json",
                 "data/game_schemas_174.json",
+                "data/lobby_state_blob.key",
                 "data/resource_keys_174.json",
                 "data/retail_templates.json",
                 "data/statescript_codecs_174.json",
@@ -178,12 +185,16 @@ def build(game, dest, source, cache):
         profiles = source / "mode-rulesets.json"
         supplied_rules = profiles.is_file() and (verified is None or "mode-rulesets.json" in verified)
         generate_rules = not rules and not supplied_rules
-        if (generate_rules or need_protocol or not (mode and tags and anchors and projectiles and statuses)
+        if (generate_rules or need_protocol
+                or not (mode and tags and anchors and projectiles and statuses and junkenstein and wheel_assets)
                 or not all((data / n).is_file() for n in GENERATED)
-                or any(not (view / name).is_file() for name in PRACTICE_COLLISION)
+                or any(not (view / name).is_file() for name in (*REQUIRED_COLLISION, *REQUIRED_JUNKENSTEIN))
                 or not (data / "game_queues_174.json").is_file()):
             from runtime_install import generate
-            pack_args = generate(game, cache, raw, view, staging, mode, tags, anchors, generate_rules, projectiles, statuses)
+            pack_args = generate(
+                game, cache, raw, view, staging,
+                mode, tags, anchors, generate_rules, projectiles, statuses, junkenstein, wheel_assets,
+            )
         if not rules:
             if generate_rules:
                 profiles = staging / "mode-rulesets.json"
@@ -220,16 +231,16 @@ def main(argv=None):
     verify.add_argument("--files-only", action="store_true",
                         help="verify local data without compiling or running the native server")
     verify.add_argument("--complete", action="store_true",
-                        help="require the same Practice Range gameplay data as a new build")
+                        help="accepted for compatibility; every check verifies the complete runtime pack")
     args = parser.parse_args(argv)
     try:
         if args.command == "check":
             pack = args.pack.resolve()
             if args.files_only:
-                validate_pack(pack, require_gameplay_data=args.complete)
+                validate_pack(pack, require_gameplay_data=True)
                 print(f"Runtime files verified: {pack}. Native preflight was skipped.")
             else:
-                check(pack, require_gameplay_data=args.complete)
+                check(pack, require_gameplay_data=True)
         else:
             build(args.game, args.output, args.inputs, args.cache)
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError, EOFError) as exc:

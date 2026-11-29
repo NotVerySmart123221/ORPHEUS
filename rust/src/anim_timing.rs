@@ -14,13 +14,9 @@ pub(crate) struct AnimationTiming {
     greeting_durations: HashMap<(u64, u64, u64), f64>,
 }
 
-fn read_optional_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
-        Err(error) => Err(error),
-    }
+fn read_required_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
+    let text = fs::read_to_string(path)?;
+    serde_json::from_str(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn parse_hex_key(text: &str) -> io::Result<u64> {
@@ -31,9 +27,9 @@ fn parse_hex_key(text: &str) -> io::Result<u64> {
 impl AnimationTiming {
     pub(crate) fn load(data_dir: &Path) -> io::Result<Option<Self>> {
         let raw_emote_durs: RawDurationMap =
-            read_optional_json(&data_dir.join("emote_durations_174.json"))?;
+            read_required_json(&data_dir.join("emote_durations_174.json"))?;
         let raw_greeting_durs: RawDurationMap =
-            read_optional_json(&data_dir.join("greeting_durations_174.json"))?;
+            read_required_json(&data_dir.join("greeting_durations_174.json"))?;
         if raw_emote_durs.is_empty() && raw_greeting_durs.is_empty() {
             return Ok(None);
         }

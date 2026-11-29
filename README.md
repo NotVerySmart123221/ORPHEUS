@@ -6,7 +6,7 @@
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/tqukqjAk7)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-[简体中文](README.zh-CN.md) · [Quick start](#public-rust-tests-no-game-files-required) · [Web 3D Viewer](#interactive-web-3d-scene-viewer--live-inspector) · [Lua 5.4 Mods](#lua-54-mod--workshop-system) · [Current status](#current-status) · [Contribute](#contributing) · [Discord](https://discord.gg/tqukqjAk7)
+[简体中文](README.zh-CN.md) · [Quick Start & Launch](#quick-start-build-runtime--play-windows) · [Web 3D Viewer](#interactive-web-3d-scene-viewer--live-inspector) · [Lua 5.4 Mods](#lua-54-mod--workshop-system) · [Current status](#current-status) · [Contribute](#contributing) · [Discord](https://discord.gg/tqukqjAk7)
 
 **ORPHEUS is an independent, open-source Rust dedicated server reimplementation for Overwatch 1 (retail build 1.74.0.0.104319).** Designed for protocol research, custom Workshop modding, and game preservation, it features a high-rate Bevy ECS combat simulation, an embedded **Interactive Web 3D Scene Viewer**, and a **Sandboxed Lua 5.4 Workshop / Mod VM**.
 
@@ -67,31 +67,62 @@ Type `reload` + Enter in the server console at any time to hot-reload your Lua m
 
 ---
 
-## Prepare a runtime and run the native server
+## Quick Start: Build Runtime & Play (Windows)
 
-Use your own local **1.74.0.0.104319** installation on Windows to generate a complete, verified Practice Range runtime pack in **one command** — no separately prepared external tables, descriptors, or signing keys are required. All client-derived catalogs, PE message schemas, CASC resource keys, StateScript graphs, model attachments/bones, collision caches, rulesets, Battle.net descriptors, StateScript codecs, lobby templates, and a local 64-byte signing key are generated automatically and cached locally (never commit game files or generated packs). See the [Runtime data guide](data/README.md) for prerequisites and optional overrides.
+All you need is your own local **Overwatch 1 (build 1.74.0.0.104319)** installation on Windows. ORPHEUS builds a single self-contained, verified runtime pack (Practice Range `0688`, Junkenstein's Revenge `06C9`, all 32 heroes, 1:1 skeletal multi-capsule hurtboxes, emotes/greetings, localized voice lines, 65 retail status/aura scripts, and map environments) automatically — **no external protocol tables, packet captures, private keys, or optional zip packs are required**.
+
+### Prerequisites
+
+Install the following once (everything works in built-in **Windows PowerShell 5.1**; PowerShell 7 is not required):
+
+1. **Overwatch 1.74.0.0.104319** local game folder (the folder containing `.build.info` and `_retail_\Overwatch.exe`).
+2. **Git** and **Python 3.12+**.
+3. **Stable Rust (`>= 1.85.0`)** + **Visual Studio / x64 MSVC C++ Build Tools** and **Windows SDK**.
+4. **x64 .NET 8 SDK** (for offline CASC/DataTool extraction): `winget install Microsoft.DotNet.SDK.8`.
+
+### Step 1 — Clone the repository (`rust` branch)
 
 ```powershell
-# 1. Build and verify the runtime pack from your local Overwatch 1.74.0.0.104319 folder
+git clone https://github.com/leafall903/ORPHEUS.git
+cd ORPHEUS
+```
+
+### Step 2 — Build & verify the 104319 runtime pack
+
+Replace `"C:\Games\Overwatch"` with your local Overwatch 1.74 install folder:
+
+```powershell
 python scripts/runtime.py build "C:\Games\Overwatch"
-
-# 2. (Optional) Re-check an existing runtime pack at any time
-python scripts/runtime.py check --complete
 ```
 
-To reuse existing local overrides/extra maps or choose a custom destination, pass `--inputs <directory>` or `--output <directory>` to `build`. Existing packs can be checked on supported server platforms without a game installation.
+- Output pack: `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (cached extraction artifacts live under `%LOCALAPPDATA%\ORPHEUS\build-cache` so future rebuilds are fast; never commit game files or generated packs).
+- To re-verify an existing pack at any time: `python scripts/runtime.py check --complete` (or `--files-only` to skip compiling Rust).
+- To rebuild cleanly after pulling updates, delete `%LOCALAPPDATA%\ORPHEUS\runtime-104319` and re-run Step 2.
+- Custom paths / extra maps: pass `--inputs <dir>` or `--output <dir>`.
 
-For a quick data check without compiling Rust, use `python scripts/runtime.py check --complete --files-only`. The full check uses `ORPHEUS_SERVER_BIN` if set, or builds the server with Cargo on first use. The Windows launcher works with built-in Windows PowerShell 5.1 and PowerShell 7 (extracting the collision index from the game requires PowerShell 7).
-
-Once the pack passes, the Windows launcher builds the server with the inspector and Lua mod support, opens the 3D viewer at `http://127.0.0.1:3726/`, and stores player state under `%LOCALAPPDATA%\ORPHEUS\state`:
+### Step 3 — Launch the server & Overwatch 1.74 client
 
 ```powershell
-# Double-click scripts\PLAY_ORPHEUS.cmd, or run:
-.\scripts\PLAY_ORPHEUS.cmd -RuntimeDir "$env:LOCALAPPDATA\ORPHEUS\runtime-104319"
+# Recommended: double-click scripts\PLAY_ORPHEUS.cmd, or run from the repo root:
+.\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
-# Launch with the ABI v2 Workshop Mod + Web 3D Viewer:
-.\scripts\PLAY_ORPHEUS.cmd -RuntimeDir "$env:LOCALAPPDATA\ORPHEUS\runtime-104319" -ModScript rust\scripts\mods\dance_party_workshop.lua
+# Or invoke the PowerShell launcher directly:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "C:\Games\Overwatch"
+
+# Launch with the bundled ABI v2 Workshop Mod + Web 3D Viewer:
+.\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
+
+# Server-only mode (for LAN / headless testing):
+.\scripts\PLAY_ORPHEUS.cmd -ServerOnly
 ```
+
+**What the launcher does automatically:**
+- Detects `%LOCALAPPDATA%\ORPHEUS\runtime-104319` and remembers your `-GameExe` path for future double-click launches.
+- Compiles the release server (`target\release\orpheus_server.exe` with `inspector,lua-mods`) and builds/injects the local TLS relay (`owwfd_relay.dll`) if needed.
+- Runs `--check-runtime` preflight, starts the server on `127.0.0.1`, launches `Overwatch.exe` connected to your local server, and serves the live **Web 3D Scene Viewer** at `http://127.0.0.1:3726/`.
+- Persists your profile, settings, cosmetics, and career stats under `%LOCALAPPDATA%\ORPHEUS\state`.
+
+See the [Runtime data guide](data/README.md) for offline build-cache details and troubleshooting.
 
 ---
 

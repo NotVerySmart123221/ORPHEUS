@@ -219,7 +219,6 @@ fn preparation_failure(graphs: &GraphStore, error: &SceneOwnerPreparationError) 
         Scene::ControllerFlag => simple_failure("scene_preparation", "controller_flag"),
         Scene::SpawnMover(error) => io_failure("scene_preparation", "spawn_mover", error),
         Scene::TeamFilter(error) => io_failure("scene_preparation", "team_filter", error),
-        Scene::SpatialFrame(_) => simple_failure("scene_preparation", "spatial_frame"),
         Scene::Body(error) => match error.as_ref() {
             Body::MissingBody => simple_failure("body_preparation", "missing_body"),
             Body::RootLayout(fault) => vm_failure("root_layout", fault),

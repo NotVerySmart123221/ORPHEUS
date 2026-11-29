@@ -84,15 +84,41 @@ impl RoomSimulation {
         }
 
         victims.sort_unstable();
-        let cause = Death {
-            time: now.as_secs_f64(),
-            frame: tick,
-            killer: 0,
-        };
         for wire in victims {
+            let killer = self
+                .recent_attacker_for_environmental_kill(wire, tick)
+                .unwrap_or(0);
+            let cause = Death {
+                time: now.as_secs_f64(),
+                frame: tick,
+                killer,
+            };
             // Use the ordinary health/death path and consume all finite pools,
             // including armor and temporary shields.
-            self.settle_health(wire, HealthEffect::Damage(f64::MAX), cause, now)?;
+            if let Some(outcome) =
+                self.apply_health(wire, HealthEffect::Damage(f64::MAX), cause, now, None)?
+            {
+                if killer != 0 && outcome.killed {
+                    if let Some((attacker_owner, _)) = self.resolve_player_owner(killer) {
+                        self.scoreboard.record_elimination_detail(
+                            attacker_owner,
+                            false,
+                            true,
+                            false,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
+                    self.emit_ability_damage_feedback(
+                        killer,
+                        wire,
+                        tick,
+                        (-outcome.delta).max(1.0),
+                        true,
+                        outcome.elim_fire,
+                        None,
+                    );
+                }
+            }
         }
         Ok(())
     }

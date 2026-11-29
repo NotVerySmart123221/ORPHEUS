@@ -232,14 +232,10 @@ pub(crate) struct EnvironmentCatalog {
 }
 
 impl EnvironmentCatalog {
-    /// Ship the known lifecycle rules and let local maps extend or override them.
+    /// Load the runtime map environment catalog, preserving built-in respawn defaults.
     pub(crate) fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut defaults = Self::from_json(include_str!("map_environment_defaults.json"))?;
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(defaults),
-            Err(error) => return Err(error),
-        };
+        let text = fs::read_to_string(path)?;
         for (map, mut configured) in Self::from_json(&text)?.maps {
             if let Some(shipped) = defaults.maps.get(&map) {
                 for (&mode, &delay) in &shipped.player_respawns {
@@ -343,10 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn practice_respawn_default_survives_missing_data_and_accepts_mode_override() {
+    fn practice_respawn_default_survives_empty_override_and_accepts_mode_override() {
         let practice = crate::game_content::GameMap::practice_range();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("environment.json");
+        assert_eq!(
+            EnvironmentCatalog::load(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::write(&path, r#"{"version":1,"maps":{}}"#).unwrap();
         let load = || {
             EnvironmentCatalog::load(&path)
                 .unwrap()
@@ -530,11 +531,9 @@ mod tests {
                 .as_nanos()
         ));
         assert!(!path.exists());
-        assert!(
-            EnvironmentCatalog::load(path)
-                .unwrap()
-                .for_map(MAP)
-                .is_empty()
+        assert_eq!(
+            EnvironmentCatalog::load(path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
         );
     }
 

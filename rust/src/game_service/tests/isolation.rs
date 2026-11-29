@@ -474,9 +474,9 @@ fn team_members_follow_admitted_roster_without_possession() {
         assert_eq!(counts(room), initial);
         room.admit(connection).unwrap();
         assert_eq!(counts(room), initial);
-        room.retire_member(connection).unwrap();
+        room.retire_member(connection, 0.0).unwrap();
         assert_eq!(counts(room), departed);
-        room.retire_member(connection).unwrap();
+        room.retire_member(connection, 0.0).unwrap();
         assert_eq!(counts(room), departed);
     }
 }

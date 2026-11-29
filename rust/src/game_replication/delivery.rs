@@ -4,6 +4,7 @@ use super::{body::*, *};
 enum BodyTransition {
     Create,
     Respawn,
+    SkinRefresh,
     Transfer,
 }
 
@@ -251,7 +252,20 @@ impl WorldDelivery {
             body.id.entity == entity
                 && self.bodies.get(&entity) == Some(&(body.id.generation, Lifetime::Live))
         });
-        if !is_owner_or_mode && !live_bot && !live_remote && !live_body {
+        let observer_on_fire = entity != self.owner
+            && self.created.contains(&entity)
+            && matches!(
+                &update.operation,
+                Some(Operation::Update(components))
+                    if components.len() == 1
+                        && components[0].index == crate::game_stats::GMP_STATS
+                        && components[0]
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .all(|(idx, value)| idx == 36 || value.is_none())
+            );
+        if !is_owner_or_mode && !live_bot && !live_remote && !live_body && !observer_on_fire {
             return;
         }
         self.health_revision = self.health_revision.wrapping_add(1);
@@ -1628,7 +1642,21 @@ impl WorldDelivery {
                 }) {
                     self.queue_controller(scene, tick, false, Some(hero.guid))?;
                 } else if let Some(entity) = self.next_body(now) {
-                    self.switch(scene, viewer, tick, quanta, entity, (&hero, skin))?;
+                    let transition = if self.body.is_some_and(|body| body.hero == hero.guid) {
+                        BodyTransition::SkinRefresh
+                    } else {
+                        BodyTransition::Create
+                    };
+                    self.switch_at(
+                        scene,
+                        viewer,
+                        tick,
+                        quanta,
+                        entity,
+                        (&hero, skin),
+                        None,
+                        transition,
+                    )?;
                 }
             }
             Some(HeroSelectAction::OpenOrClose(wanted)) => {
@@ -1736,7 +1764,16 @@ impl WorldDelivery {
                 scene.heroes().get(hero).cloned().ok_or_else(|| {
                     invalid("active player hero is absent from the scene catalog")
                 })?;
-            self.switch(scene, viewer, tick, quanta, entity, (&hero, skin))?;
+            self.switch_at(
+                scene,
+                viewer,
+                tick,
+                quanta,
+                entity,
+                (&hero, skin),
+                None,
+                BodyTransition::SkinRefresh,
+            )?;
         }
         Ok(())
     }
@@ -2271,7 +2308,15 @@ impl WorldDelivery {
             }
             self.cancel_body_script(Some(simulation));
         }
-        used += stepped.map_err(invalid)?;
+        match stepped {
+            Ok(n) => used += n,
+            Err(error) => {
+                eprintln!(
+                    "mover contact fault for controller {:08X} (keeping previous pose): {error}",
+                    self.owner
+                );
+            }
+        }
         Ok((used, complete))
     }
 
@@ -2455,6 +2500,11 @@ impl WorldDelivery {
                 InputWork::WheelAction { .. } | InputWork::WheelUse { .. }
             )
         });
+        let transition = if self.body.is_some_and(|body| body.hero == hero.guid) {
+            BodyTransition::SkinRefresh
+        } else {
+            BodyTransition::Create
+        };
         self.switch_at(
             scene,
             viewer,
@@ -2463,10 +2513,11 @@ impl WorldDelivery {
             entity,
             (&hero, skin),
             current_pose,
-            BodyTransition::Create,
+            transition,
         )
     }
 
+    #[cfg(test)]
     pub(super) fn switch(
         &mut self,
         scene: &mut PreparedScene,
@@ -2693,7 +2744,16 @@ impl WorldDelivery {
         if transition == BodyTransition::Transfer {
             scene.simulation_mut().swap_player_body(state)?;
         } else {
-            scene.simulation_mut().spawn_player_body(state)?;
+            let spawn_voice = match transition {
+                BodyTransition::Create => crate::game_combat::PlayerSpawnVoice::HeroSelect,
+                BodyTransition::Respawn => crate::game_combat::PlayerSpawnVoice::Respawn,
+                BodyTransition::SkinRefresh | BodyTransition::Transfer => {
+                    crate::game_combat::PlayerSpawnVoice::None
+                }
+            };
+            scene
+                .simulation_mut()
+                .spawn_player_body_with_voice(state, spawn_voice)?;
         }
         self.controller = controller;
         self.generation = generation;
@@ -2816,8 +2876,13 @@ impl WorldDelivery {
             .collect();
         // The room already selected this world send, which can fall between
         // exact cadence multiples when the clock skips simulation ticks.
-        for (entity, movement) in scene.simulation().observer_player_movements(self.owner) {
+        for (entity, mut movement) in scene.simulation().observer_player_movements(self.owner) {
             if self.created.contains(&entity) {
+                if let Some(frame) = movement.frame {
+                    if frame > tick {
+                        movement.frame = Some(tick);
+                    }
+                }
                 updates.push(EntityUpdate {
                     entity,
                     movement: Some(movement),

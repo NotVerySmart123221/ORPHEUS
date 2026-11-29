@@ -13,6 +13,10 @@ use crate::world::{
 };
 
 pub const CROUCHED_MOVEMENT_FLAG: u32 = 0x2;
+/// Frames past the packet tick for the own body's create movement state:
+/// ahead of client-predicted command frames (at most +16) while staying
+/// below subsequent movement records so client kept states stay live.
+pub const CREATE_LEAD: u32 = 18;
 
 pub struct BodyCreate<'a> {
     pub entity: u32,
@@ -71,7 +75,7 @@ pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalo
             fields: vec![Some(ComponentValue::Id(input.hero.guid))],
         },
     ];
-    let movement = match view {
+    let (movement, frame_lead) = match view {
         BodyView::Owner { pose, leases } => {
             if !leases.is_empty() {
                 components.push(Component {
@@ -79,15 +83,16 @@ pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalo
                     fields: vec![Some(ComponentValue::Leases(leases.to_vec()))],
                 });
             }
-            pose
+            (pose, Some(CREATE_LEAD))
         }
-        BodyView::Observer => None,
+        BodyView::Observer => (None, None),
     };
     let mut definition = Create::new(input.hero.body, components);
     definition.position = input.position.map(|position| position as f32);
     definition.rotation = yaw_rotation(f64::from(input.yaw));
     definition.skin = input.skin;
     definition.movement = movement;
+    definition.frame_lead = frame_lead;
     EntityUpdate {
         entity: input.entity,
         operation: Some(Operation::Create(Box::new(definition))),
@@ -189,6 +194,7 @@ mod tests {
         let definition = definition(&update);
         assert_eq!(definition.flags, WITH_SCALE | WITH_TRANSFORM);
         assert_eq!(definition.frame_back, 1);
+        assert_eq!(definition.frame_lead, Some(CREATE_LEAD));
         assert_eq!(definition.movement, update.movement);
         assert_eq!(
             definition
@@ -211,7 +217,7 @@ mod tests {
         let packet = frame(1200, 900, &[], &[], &[&update]).unwrap();
         assert_eq!(
             format!("{:x}", Sha256::digest(&packet)),
-            "44d49b099d2766c02592e1dd41acef3d53b1d41c10bd6c9edb173755d683dbab"
+            "b1fe0f3418df88a3f2c3f5928b48b4f7f120da62471ac589286fc9a67a144e29"
         );
         lease[0].start = 9;
         assert_eq!(create(3, definition).unwrap(), record);

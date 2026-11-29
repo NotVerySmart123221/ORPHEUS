@@ -250,7 +250,7 @@ fn run_rpc(
             Ok(Message::Pong(payload)) => {
                 if pending_ping
                     .as_ref()
-                    .is_some_and(|ping| payload.as_ref() == ping.as_slice())
+                    .is_some_and(|ping| payload.is_empty() || payload.as_ref() == ping.as_slice())
                 {
                     pending_ping = None;
                 }

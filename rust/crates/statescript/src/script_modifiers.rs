@@ -42,6 +42,15 @@ impl Modifier {
     }
 }
 
+/// Frame-scoped channel-2 `MOVE_DIRECTION` vector modifier from `STU_09F9B1FE`
+/// (`m_CFEC5F76 == 2`), e.g. Doomfist Rocket Punch `0x0D06:76`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectionModifier {
+    pub operation: Operation,
+    pub value: [f32; 3],
+    pub priority: f64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ModifierKey {
     pub instance: u16,

@@ -892,10 +892,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
-            // These placements resolve to the 104319 base action.
+            // These placements resolve to the 104319 base action (POTG score credit).
             "STU_0FC6DAEA"
                 if registration
-                    .permits(self.graph(id).index == 0x0ca5 && matches!(node.pos, 66..=69)) =>
+                    .permits(self.graph(id).index == 0x0ca5 && matches!(node.pos, 66..=69))
+                    || self
+                        .world
+                        .admits_generic_player_runtime(self.site(id, node)) =>
             {
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
@@ -2140,6 +2143,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_B61E6681" | "STU_CFA338CB" | "STU_600E3C59" => {
                 StateKind::AiBehavior { record: None }
             }
+            "STU_E88BA88B" if self.world.selects_ai_behavior(self.site(id, node)) == Some(true) => {
+                StateKind::Plain
+            }
             "STU_066B4605" if self.has_no_ai_control_target(id, node) => StateKind::Plain,
             "STU_066B4605" => StateKind::AiWeaponOverride { record: None },
             "STUStatescriptStateHealthPool"
@@ -2797,13 +2803,21 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             {
                 StateKind::KinematicsControl { mode: 7 }
             }
-            "STU_6154B909" | "STU_D09BD154" | "STU_1E356736"
+            "STU_6154B909" | "STU_1E356736"
                 if self
                     .world
                     .admits_generic_player_runtime(self.site(id, node))
                     && node.is_state() =>
             {
                 StateKind::KinematicsControl { mode: 8 }
+            }
+            "STU_D09BD154"
+                if self
+                    .world
+                    .admits_generic_player_runtime(self.site(id, node))
+                    && node.is_state() =>
+            {
+                StateKind::Plain
             }
             "STU_43DB06B1" | "STU_41484EE1" | "STU_6C7C71D8" | "STU_C3CA88AA"
                 if self

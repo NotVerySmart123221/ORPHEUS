@@ -579,8 +579,10 @@ impl World for BodyWorld {
         };
         let forward = aim_direction(&Command {
             yaw,
+            // Authored `m_E46A19A3` uses +deg = up (e.g. Tactical Visor `-STU_40AC5AE4(self)`),
+            // whereas `Command.pitch` / `direction_for_angles` uses -pitch = up (`y = -sin(pitch)`).
             pitch: pitch_deg
-                .map_or(self.movement.pitch, angle_units)
+                .map_or(self.movement.pitch, |deg| -angle_units(deg))
                 .clamp(-16_384, 16_384),
             ..Command::default()
         });
@@ -640,10 +642,7 @@ impl World for BodyWorld {
     }
 
     fn set_cinematic_aim_lock(&mut self, site: Site, active: bool) -> bool {
-        if site.entity != self.entity
-            || (site.graph, site.node) != (0x0ca5, Some(70))
-            || !is_junkenstein_mode(self.mode)
-        {
+        if !self.is_player_site(site) {
             return false;
         }
         if active {
@@ -1341,7 +1340,11 @@ impl World for BodyWorld {
             return Some(position);
         }
         match self.spatial_frame.as_deref() {
-            Some(frame) => frame.actor_pose(entity).map(|(position, _)| position),
+            Some(frame) => frame
+                .actor_pose(entity)
+                .map(|(position, _)| position)
+                .or_else(|| frame.dead_position(entity))
+                .or_else(|| frame.is_retired(entity).then_some(self.position)),
             None => self.position(entity),
         }
     }
@@ -1375,7 +1378,10 @@ impl World for BodyWorld {
     }
 
     fn forward(&self, entity: u32) -> Option<[f64; 3]> {
-        if entity == self.entity || self.spawned_possessables.contains_key(&entity) {
+        if entity == self.entity
+            || self.spawned_possessables.contains_key(&entity)
+            || self.pet_positions.contains_key(&entity)
+        {
             let yaw = f64::from(self.movement.yaw) * std::f64::consts::TAU / 65_536.0;
             let (sin, cos) = yaw.sin_cos();
             Some([sin, 0.0, cos])
@@ -1747,6 +1753,102 @@ impl World for BodyWorld {
                 .then_some(entity)
             })
             .collect();
+        Some(matches)
+    }
+
+    fn participant_targets(&self, site: Site, filter: &Json) -> Option<Vec<u32>> {
+        if !self.is_player_site(site) {
+            return None;
+        }
+        let Some(frame) = self.spatial_frame.as_deref() else {
+            return Some(Vec::new());
+        };
+        let own_team = crate::match_scene::team_from_spawn_filter(self.body_filter);
+        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
+        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let relation = match (team_mode, hostile_flag) {
+            (1, 0) => 1u64,
+            (2, _) | (_, 1) => 2u64,
+            _ => 0u64,
+        };
+        let any_mask = filter.get("m_84065FD1").and_then(Json::as_u64).unwrap_or(0);
+        let all_mask = filter.get("m_1E14CCA8").and_then(Json::as_u64).unwrap_or(0);
+        let exclude_mask = filter.get("m_4EA686DB").and_then(Json::as_u64).unwrap_or(0);
+        let extract_tags = |field: Option<&Json>| -> Vec<u64> {
+            let Some(value) = field else {
+                return Vec::new();
+            };
+            if value.is_null() {
+                return Vec::new();
+            }
+            let items = if value.get("$").and_then(Json::as_str) == Some("STU_06610EBC") {
+                value
+                    .get("m_configVars")
+                    .and_then(Json::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+            } else {
+                std::slice::from_ref(value)
+            };
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("m_7D7C86A1")
+                        .and_then(Json::as_str)
+                        .and_then(crate::accounts::parse_guid)
+                        .filter(|&tag| tag != 0)
+                })
+                .collect()
+        };
+        let any_tags = extract_tags(filter.get("m_9C7BD8B8"));
+        let all_tags = extract_tags(filter.get("m_B486603E"));
+        let exclude_tags = extract_tags(filter.get("m_8B2A4DF3"));
+        let mut matches = Vec::new();
+        for candidate in frame.candidates() {
+            let team_ok = match relation {
+                1 => own_team.is_some() && candidate.team == own_team,
+                2 => {
+                    candidate.entity != self.entity
+                        && (own_team.is_none() || candidate.team != own_team)
+                }
+                _ => true,
+            };
+            if !team_ok {
+                continue;
+            }
+            if (any_mask | all_mask | exclude_mask) != 0 {
+                let flags = self
+                    .entity_filter_flags(site, candidate.entity)
+                    .unwrap_or(crate::match_scene::HERO_BIT);
+                if !((any_mask == 0 || any_mask == 0x3fff_ffff || (flags & any_mask) != 0)
+                    && (flags & all_mask) == all_mask
+                    && (flags & exclude_mask) == 0)
+                {
+                    continue;
+                }
+            }
+            if !any_tags.is_empty()
+                && !any_tags
+                    .iter()
+                    .any(|&tag| self.has_target_tag(site, candidate.entity, tag) == Some(true))
+            {
+                continue;
+            }
+            if !all_tags.is_empty()
+                && !all_tags
+                    .iter()
+                    .all(|&tag| self.has_target_tag(site, candidate.entity, tag) == Some(true))
+            {
+                continue;
+            }
+            if exclude_tags
+                .iter()
+                .any(|&tag| self.has_target_tag(site, candidate.entity, tag) == Some(true))
+            {
+                continue;
+            }
+            matches.push(candidate.entity);
+        }
         Some(matches)
     }
 
@@ -2199,9 +2301,21 @@ impl World for BodyWorld {
         }
         let rules = crate::hero_ability_rules::HeroAbilityRules::defaults();
         if targets.is_empty() {
-            self.active_auras.remove(&site);
-            if effect == rules.sombra_hack.effect {
-                if let Some(frame) = self.spatial_frame.as_deref() {
+            let removed = self.active_auras.remove(&site);
+            if let Some(frame) = self.spatial_frame.as_deref() {
+                if let Some((prev, prev_effect, _)) = removed {
+                    for prev_target in prev {
+                        if valid_entity(prev_target) {
+                            let _ = self.script_requests.queue_detach_aura_status(
+                                frame,
+                                prev_target,
+                                site,
+                                prev_effect,
+                            );
+                        }
+                    }
+                }
+                if effect == rules.sombra_hack.effect {
                     let _ = self.script_requests.queue_hack_health_pack(
                         frame,
                         self.entity,
@@ -2221,12 +2335,24 @@ impl World for BodyWorld {
         let Some(frame) = self.spatial_frame.as_deref() else {
             return true;
         };
+        for &prev_target in &previously_latched {
+            if valid_entity(prev_target) && !targets.contains(&prev_target) {
+                let _ =
+                    self.script_requests
+                        .queue_detach_aura_status(frame, prev_target, site, effect);
+            }
+        }
         let dt = (elapsed_ms as f64 / 1000.0).min(0.05);
         let own_team = crate::match_scene::team_from_spawn_filter(self.body_filter);
         let mut hacked_enemy = false;
         for &target in targets {
             if !valid_entity(target) {
                 continue;
+            }
+            if !previously_latched.contains(&target) {
+                let _ = self
+                    .script_requests
+                    .queue_attach_aura_status(frame, target, site, effect);
             }
             let is_ally = target == self.entity
                 || frame
@@ -2403,10 +2529,18 @@ impl World for BodyWorld {
                 && !self.graphs.is_client_only_graph(request.graph)
             {
                 if let Some(frame) = self.spatial_frame.as_deref() {
-                    return self
+                    if self
                         .script_requests
-                        .queue_play_script(frame, site, target, request);
+                        .queue_play_script(frame, site, target, request.clone())
+                    {
+                        return true;
+                    }
                 }
+            }
+            if self.pet_positions.contains_key(&target)
+                || self.spawned_possessables.contains_key(&target)
+            {
+                return true;
             }
         }
         self.graphs.is_client_only_graph(request.graph)

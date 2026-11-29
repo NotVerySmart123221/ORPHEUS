@@ -255,6 +255,44 @@ impl TriangleIndex {
         bottom: f64,
         category: u16,
     ) -> Option<GroundHit> {
+        self.ground_filtered(x, z, top, bottom, category, RAY_EPSILON, 0)
+    }
+
+    /// Highest walkable triangle surface within the inclusive vertical interval,
+    /// ignoring surfaces steeper than `min_normal_y` or tagged with `excluded_surface`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn walkable_ground(
+        &self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        category: u16,
+        min_normal_y: f64,
+        excluded_surface: u16,
+    ) -> Option<GroundHit> {
+        self.ground_filtered(
+            x,
+            z,
+            top,
+            bottom,
+            category,
+            min_normal_y.max(RAY_EPSILON),
+            excluded_surface,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ground_filtered(
+        &self,
+        x: f64,
+        z: f64,
+        top: f64,
+        bottom: f64,
+        category: u16,
+        min_normal_y: f64,
+        excluded_surface: u16,
+    ) -> Option<GroundHit> {
         if category == 0 || top.is_nan() || bottom.is_nan() || bottom > top {
             return None;
         }
@@ -269,8 +307,9 @@ impl TriangleIndex {
             let candidate = &self.triangles[number as usize];
             let [nx, ny, nz] = candidate.normal;
             if candidate.triangle.mask & category == 0
+                || candidate.triangle.surface & excluded_surface != 0
                 || !candidate.bounds.overlaps(bounds)
-                || ny.abs() < RAY_EPSILON
+                || ny.abs() < min_normal_y
             {
                 continue;
             }

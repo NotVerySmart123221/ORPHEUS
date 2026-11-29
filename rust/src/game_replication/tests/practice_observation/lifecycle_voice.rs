@@ -175,13 +175,13 @@ fn prepared_respawn_reaches_the_voice_graph_once_per_natural_respawn() {
         // The Practice Range takes the switch's default branch once. ACK loss,
         // a repeated pick and a skin-only refresh cannot arm its timer again.
         assert_eq!(wait_starts.len(), usize::from(respawn));
-        // Human voice playback is pending independent evidence. Flag wrong or duplicate
-        // deliveries while allowing a future authenticated event of the correct kind.
-        assert!(voices.len() <= 1);
-        assert!(voices.iter().all(|&kind| match phase {
-            Phase::FirstPick | Phase::HeroSwitch => kind == 0x2b,
-            Phase::Respawn => kind == 0x2c,
-            Phase::SkinRefresh => false,
-        }));
+        // First pick and hero switch emit HeroSelect (0x2B), respawn emits Respawn (0x2C),
+        // and skin-only refreshes / duplicate picks remain silent.
+        let expected: &[u64] = match phase {
+            Phase::FirstPick | Phase::HeroSwitch => &[0x2b],
+            Phase::Respawn => &[0x2c],
+            Phase::SkinRefresh => &[],
+        };
+        assert_eq!(voices.as_slice(), expected);
     }
 }

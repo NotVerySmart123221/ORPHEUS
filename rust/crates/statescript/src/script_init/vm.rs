@@ -1070,9 +1070,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         let id = key.instance;
         let flags = self.ability_flags(key).expect("active ability");
         self.set_ability_flags(key, flags | ABILITY_RUNNING);
+        self.ability_vars(id, node, "m_EF3C5C73")?;
         self.follow(id, node, "m_B969AFC9", Some(key), depth)?;
         self.follow(id, node, "m_4E22B5C4", Some(key), depth)?;
-        self.ability_vars(id, node, "m_EF3C5C73")
+        Ok(())
     }
 
     pub(in crate::script_init) fn stop_ability(
@@ -2707,6 +2708,15 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
     ) -> Option<Value> {
         match self.evaluate_with_context(site, config, watcher, initial, scalar) {
             Ok(value) => Some(value),
+            Err(script_expr::EvalError::UnavailableEntityPosition(_))
+                if site
+                    .node
+                    .and_then(|position| self.graphs.graph(site.graph)?.node(position))
+                    .is_some_and(|node| node.server_only) =>
+            {
+                self.report(site, Issue::ObservationUnavailable);
+                None
+            }
             Err(error) => {
                 self.report(site, Issue::Expression(error));
                 None

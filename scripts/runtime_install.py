@@ -10,10 +10,17 @@ import subprocess
 import sys
 import tempfile
 
-from build_runtime_state_metadata import import_model_hardpoints, import_model_skeletons, write_bundle
-from runtime_tools import extraction_tools
+from build_runtime_state_metadata import (
+    asset_categories,
+    asset_textures,
+    import_model_hardpoints,
+    import_model_skeletons,
+    write_bundle,
+)
+from runtime_map_records import JUNKENSTEIN_MAP, JUNKENSTEIN_MODES, write_maps_and_geometry
+from runtime_tools import extraction_tools, preflight_host_tools
 from runtime_status import STATUS_SCRIPTS, read_status_roots, status_scripts
-from runtime_validation import stock_model_issue
+from runtime_validation import REQUIRED_COLLISION, REQUIRED_JUNKENSTEIN, stock_model_issue
 from runtime_voice import VOICE_CATALOGS, user_locale, voice_locales
 
 
@@ -63,24 +70,42 @@ def import_stock_models(graph, directory):
     return points, bones
 
 
-def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, projectiles, statuses):
-    from runtime import GRAPH, ROOT, VERSION, link_input
-    from runtime_validation import PRACTICE_COLLISION
+def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, projectiles, statuses, junkenstein=False, wheel_assets=False):
+    from runtime import ENRICHED_CATALOGS, GRAPH, ROOT, VERSION, link_input
+
+    require_cargo = not (os.environ.get("ORPHEUS_SERVER_BIN") and os.environ.get("ORPHEUS_PACKER_BIN"))
+    preflight_host_tools(require_cargo=require_cargo)
+    # Allow net6.0 DataTool.exe to roll forward seamlessly to the installed .NET 8+ runtime
+    # when .NET 6 runtime is absent (when .NET 6 is installed, Major still prefers 6.x).
+    os.environ.setdefault("DOTNET_ROLL_FORWARD", "Major")
 
     reference, owlib, tool = extraction_tools(cache / "tools")
-    sys.path[:0] = [str(reference), str(reference / "src")]
+    sys.path[:0] = [str(reference), str(reference / "src"), str(reference / "tools")]
     from ow174.game.content import PRACTICE_RANGE
     from ow174.paths import CLIENT_CATALOGS
-    from tools import extract_game_graphs, prepare_client_gameplay as gameplay, prepare_map_data as maps
+    from tools import (
+        extract_game_graphs,
+        extract_map_world,
+        extract_pve_npcs,
+        prepare_client_gameplay as gameplay,
+        prepare_junkenstein_runtime,
+    )
     from tools.prepare_client_catalogs import prepare_catalogs, run_data_tool
 
-    selected = {PRACTICE_RANGE.map_guid}
+    selected = {PRACTICE_RANGE.map_guid, JUNKENSTEIN_MAP}
     data = view / "data"
     core = set(gameplay.XML_TYPES) - {GRAPH, "game_queues_174.json"}
     missing_core = {name for name in core if not (data / name).is_file()}
     need_queues = not (data / "game_queues_174.json").is_file()
     need_resource_keys = not (data / "resource_keys_174.json").is_file()
-    need_schemas = not (data / "schemas_174.json").is_file() or not (data / "game_schemas_174.json").is_file()
+    need_schemas = (
+        not (data / "schemas_174.json").is_file()
+        or not (data / "game_schemas_174.json").is_file()
+        or not (data / "lobby_state_blob.key").is_file()
+    )
+    geo_names = ("game_maps_174.json", "collision_keys_174.json", "collision_props_174.json")
+    need_geo = any(not (data / name).is_file() for name in geo_names)
+    need_junkenstein_files = any(not (view / name).is_file() for name in REQUIRED_JUNKENSTEIN)
 
     def use(file):
         dest = data / file.name
@@ -89,8 +114,8 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
 
     if need_schemas:
         from runtime_pe_schemas import write_pe_schemas
-        pe_schemas = checkpoint(raw / "pe-schemas-v1", lambda out: write_pe_schemas(game, out))
-        for name in ("schemas_174.json", "game_schemas_174.json"):
+        pe_schemas = checkpoint(raw / "pe-schemas-v2", lambda out: write_pe_schemas(game, out))
+        for name in ("schemas_174.json", "game_schemas_174.json", "lobby_state_blob.key"):
             use(pe_schemas / name)
 
     if not all((data / name).is_file() for name in CLIENT_CATALOGS):
@@ -109,48 +134,24 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         for name in VOICE_CATALOGS:
             use(voice / name)
 
-    def geometry(out):
-        out.mkdir()
-        maps.write_practice_map(out / "game_maps_174.json")
-        maps.write_collision_index(game, tool, selected, out / "collision_keys_174.json")
-        maps.write_practice_props(game, tool, out / "collision_props_174.json")
-
-    geo_names = ("game_maps_174.json", "collision_keys_174.json", "collision_props_174.json")
-    if any(not (data / name).is_file() for name in geo_names):
-        geo = checkpoint(raw / "practice-map", geometry)
-        for name in geo_names:
-            use(geo / name)
-    caches = [view / name for name in PRACTICE_COLLISION]
-    if any(not file.is_file() for file in caches):
-        inputs = {f"data/{name}": data / name for name in geo_names}
-        def collision(out):
-            workspace = out.parent / "map-runtime"
-            for name, file in inputs.items():
-                link_input(file, workspace / name)
-            env = {**os.environ, "PYTHONPATH": str(reference / "src"),
-                   "ORPHEUS_RUNTIME_DIR": str(workspace)}
-            command = [sys.executable, "-B", str(reference / "tools/build_collision.py"),
-                       "0688", "--game", str(game)]
-            for flags in ([], ["--ray-geometry"]):
-                subprocess.run(command + flags, env=env, check=True)
-            (workspace / "collision").rename(out)
-        local = checkpoint(raw / f"collision-v2-{variant(inputs.values())}", collision)
-        for file in caches:
-            if not file.is_file():
-                link_input(local / file.name, file)
-
-    # Keep a separate atomic cache for each STU family. The reference reducer expects
-    # one directory per asset type, so the published directories share a single parent.
+    # Keep a separate atomic cache for each STU family. Export XML before map geometry so
+    # both Practice Range + Junkenstein map tables and Junkenstein NPC/world files share it.
     xml = raw / "xml-guid-v1"
     families = {family for name in missing_core for family in gameplay.XML_TYPES[name]}
+    if need_geo or need_junkenstein_files:
+        families.update(("003", "09F", "0C5"))
+    if need_junkenstein_files or not junkenstein:
+        families.update(("003", "01B", "075"))
     if not mode:
         families.update((*gameplay.XML_TYPES[GRAPH], "0C5"))
     if not tags or not projectiles or not statuses:
         families.add("003")
     if not projectiles or not statuses:
         families.add("01B")
+    if need_rules or not (data / "retail_templates.json").is_file():
+        families.add("075")
     if need_rules:
-        families.update(("075", "0C5", "0C6"))
+        families.update(("0C5", "0C6"))
     if not (data / STATUS_SCRIPTS).is_file():
         families.add("053")
     if need_queues:
@@ -181,10 +182,79 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         checkpoint(xml / "090", export_090)
         from runtime_resource_keys import write_resource_keys
         rk_dir = checkpoint(
-            raw / "resource-keys-v1",
-            lambda out: write_resource_keys(xml / "090", out / "resource_keys_174.json"),
+            raw / "resource-keys-v2",
+            lambda out: write_resource_keys(xml / "090", out / "resource_keys_174.json", game_dir=game),
         )
         use(rk_dir / "resource_keys_174.json")
+
+    map_06c9 = None
+    if need_geo or need_junkenstein_files:
+        map_project = ROOT / "scripts/tools/map_entities/MapEntities.csproj"
+        def export_map_06c9(out):
+            helper = sdk_tool(map_project, scratch, tool.parent)
+            subprocess.run([*helper, str(game), "06C9", str(out)], check=True)
+        map_schema = variant([map_project, *map_project.parent.glob("*.cs")])
+        map_06c9 = checkpoint(raw / f"map-06C9-{map_schema}", export_map_06c9)
+
+    if need_geo:
+        def geometry(out):
+            helper = sdk_tool(ROOT / "scripts/tools/casc_records/CascRecords.csproj", scratch, tool.parent)
+            write_maps_and_geometry(
+                game, VERSION, selected, helper, xml, data / "extracted_maps.json", map_06c9, out
+            )
+        geo = checkpoint(raw / "practice-and-junkenstein-maps-v2", geometry)
+        for name in geo_names:
+            use(geo / name)
+
+    caches = [view / name for name in REQUIRED_COLLISION]
+    if any(not file.is_file() for file in caches):
+        inputs = {f"data/{name}": data / name for name in geo_names}
+        def collision(out):
+            workspace = out.parent / "map-runtime"
+            for name, file in inputs.items():
+                link_input(file, workspace / name)
+            env = {**os.environ, "PYTHONPATH": str(reference / "src"),
+                   "ORPHEUS_RUNTIME_DIR": str(workspace)}
+            command = [sys.executable, "-B", str(reference / "tools/build_collision.py"),
+                       "0688", "06C9", "--game", str(game)]
+            for flags in ([], ["--ray-geometry"]):
+                subprocess.run(command + flags, env=env, check=True)
+            (workspace / "collision").rename(out)
+        local = checkpoint(raw / f"collision-v3-{variant(inputs.values())}", collision)
+        for file in caches:
+            if not file.is_file():
+                link_input(local / file.name, file)
+
+    if need_junkenstein_files:
+        def export_junkenstein(out):
+            out.mkdir(parents=True)
+            enums = extract_game_graphs.EnumTables(owlib / "TankLib/STU/Types")
+            npcs = extract_pve_npcs.extract(
+                xml, enums, ["1=175=Zomnic", "2=176=Shock-Tire", "3=177=Zombardier"]
+            )
+            (out / "junkenstein-npcs.json").write_text(
+                json.dumps(npcs, indent=2) + "\n", encoding="utf-8"
+            )
+            chunk = next((map_06c9 / "raw").glob("000B*06C9.0BC"), None)
+            if chunk is None:
+                raise ValueError("Missing 000B000006C9.0BC entity chunk in map-06C9 export")
+            world_types = extract_map_world.WorldTypes(owlib / "TankLib/STU/Types")
+            world = extract_map_world.collect(
+                0x6C9, map_06c9 / "entities_world.xml", chunk, xml / "003", world_types
+            )
+            (out / "junkenstein-map-world.json").write_text(
+                json.dumps(world, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+            )
+            print(
+                f"Prepared Junkenstein PvE data ({len(npcs['definitions'])} NPCs, "
+                f"{len(world['entities'])} map entities).",
+                flush=True,
+            )
+        j_out = checkpoint(raw / "junkenstein-v1", export_junkenstein)
+        for rel in REQUIRED_JUNKENSTEIN:
+            target = view / rel
+            if not target.is_file():
+                link_input(j_out / Path(rel).name, target)
 
     def strings(out):
         out.mkdir()
@@ -206,9 +276,31 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
                             gameplay.prepare_gameplay(xml, owlib, out, paths, missing_core, game=game, maps=selected))
         for name in missing_core:
             use(output / name)
+    enriched = None
+    if not wheel_assets or any(not (data / name).is_file() for name in ENRICHED_CATALOGS):
+        text, speech = voice_locales(game, VERSION, user_locale())
+        project = ROOT / "scripts/tools/enriched_catalog/EnrichedCatalog.csproj"
+        movers_file = data / "game_movers_174.json"
+        map_defaults = ROOT / "rust/src/map_environment_defaults.json"
+        def export_enriched(out):
+            helper = sdk_tool(project, scratch, tool.parent)
+            subprocess.run(
+                [*helper, str(game), text, speech, str(movers_file), str(map_defaults), str(out)],
+                check=True,
+            )
+        schema = variant([project, *project.parent.glob("*.cs"), movers_file, map_defaults])
+        enriched = checkpoint(raw / f"enriched-{text}-{speech}-{schema}", export_enriched)
+        for name in ENRICHED_CATALOGS:
+            if not (data / name).is_file():
+                use(enriched / name)
     if not (data / "retail_templates.json").is_file():
         from runtime_lobby_templates import write_lobby_templates
-        count = write_lobby_templates(data / "schemas_174.json", data, data / "retail_templates.json")
+        count = write_lobby_templates(
+            data / "schemas_174.json",
+            data,
+            data / "retail_templates.json",
+            xml_075=xml / "075",
+        )
         print(f"Synthesized {count} clean-room lobby template messages.", flush=True)
     if need_queues:
         paths = {p.name: p for p in data.iterdir()}
@@ -226,7 +318,11 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
     args = []
     if need_rules:
         from runtime_rulesets import collect_rulesets
-        profiles = collect_rulesets(xml, data / "game_heroes_174.json", [f"0x{PRACTICE_RANGE.mode_guid:016X}"])
+        mode_guids = [
+            f"0x{PRACTICE_RANGE.mode_guid:016X}",
+            *(f"0x{m:016X}" for m in JUNKENSTEIN_MODES),
+        ]
+        profiles = collect_rulesets(xml, data / "game_heroes_174.json", mode_guids)
         (scratch / "mode-rulesets.json").write_text(json.dumps(profiles, allow_nan=False), encoding="utf-8")
     if not tags:
         args.extend(["--target-tags-xml", xml / "003"])
@@ -252,10 +348,10 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         sources = [data / "game_heroes_174.json", data / "ai_spawners_174.json"]
         exported = checkpoint(raw / f"graphs-guid-v1-{variant(sources)}", export_graph)
         use(exported / GRAPH)
-    if not (anchors and projectiles and statuses):
+    if not (anchors and projectiles and statuses and junkenstein and wheel_assets):
         with gzip.open(stored, "rt", encoding="utf-8") as stream:
             graph = json.load(stream)
-    if not (projectiles and statuses):
+    if not (projectiles and statuses and junkenstein):
         from runtime_graph_closure import import_graph_dependencies
         from runtime_projectiles import import_persistent_entities
         enums = extract_game_graphs.EnumTables(owlib / "TankLib/STU/Types")
@@ -272,6 +368,14 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
             print(f"Resolved {len(roots)} status roots and {len(edges)} reachable StateScript graphs.", flush=True)
         # A newly imported status graph can introduce another persistent projectile.
         added.update(import_persistent_entities(graph, xml / "003", enums, extract_game_graphs))
+        if not junkenstein:
+            graph = prepare_junkenstein_runtime.prepare(graph, xml, enums)
+            added.update(graph["junkenstein"]["added_graphs"])
+            print(
+                f"Prepared Junkenstein graph overlay ({len(graph['junkenstein']['pairs'])} enemy pairs, "
+                f"{len(graph['junkenstein']['added_graphs'])} additional graphs).",
+                flush=True,
+            )
         if mode and added:
             groups = scratch / "additional-state-groups"
             groups.mkdir()
@@ -291,7 +395,15 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         models = checkpoint(raw / f"models-{variant([hero_table])}", export_models)
         count, bones = import_stock_models(graph, models)
         print(f"Imported {count} attachment positions and {bones} reference bone transforms.", flush=True)
-    if not (anchors and projectiles and statuses):
+    if not wheel_assets:
+        graph["asset_categories"] = asset_categories(enriched / "asset_categories_174.json")
+        graph["asset_textures"] = asset_textures(enriched / "asset_textures_174.json")
+        print(
+            f"Imported wheel metadata ({len(graph['asset_categories'])} action categories, "
+            f"{len(graph['asset_textures'])} action textures).",
+            flush=True,
+        )
+    if not (anchors and projectiles and statuses and junkenstein and wheel_assets):
         output = scratch / GRAPH
         write_bundle(output, graph)
         args.extend(["--game-graphs", output])

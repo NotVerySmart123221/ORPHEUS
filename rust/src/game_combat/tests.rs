@@ -3369,7 +3369,7 @@ fn bot_damage_history_and_respawn_follow_identity_after_scene_reorder() {
             victim: first,
             loadout: 0,
             fire: 100,
-            critical: false,
+            assist: false,
         })
     );
     let actors = bots.debug_actors().unwrap().collect::<Vec<_>>();
@@ -3666,7 +3666,7 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
                 victim: entity,
                 loadout: 0,
                 fire: 100,
-                critical: false,
+                assist: false,
             })
         );
         assert_eq!(
@@ -4227,6 +4227,7 @@ fn spatial_frame_honors_weapon_terrain_category() {
             },
         )])),
         entity_facts: None,
+        dead_positions: HashMap::new(),
         dead_voice: HashMap::new(),
         script_targets: HashMap::from([(
             target,

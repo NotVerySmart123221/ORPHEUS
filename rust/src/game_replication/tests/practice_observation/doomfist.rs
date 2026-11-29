@@ -43,6 +43,99 @@ fn prepared_doomfist_rocket_punch_hits_a_room_bot() {
 
 #[test]
 #[ignore = "requires the private 104319 Practice Range and stock Doomfist graphs"]
+fn prepared_doomfist_rocket_punch_holds_locked_direction_when_aim_turns_and_survives_miss() {
+    let assets = SceneAssets::load(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let hero = scene.heroes().get(0x02e0_0000_0000_012f).unwrap().clone();
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let (mut world, id, mut tick) =
+        select_practice_hero(&mut scene, &viewer, hero.guid, &mut GameEgress::default());
+    let target = crate::game_bots::BOT_ENTITY + 7;
+    let [bx, by, bz] = scene.simulation_mut().body_mut(target).unwrap().position;
+    let launch_yaw = 0x8000_i32; // due south (-Z)
+    let start_pos = [bx + 6.0, by, bz + 5.0]; // open lane to the side so punch misses cleanly
+    let mover = scene
+        .player_spawn_mover_at(hero.body, viewer.team, start_pos, launch_yaw)
+        .unwrap();
+    scene.simulation_mut().player_body_mut(id).unwrap().mover = mover;
+    let buttons_rmb = crate::script_runtime::held_button_mask(29).unwrap();
+    let patrol = PatrolScript::load().unwrap();
+
+    let mut active_punch_ticks = 0u32;
+    let mut turned_punch_ticks = 0u32;
+    let mut max_lateral_vel = 0.0_f64;
+    let mut forward_travel = 0.0_f64;
+    let mut punch_started_step = None;
+    for step in 0..120 {
+        tick += 1;
+        scene.simulation_mut().prepare_movement_frame(tick).unwrap();
+        scene.simulation_mut().prepare_spatial_frame(tick).unwrap();
+        let charging = (10..35).contains(&step);
+        // Once Rocket Punch travel (`state 7` = `STU_FBFF5DE7`) has started, turn mouse 45° sideways!
+        let turned = punch_started_step.is_some_and(|start| step > start);
+        let yaw = if turned {
+            launch_yaw + 0x2000
+        } else {
+            launch_yaw
+        };
+        world.queue_commands(
+            tick,
+            &[Command {
+                frame: tick,
+                yaw,
+                pitch: 0,
+                buttons: if charging { buttons_rmb } else { 0 },
+                ..Command::default()
+            }],
+        );
+        world
+            .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+            .unwrap();
+        scene.step_bots(tick, &patrol).unwrap();
+        let (room, q) = scene.bot_simulation();
+        room.finish_tick(&q, tick, TICK_PERIOD * tick).unwrap();
+        let player = scene.simulation().player_body(id).unwrap();
+        let rt = player.runtime.as_ref().unwrap_or_else(|| {
+            panic!(
+                "Doomfist owner runtime must survive Rocket Punch miss without 0D06:117 fault (step={step}, fault={:?})",
+                world.owner_script_fault.as_ref().map(|f| &f.error)
+            )
+        });
+        let snap = rt.snapshot().unwrap();
+        let g0d06 = snap.instances.values().find(|i| i.graph == 0x0d06).unwrap();
+        let punching = g0d06.states.get(&7).is_some_and(|s| s.active);
+        if punching {
+            punch_started_step.get_or_insert(step);
+            active_punch_ticks += 1;
+            let pose = player.mover.pose();
+            forward_travel = forward_travel.max(start_pos[2] - pose.position[2]);
+            if turned && active_punch_ticks <= 8 {
+                turned_punch_ticks += 1;
+                max_lateral_vel = max_lateral_vel.max(pose.velocity[0].abs());
+            }
+        }
+    }
+    assert!(
+        active_punch_ticks >= 4 && turned_punch_ticks >= 2,
+        "expected Rocket Punch travel ticks with turned aim (active={active_punch_ticks}, turned={turned_punch_ticks})"
+    );
+    assert!(
+        forward_travel > 2.5,
+        "Rocket Punch must travel forward along locked var[2083], got {forward_travel:.2} m"
+    );
+    assert!(
+        max_lateral_vel < 0.5,
+        "Rocket Punch must ignore mid-flight mouse turns and stay on locked axis (max |vx|={max_lateral_vel:.2} m/s)"
+    );
+}
+
+#[test]
+#[ignore = "requires the private 104319 Practice Range and stock Doomfist graphs"]
 fn prepared_doomfist_seismic_slam_hits_a_room_bot() {
     let impact = exercise(Trial {
         button: 36,

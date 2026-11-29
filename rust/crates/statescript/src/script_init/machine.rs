@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use crate::{
     script_expr::StackPriority,
     script_graph::{EntryTopic, GraphStore, HostEventKind},
-    script_modifiers::{Modifier, ModifierKey, MoverProfile},
+    script_modifiers::{DirectionModifier, Modifier, ModifierKey, MoverProfile},
     script_runtime::{ButtonEdge, DispatchOrigin, Timeline, frame_start},
     script_wire::{Value, Variables},
 };
@@ -362,6 +362,7 @@ pub(super) struct Machine {
     pub(super) links: BTreeMap<VarKey, Vec<VariableLink>>,
     pub(super) volleys: BTreeMap<StateKey, Volley>,
     pub(super) movement_modifiers: BTreeMap<ModifierKey, Modifier>,
+    pub(super) direction_modifiers: BTreeMap<ModifierKey, DirectionModifier>,
     pub(super) mover_overrides: BTreeMap<StateKey, MoverProfile>,
     pub(super) shots: Vec<ReportedShot>,
     pub(super) permit_weapon_shots: bool,
@@ -409,6 +410,7 @@ impl Clone for Machine {
             links: self.links.clone(),
             volleys: self.volleys.clone(),
             movement_modifiers: self.movement_modifiers.clone(),
+            direction_modifiers: self.direction_modifiers.clone(),
             mover_overrides: self.mover_overrides.clone(),
             shots: self.shots.clone(),
             permit_weapon_shots: self.permit_weapon_shots,
@@ -500,6 +502,7 @@ impl Machine {
             links: BTreeMap::new(),
             volleys: BTreeMap::new(),
             movement_modifiers: BTreeMap::new(),
+            direction_modifiers: BTreeMap::new(),
             mover_overrides: BTreeMap::new(),
             shots: Vec::new(),
             permit_weapon_shots: true,

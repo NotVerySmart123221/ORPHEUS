@@ -10,7 +10,15 @@ import unittest
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime_validation import GRAPH, PRACTICE_MODE, validate_pack, verify_manifest
+from runtime_validation import (
+    GRAPH,
+    PRACTICE_MODE,
+    REQUIRED_COLLISION,
+    REQUIRED_ENRICHED,
+    REQUIRED_JUNKENSTEIN,
+    validate_pack,
+    verify_manifest,
+)
 
 
 class RuntimeValidationTest(unittest.TestCase):
@@ -21,24 +29,57 @@ class RuntimeValidationTest(unittest.TestCase):
         (self.root / "data").mkdir(parents=True)
         source = "0x058000000000002A"
         team = {"controller": source, "body": source}
+        body = {
+            "target_tags": ["0x0D60000000000012"],
+            "model_hardpoints": [{
+                "skin": "0x0000000000000000",
+                "reference_positions": {"0x0DC0000000000042": [0, 1, 0]},
+                "reference_bones": [[1, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]]],
+            }],
+        }
         self.graphs = {
             "version": 1,
             "graphs": [{"index": 42}],
+            "status_graph_dependencies": {"42": []},
             "mode_scripts": {PRACTICE_MODE: {"graph": source, "teams": {"0": team, "1": team}}},
             "mode_variables": {PRACTICE_MODE: {"19": False}},
             "mode_rulesets": [{"mode": PRACTICE_MODE, "rules": [{"id": 30, "value": 12}]}],
-            "bodies": {f"0x0400{i:012X}": {"target_tags": ["0x0D60000000000012"]} for i in range(1, 33)},
+            "bodies": {f"0x0400{i:012X}": body for i in range(1, 33)},
+            "junkenstein": {"pairs": {"0x02E0000000000175": {"body": "0x04000000000016BE", "controller": "0x04000000000016C0"}}},
+            "asset_categories": {"0x0A90000000000001": [{"type": "0x0C88000000000001", "id": "0x0D80000000000001"}]},
+            "asset_textures": {"0x0A90000000000001": "0x0C00000000000001"},
         }
         self.extra = self.root / "extra.bin"
         self.extra.write_bytes(b"fixture")
+        for name in REQUIRED_COLLISION:
+            p = self.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"synthetic collision")
+        for name in (*REQUIRED_JUNKENSTEIN, *REQUIRED_ENRICHED):
+            p = self.root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("{}", encoding="utf-8")
+        (self.root / "data/player_voice_174.json").write_text(json.dumps({
+            "heroes": {"0x02E0000000000001": "0x07A0000000000001"},
+            "criteria": {"0x0D80000000000001": ["0x0EE0000000000001"]},
+            "sets": {"0x07A0000000000001": {"0x0EE0000000000001": ["0x0760000000000001"]}},
+            "equipped": {"0x0300000000000001": "0x0EE0000000000001"},
+        }), encoding="utf-8")
+        (self.root / "data/voice_effects_174.json").write_text(
+            '{"0x0250000000000001":"0x0300000000000001"}', encoding="utf-8"
+        )
+        (self.root / "data/status_scripts_174.json").write_text(json.dumps({
+            "version": 1, "on_apply": {"0x04A0000000000001": 42},
+        }), encoding="utf-8")
         self.write_graphs(self.graphs)
 
     def write_graphs(self, graphs):
         graph = self.root / GRAPH
         graph.write_bytes(gzip.compress(json.dumps(graphs).encode()))
         self.entries = {
-            GRAPH: hashlib.sha256(graph.read_bytes()).hexdigest(),
-            self.extra.name: hashlib.sha256(self.extra.read_bytes()).hexdigest(),
+            path.relative_to(self.root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(self.root.rglob("*"))
+            if path.is_file() and path.name != "manifest.json"
         }
         self.write_manifest(self.entries)
 
@@ -73,8 +114,7 @@ class RuntimeValidationTest(unittest.TestCase):
     def test_finished_pack_requires_checksums_for_all_server_payloads(self):
         (self.root / "local-notes.txt").write_text("operator notes", encoding="utf-8")
         self.assertIsNone(validate_pack(self.root))
-        for name in ("data/map_environment_174.json", "data/junkenstein/junkenstein-npcs.json",
-                     "bnet/descriptors.pb", "collision/0688.rays.col"):
+        for name in ("data/statescript_names_174.json", "bnet/descriptors.pb", "collision/005B.col"):
             with self.subTest(name=name):
                 payload = self.root / name
                 payload.parent.mkdir(parents=True, exist_ok=True)

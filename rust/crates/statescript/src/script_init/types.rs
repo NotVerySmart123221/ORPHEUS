@@ -290,6 +290,7 @@ pub struct TetherConstraint {
     pub(super) attach_offset: [f64; 3],
     pub(super) rope_len: f64,
     pub(super) min_rope_len: f64,
+    pub(super) jump_was_held: bool,
 }
 
 impl TetherConstraint {

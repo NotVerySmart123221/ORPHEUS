@@ -232,7 +232,11 @@ impl RoomScriptRequest {
                 target.health
             }
             ScriptEffect::Message(_) => target.messages,
-            ScriptEffect::Play { .. } => target.messages && target.candidate_index.is_some(),
+            ScriptEffect::Play { .. }
+            | ScriptEffect::AttachAuraStatus { .. }
+            | ScriptEffect::DetachAuraStatus { .. } => {
+                target.messages && target.candidate_index.is_some()
+            }
             ScriptEffect::Cue(..) => target.cue_listener,
             ScriptEffect::SpawnPet { .. }
             | ScriptEffect::DespawnPet { .. }
@@ -286,6 +290,14 @@ enum ScriptEffect {
     HackHealthPack {
         position: Vec3,
     },
+    AttachAuraStatus {
+        site: crate::script_init::Site,
+        effect: u64,
+    },
+    DetachAuraStatus {
+        site: crate::script_init::Site,
+        effect: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -322,6 +334,26 @@ impl RoomScriptRequests {
             return false;
         };
         self.queue(frame, wire, ScriptEffect::Health(effect))
+    }
+
+    pub(crate) fn queue_attach_aura_status(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        site: crate::script_init::Site,
+        effect: u64,
+    ) -> bool {
+        self.queue(frame, wire, ScriptEffect::AttachAuraStatus { site, effect })
+    }
+
+    pub(crate) fn queue_detach_aura_status(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        site: crate::script_init::Site,
+        effect: u64,
+    ) -> bool {
+        self.queue(frame, wire, ScriptEffect::DetachAuraStatus { site, effect })
     }
 
     /// Admit every target into the body outbox, or leave existing work intact.
@@ -805,20 +837,9 @@ impl RoomSimulation {
                             hit_frame,
                             dealt,
                             outcome.killed,
+                            outcome.elim_fire,
                             loadout,
                         );
-                        if let Some(attacker_owner) = self
-                            .player_handle_for_wire(source.wire)
-                            .and_then(|id| self.player_body(id).map(|p| p.owner))
-                        {
-                            self.scoreboard.record_damage(
-                                attacker_owner,
-                                request.wire,
-                                dealt,
-                                false,
-                                now.as_secs_f64(),
-                            );
-                        }
                         if source.wire != request.wire {
                             if let Some(mut facts) = target_facts {
                                 if let Some(body) = self.sample_health_body(request.wire) {
@@ -850,6 +871,7 @@ impl RoomSimulation {
                     }
                 }
                 if let Some(delta) = impulse {
+                    self.record_recent_attacker(source.wire, request.wire, tick);
                     self.queue_combat_impulse(request.wire, tick, delta)?;
                 }
             }
@@ -883,7 +905,17 @@ impl RoomSimulation {
                     if let (Some(team), Some(pos)) =
                         (self.actor_team(source.wire), source.position(&self.world))
                     {
-                        let _ = self.try_resurrect_nearest_ally(team, pos, tick, now);
+                        if self
+                            .try_resurrect_nearest_ally(source.wire, team, pos, tick, now)
+                            .is_some()
+                        {
+                            self.award_retail_score_event(
+                                source.wire,
+                                50,
+                                crate::game_progression::SCORE_LABEL_RESURRECTION,
+                                tick,
+                            );
+                        }
                     }
                 } else if matches!(
                     topic,
@@ -962,12 +994,36 @@ impl RoomSimulation {
                     .is_some_and(|p| p.body_template == roadhog_body);
                 if is_roadhog && request.wire != source.wire {
                     self.attach_roadhog_hook_pull(source.wire, request.wire, tick);
+                } else if request.wire != source.wire {
+                    self.award_retail_score_event(
+                        source.wire,
+                        25,
+                        crate::game_progression::SCORE_LABEL_ENEMY_STUNNED,
+                        tick,
+                    );
+                    if let Some((owner, _)) = self.resolve_player_owner(source.wire) {
+                        self.scoreboard.record_offensive_assist_link(
+                            owner,
+                            request.wire,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
                 }
             }
             ScriptEffect::HackHealthPack { position } => {
                 if let Some(team) = self.actor_team(source.wire) {
                     let _ = self.hack_health_pack(position, team, tick);
                 }
+            }
+            ScriptEffect::AttachAuraStatus { site, effect } => {
+                let immediate =
+                    self.attach_aura_status_script(source.wire, site, request.wire, effect);
+                for follow_up in immediate {
+                    self.settle_script_request(follow_up, source, tick, now)?;
+                }
+            }
+            ScriptEffect::DetachAuraStatus { site, effect } => {
+                self.detach_aura_status_script(source.wire, site, request.wire, effect);
             }
             ScriptEffect::Cue(cue, source_entity, voice_wire, voice_entity, death_self) => {
                 if source_entity != source.entity
@@ -1013,6 +1069,7 @@ impl RoomSimulation {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_contact_feedback(
         &mut self,
         source: SampledBody,
@@ -1020,6 +1077,7 @@ impl RoomSimulation {
         shot_frame: u32,
         dealt: f64,
         killed: bool,
+        elim_fire: u8,
         loadout: Option<u64>,
     ) {
         let Some(shooter) = self.world.get::<PlayerBodyState>(source.entity) else {
@@ -1038,8 +1096,8 @@ impl RoomSimulation {
                 killer: source.wire,
                 victim: target,
                 loadout: loadout.unwrap_or(0),
-                fire: 100,
-                critical: false,
+                fire: elim_fire,
+                assist: false,
             }),
         ];
         self.player_cues
@@ -1049,6 +1107,40 @@ impl RoomSimulation {
                 source,
                 notice,
             }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_ability_damage_feedback(
+        &mut self,
+        attacker_wire: u32,
+        target: u32,
+        tick: u32,
+        dealt: f64,
+        killed: bool,
+        elim_fire: u8,
+        loadout: Option<u64>,
+    ) {
+        if dealt <= 0.0 && !killed {
+            return;
+        }
+        let Some((_, body_wire)) = self.resolve_player_owner(attacker_wire) else {
+            return;
+        };
+        if body_wire == target {
+            return;
+        }
+        let Some(source) = self.sample_health_body(body_wire) else {
+            return;
+        };
+        self.record_contact_feedback(
+            source,
+            target,
+            tick.max(1),
+            dealt.max(1.0),
+            killed,
+            elim_fire,
+            loadout,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1107,14 +1199,6 @@ impl RoomSimulation {
                     .get(&state.body_template)
                     .copied()
                     .filter(|&set| set != 0)
-                    .or_else(|| {
-                        (state.body_template != 0).then(|| {
-                            self.body_contact_sets
-                                .values()
-                                .copied()
-                                .find(|&set| set != 0)
-                        })?
-                    })
             })
             .unwrap_or(0);
         self.player_cues.push(PlayerRoomCue {
@@ -1206,7 +1290,7 @@ impl RoomSimulation {
         {
             return;
         }
-        let pick = prev.map_or(0, |(_, count)| count);
+        let pick = prev.map_or(self.hurt_voice_history.len(), |(_, count)| count);
         let body = if is_bot {
             self.by_wire.get(&speaker_wire).and_then(|&entity| {
                 self.world
@@ -1265,6 +1349,12 @@ impl RoomSimulation {
         if killer_wire == victim_wire || !crate::script_expr::valid_entity(killer_wire) {
             return;
         }
+        let Some((_, killer_wire)) = self.resolve_player_owner(killer_wire) else {
+            return;
+        };
+        if killer_wire == victim_wire {
+            return;
+        }
         let Some(&entity) = self.players_by_wire.get(&killer_wire) else {
             return;
         };
@@ -1280,7 +1370,7 @@ impl RoomSimulation {
         }
         let owner = player.owner;
         let listener = player.id;
-        let now_secs = f64::from(frame) * crate::game_clock::TICK_PERIOD.as_secs_f64();
+        let now_secs = Self::sim_now_secs(frame);
         let on_objective = self
             .pvp_objective
             .as_ref()
@@ -1289,8 +1379,46 @@ impl RoomSimulation {
                     .and_then(|sample| sample.position(&self.world)),
             )
             .is_some_and(|(pvp, pos)| pvp.is_on_objective(pos));
-        self.scoreboard
+        let awards = self
+            .scoreboard
             .record_elimination(owner, victim_wire, on_objective, now_secs);
+        // Notify any other damage contributors (ELIMINATED, assist=false) and
+        // pure offensive/defensive supporters (ASSIST / 助攻消灭, assist=true).
+        for award in &awards {
+            if award.owner == owner {
+                continue;
+            }
+            if let Some(&other_handle) = self.players_by_owner.get(&award.owner) {
+                if let Some(other_player) = self.world.get::<PlayerBodyState>(other_handle.entity) {
+                    let other_listener = other_player.id;
+                    let other_source = RoomBodyIdentity {
+                        wire: other_player.id.entity,
+                        generation: other_handle.entity.to_bits(),
+                    };
+                    self.player_cues.push(PlayerRoomCue {
+                        owner: award.owner,
+                        listener: other_listener,
+                        source: other_source,
+                        notice: CombatNotice::Elimination {
+                            killer: killer_wire,
+                            victim: victim_wire,
+                            loadout: 0,
+                            fire: award.fire,
+                            assist: award.is_assist,
+                        },
+                    });
+                }
+                if award.ignited {
+                    if let Some(mut other_player) =
+                        self.world.get_mut::<PlayerBodyState>(other_handle.entity)
+                    {
+                        if let Some(runtime) = other_player.runtime.as_mut() {
+                            runtime.set_on_fire(true);
+                        }
+                    }
+                }
+            }
+        }
         let owner_on_fire = self
             .scoreboard
             .player(owner)
@@ -1595,6 +1723,7 @@ mod tests {
                 .collect(),
             actor_capsules: None,
             entity_facts: None,
+            dead_positions: HashMap::new(),
             dead_voice: HashMap::new(),
             script_targets: bodies
                 .iter()

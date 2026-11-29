@@ -8,7 +8,7 @@ use serde_json::Value as Json;
 use crate::{
     script_expr::{self, Scope, Variable, truthy},
     script_graph::{Node, asset_guid},
-    script_modifiers::{Modifier, ModifierKey, Operation, SPEED_SLOT, narrow},
+    script_modifiers::{DirectionModifier, Modifier, ModifierKey, Operation, SPEED_SLOT, narrow},
     script_runtime::{FRAME_MS, GAME_MODE_ENTITY, MAX_MOVEMENT_AXIS, PoolKind},
     script_wire::{Value, Variables},
 };
@@ -1244,6 +1244,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 field(&node.fields, "m_3D667CE3")
             }
         };
+        let visible = field(&node.fields, "m_32AFE9AA").as_u64() == Some(1);
         let angle_field = field(&node.fields, "m_A30B383E");
         if !angle_field.is_null() {
             let Some(angle) = self
@@ -1254,7 +1255,6 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.report(site, Issue::UnsupportedField("tracked target angle"));
                 return Ok(());
             };
-            let visible = field(&node.fields, "m_32AFE9AA").as_u64() == Some(1);
             let Some(targets) = self
                 .world
                 .cone_targets(site, origin, offset, radius, angle, visible, filter)
@@ -1264,10 +1264,19 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             };
             return self.publish_tracked_targets(key, node, targets);
         }
-        let Some(candidates) = self
-            .world
-            .tracked_targets(site, origin, offset, radius, filter)
-        else {
+        let candidates = if visible {
+            self.world
+                .swept_tracked_targets(site, origin, offset, None, false, radius, true, filter)
+                .map(|samples| samples.into_iter().map(|s| s.entity).collect())
+                .or_else(|| {
+                    self.world
+                        .tracked_targets(site, origin, offset, radius, filter)
+                })
+        } else {
+            self.world
+                .tracked_targets(site, origin, offset, radius, filter)
+        };
+        let Some(candidates) = candidates else {
             self.report(site, Issue::UnsupportedField("tracked target service"));
             return Ok(());
         };
@@ -2289,10 +2298,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .graph(id)
             .state(usize::from(key.raw))
             .expect("chase state");
+        let start_ms = self.state(key).map_or(now, |state| state.start_ms);
         let Some(destination) = self.chase_destination(key, node) else {
-            if field(&node.fields, "m_destination").is_null()
-                && (configured(node, "m_destinationBone")
-                    || configured(node, "m_destinationObject"))
+            if (configured(node, "m_destinationBone") || configured(node, "m_destinationObject"))
+                && (field(&node.fields, "m_destination").is_null()
+                    || now.saturating_sub(start_ms) >= 2_000)
             {
                 return self.post(id, Event::Abort(key.raw));
             }
@@ -3143,6 +3153,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             return Ok(());
         }
         let mut modifiers = BTreeMap::new();
+        let mut directions = BTreeMap::new();
         for (slot, config) in array_field(&node.fields, "m_BC5E91CF").iter().enumerate() {
             self.spend("movement modifier")?;
             let shape = config.get("$").and_then(Json::as_str);
@@ -3161,6 +3172,33 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                         self.evaluate(id, node, field(config, "m_9B7A63EA"), Some(key))
                     {
                         let mode = config.get("m_CFEC5F76").and_then(Json::as_u64).unwrap_or(0);
+                        if mode == 2 {
+                            if let Value::Vector([vx, vy, vz]) = value {
+                                if vx.is_finite() && vy.is_finite() && vz.is_finite() {
+                                    let priority = self
+                                        .movement_number(
+                                            key,
+                                            node,
+                                            field(config, "m_priority"),
+                                            0.0,
+                                        )
+                                        .unwrap_or(0.0);
+                                    directions.insert(
+                                        ModifierKey {
+                                            instance: id,
+                                            state: key.raw,
+                                            slot,
+                                        },
+                                        DirectionModifier {
+                                            operation: Operation::Set,
+                                            value: [vx as f32, vy as f32, vz as f32],
+                                            priority,
+                                        },
+                                    );
+                                }
+                                continue;
+                            }
+                        }
                         let op = match (mode, value) {
                             (0, Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => {
                                 Some(VelocityOp::SetVector(v))
@@ -3197,12 +3235,6 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                                 } else {
                                     None
                                 }
-                            }
-                            (2, Value::Vector([_, vy, _])) if vy.is_finite() => {
-                                Some(VelocityOp::SetSpeed {
-                                    axis: VelocityAxis::Vertical,
-                                    value: vy,
-                                })
                             }
                             (2, val @ (Value::Float(_) | Value::Integer(_))) => {
                                 let speed = script_expr::to_float(&val);
@@ -3346,6 +3378,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .movement_modifiers
             .retain(|entry, _| entry.instance != id || entry.state != key.raw);
         self.machine.movement_modifiers.extend(modifiers);
+        self.machine
+            .direction_modifiers
+            .retain(|entry, _| entry.instance != id || entry.state != key.raw);
+        self.machine.direction_modifiers.extend(directions);
         Ok(())
     }
 
@@ -4385,12 +4421,14 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         let dz = anchor[2] - (pos[2] + attach_offset[2]);
         let initial_dist = dx.hypot(dy).hypot(dz);
         let rope_len = initial_dist.max(min_rope_len);
+        let jump_was_held = self.effective_button_held(11);
         if let Some(state) = self.state_mut(key) {
             state.grapple = Some(Box::new(crate::script_init::TetherConstraint {
                 anchor,
                 attach_offset,
                 rope_len,
                 min_rope_len,
+                jump_was_held,
             }));
         }
         self.register_tick(key, self.machine.now_ms);
@@ -4404,6 +4442,29 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         node: &Node,
         elapsed_ms: u64,
     ) -> Result<(), InitFault> {
+        let jump_held = self.effective_button_held(11);
+        let jump_just_pressed = if let Some(cable) = self
+            .state_mut(key)
+            .and_then(|state| state.grapple.as_deref_mut())
+        {
+            let rising = jump_held && !cable.jump_was_held;
+            cable.jump_was_held = jump_held;
+            rising
+        } else {
+            false
+        };
+        if jump_just_pressed
+            && self
+                .evaluate(
+                    key.instance,
+                    node,
+                    field(&node.fields, "m_9A855ABA"),
+                    Some(key),
+                )
+                .is_some_and(|value| truthy(&value))
+        {
+            return self.post(key.instance, Event::Finish(key.raw));
+        }
         if elapsed_ms != 0 {
             let site = self.site(key.instance, node);
             if let Some(pos) = self.world.position(site.entity) {
@@ -4830,13 +4891,17 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 // framing only; must NOT alter movement speed.
             }
             3 => {
-                // `STU_FBFF5DE7`: Charge / Rocket Punch forward directional drive
+                // `STU_FBFF5DE7`: Wall-collision detector during Charge / Rocket Punch / Wall-Slam.
+                // Initialize output boolean (`m_26DA7CF8`) to false on entry so stale hits do not leak.
+                if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_26DA7CF8")) {
+                    let _ = self.write(source_key(id, output), Value::Bool(false));
+                }
                 self.tick_kinematics_control(key, node, 3)?;
                 self.register_tick(key, self.machine.now_ms);
             }
             4 => {
-                // `STU_4773DA56`: Wall-impact detector during Charge / Punch
-                self.register_tick(key, self.machine.now_ms);
+                // `STU_4773DA56`: Client-replicated pose/camera registration state during Charge /
+                // Rocket Punch dash. Its lifetime is owned by the graph's state group (`m_0B1AA8CA`).
             }
             5 => {
                 // `STU_C168636D`: Pinned target carry monitor (Charge / Rocket Punch)
@@ -4988,63 +5053,64 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 );
             }
             3 => {
-                // Charge / Rocket Punch forward steering along authored vector (`m_26DA7CF8`) or facing.
-                // Rocket Punch (`0x0D06:17`) authors dash speed in `m_87A4D0AD` (37.5 m/s).
-                let speed = self
+                // `STU_FBFF5DE7`: Wall-collision detector (`m_B1003775` travel direction,
+                // `m_3A5CB679` probe distance, `m_87A4D0AD` max wall normal angle in degrees,
+                // `m_26DA7CF8` boolean output variable such as local var 559 on Rocket Punch).
+                let max_angle_deg = self
                     .evaluate(id, node, field(&node.fields, "m_87A4D0AD"), None)
                     .and_then(pool_number)
-                    .filter(|s| s.is_finite() && *s > 1.0)
-                    .or_else(|| {
-                        self.evaluate(id, node, field(&node.fields, "m_3A5CB679"), None)
-                            .and_then(pool_number)
-                            .filter(|s| s.is_finite() && *s > 1.0)
-                    })
-                    .unwrap_or(16.5)
-                    .clamp(4.0, 45.0);
-                let authored_dir =
-                    match self.evaluate(id, node, field(&node.fields, "m_26DA7CF8"), None) {
-                        Some(Value::Vector(v))
-                            if v.iter().all(|c| c.is_finite()) && v[0].hypot(v[2]) > 1e-4 =>
-                        {
-                            Some(v)
-                        }
-                        _ => None,
-                    };
-                if let Some(fwd) = authored_dir
-                    .or_else(|| self.world.forward(site.entity))
-                    .or_else(|| self.world.authored_forward(site.entity))
-                {
-                    let hlen = fwd[0].hypot(fwd[2]).max(1e-4);
-                    let _ = self.world.apply_velocity_ops(
-                        site,
-                        self.machine.frame,
-                        &[crate::script_init::VelocityOp::SetHorizontalVector([
-                            fwd[0] / hlen * speed,
-                            fwd[2] / hlen * speed,
-                        ])],
-                    );
-                }
-            }
-            4 => {
-                // Wall impact detector during high-speed Charge / Punch
-                if let (Some(pos), Some(fwd)) = (
-                    self.world.position(site.entity),
-                    self.world.forward(site.entity),
-                ) {
+                    .filter(|a| a.is_finite() && *a > 0.0)
+                    .unwrap_or(45.0)
+                    .clamp(5.0, 89.0);
+                let probe_dist = self
+                    .evaluate(id, node, field(&node.fields, "m_3A5CB679"), None)
+                    .and_then(pool_number)
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .unwrap_or(1.0)
+                    .clamp(0.35, 6.0)
+                    + 0.45;
+                let dir = match self.evaluate(id, node, field(&node.fields, "m_B1003775"), None) {
+                    Some(Value::Vector(v))
+                        if v.iter().all(|c| c.is_finite()) && v[0].hypot(v[2]) > 1e-4 =>
+                    {
+                        Some(v)
+                    }
+                    _ => self
+                        .world
+                        .forward(site.entity)
+                        .or_else(|| self.world.authored_forward(site.entity)),
+                };
+                let mut wall_hit = false;
+                if let (Some(pos), Some(fwd)) = (self.world.position(site.entity), dir) {
                     let hlen = fwd[0].hypot(fwd[2]);
                     if hlen > 1e-4 {
-                        let dir = [fwd[0] / hlen, 0.0, fwd[2] / hlen];
+                        let unit = [fwd[0] / hlen, 0.0, fwd[2] / hlen];
                         let origin = [pos[0], pos[1] + 1.0, pos[2]];
-                        if let Some(Some(hit)) =
-                            self.world
-                                .spatial_ray_cast(site, self.machine.frame, origin, dir, 1.05)
-                        {
-                            if hit.normal[1].abs() < 0.5 {
-                                self.post(id, Event::Finish(key.raw))?;
+                        if let Some(Some(hit)) = self.world.spatial_ray_cast(
+                            site,
+                            self.machine.frame,
+                            origin,
+                            unit,
+                            probe_dist,
+                        ) {
+                            let nhlen = hit.normal[0].hypot(hit.normal[2]);
+                            if hit.normal[1].abs() < std::f64::consts::FRAC_1_SQRT_2 && nhlen > 1e-4
+                            {
+                                let cos_inc =
+                                    -(unit[0] * hit.normal[0] + unit[2] * hit.normal[2]) / nhlen;
+                                if cos_inc >= max_angle_deg.to_radians().cos() {
+                                    wall_hit = true;
+                                }
                             }
                         }
                     }
                 }
+                if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_26DA7CF8")) {
+                    let _ = self.write(source_key(id, output), Value::Bool(wall_hit));
+                }
+            }
+            4 => {
+                // `STU_4773DA56`: Client-replicated dash camera/pose registration state.
             }
             5 => {
                 // Pinned target carry: pull pinned actor along in front of charging caster.

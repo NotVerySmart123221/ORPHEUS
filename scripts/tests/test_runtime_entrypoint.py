@@ -15,7 +15,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime
 import runtime_install
-from runtime_validation import GRAPH, PRACTICE_COLLISION, PRACTICE_MODE
+from runtime_validation import (
+    GRAPH,
+    PRACTICE_MODE,
+    REQUIRED_COLLISION,
+    REQUIRED_ENRICHED,
+    REQUIRED_JUNKENSTEIN,
+)
 
 
 def manifest(root):
@@ -46,11 +52,18 @@ def write_pack(folder, *, stock_models=True):
         "mode_variables": {PRACTICE_MODE: {"10": True}},
         "mode_rulesets": [{"mode": PRACTICE_MODE, "rules": [{"id": 30, "value": 1}]}],
         "bodies": {f"0x0400{index:012X}": body for index in range(1, 33)},
+        "junkenstein": {"pairs": {"0x02E0000000000175": {"body": "0x04000000000016BE", "controller": "0x04000000000016C0"}}},
+        "asset_categories": {"0x0A90000000000001": [{"type": "0x0C88000000000001", "id": "0x0D80000000000001"}]},
+        "asset_textures": {"0x0A90000000000001": "0x0C00000000000001"},
     }
-    for name in PRACTICE_COLLISION:
+    for name in REQUIRED_COLLISION:
         cache = folder / name
-        cache.parent.mkdir(exist_ok=True)
+        cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_bytes(b"synthetic collision test data")
+    for name in (*REQUIRED_JUNKENSTEIN, *REQUIRED_ENRICHED):
+        extra = folder / name
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text("{}", encoding="utf-8")
     (target.parent / "player_voice_174.json").write_text(json.dumps({
         "heroes": {"0x02E0000000000001": "0x07A0000000000001"},
         "criteria": {"0x0D80000000000001": ["0x0EE0000000000001"]},
@@ -190,7 +203,7 @@ class RuntimeEntrypointTest(unittest.TestCase):
             (pack / "collision/0688.rays.col").unlink()
             manifest(pack)
         self.native.side_effect = native
-        self.build(failure="Missing Practice Range collision cache: collision/0688.rays.col")
+        self.build(failure="Missing required collision cache: collision/0688.rays.col")
         self.generate.assert_called_once()
         self.assert_not_published()
 
@@ -204,12 +217,12 @@ class RuntimeEntrypointTest(unittest.TestCase):
     def test_existing_legacy_pack_reports_missing_models_without_being_overwritten(self):
         write_pack(self.dest, stock_models=False)
         before = (self.dest / GRAPH).read_bytes()
-        output = io.StringIO()
-        with redirect_stdout(output):
+        errors = io.StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit) as failure:
             runtime.main(["check", str(self.dest)])
-        self.assertIn("Missing stock model", output.getvalue())
-        self.assertIn("0x0400000000000001", output.getvalue())
-        self.assertIn("--inputs", output.getvalue())
+        self.assertEqual(failure.exception.code, 1)
+        self.assertIn("Missing stock model", errors.getvalue())
+        self.assertIn("0x0400000000000001", errors.getvalue())
         self.build(failure="Missing stock model")
         self.generate.assert_not_called()
         self.assertEqual((self.dest / GRAPH).read_bytes(), before)
@@ -279,7 +292,7 @@ class RuntimeEntrypointTest(unittest.TestCase):
             runtime.main(["check", str(self.dest), "--complete", "--files-only"])
         self.assertIn("Missing player voice sets", errors.getvalue())
         self.assertIn("Missing player voice metadata: data/voice_effects_174.json", errors.getvalue())
-        with redirect_stdout(io.StringIO()):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             runtime.main(["check", str(self.dest), "--files-only"])
         self.native.assert_not_called()
 

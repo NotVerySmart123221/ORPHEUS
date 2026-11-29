@@ -317,7 +317,23 @@ impl CharacterBody {
                         let normal = if distance == 0.0 {
                             AXIS_CONTACT_NORMAL
                         } else {
-                            separation.map(|axis| (axis / distance) as f32)
+                            let raw = separation.map(|axis| (axis / distance) as f32);
+                            // Prevent an overlapping/higher-pogo actor from pushing a lower actor
+                            // straight down through walkable ground or clipping upward launches.
+                            if raw[1] < -0.25 {
+                                let horiz = separation[0].hypot(separation[2]);
+                                if horiz > 1.0e-4 {
+                                    [
+                                        (separation[0] / horiz) as f32,
+                                        0.0,
+                                        (separation[2] / horiz) as f32,
+                                    ]
+                                } else {
+                                    AXIS_CONTACT_NORMAL
+                                }
+                            } else {
+                                raw
+                            }
                         };
                         // Cancel the static solver's penetration allowance for actors.
                         // Leave rounding clearance so a projected tangent can slide.
@@ -461,7 +477,21 @@ impl CharacterBody {
                                 // Use the same separating plane as the contact projection.
                                 AXIS_CONTACT_NORMAL
                             } else {
-                                hit.normal.map(|axis| axis as f32)
+                                let raw = hit.normal.map(|axis| axis as f32);
+                                if raw[1] < -0.25 {
+                                    let horiz = hit.normal[0].hypot(hit.normal[2]);
+                                    if horiz > 1.0e-4 {
+                                        [
+                                            (hit.normal[0] / horiz) as f32,
+                                            0.0,
+                                            (hit.normal[2] / horiz) as f32,
+                                        ]
+                                    } else {
+                                        AXIS_CONTACT_NORMAL
+                                    }
+                                } else {
+                                    raw
+                                }
                             };
                             dot(outward, translation) < 0.0
                         })

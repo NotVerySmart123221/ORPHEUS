@@ -1657,6 +1657,7 @@ impl RoomSimulation {
                 vitals,
                 history: crate::game_hitscan::TargetHistory::new(None),
                 respawn_at: None,
+                resurrect_pending: None,
                 enemy: None,
                 stock_script: None,
                 base_target_tags: Default::default(),
@@ -1722,7 +1723,7 @@ impl RoomSimulation {
                     let healed = state.vitals.heal(amount);
                     if healed > 0.0 {
                         if let Some(script) = &mut state.stock_script {
-                            script.on_heal(state.vitals.total());
+                            script.on_heal(wire, state.vitals.total(), healed);
                         }
                         self.scripted_health.push(bot_health_update(state, false));
                     }
