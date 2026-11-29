@@ -64,6 +64,7 @@ pub(super) struct StockBotWorld {
     team: u8,
     dead: bool,
     position: [f64; 3],
+    velocity: [f64; 3],
     forward: [f64; 3],
     movement: Option<MovementSample>,
     walk_speed: f64,
@@ -171,6 +172,97 @@ impl World for StockBotWorld {
         self.spatial_frame
             .as_deref()
             .is_some_and(|frame| self.script_requests.queue_health_changes(frame, changes))
+    }
+
+    fn queue_modify_health_with_instigator(
+        &mut self,
+        site: Site,
+        instigator: Option<u32>,
+        target: u32,
+        delta: f64,
+        impulse: Option<[f64; 3]>,
+        loadout: Option<u64>,
+        tags: crate::script_init::HitTags,
+    ) -> bool {
+        if site.entity != self.entity || !delta.is_finite() {
+            return false;
+        }
+        if delta < 0.0 || impulse.is_some() {
+            let damage = (-delta).max(0.0);
+            if let Some(frame) = self.spatial_frame.as_deref() {
+                return self.script_requests.queue_contact_damage_with_instigator(
+                    frame,
+                    0,
+                    instigator,
+                    damage,
+                    loadout,
+                    tags,
+                    &[(target, impulse)],
+                );
+            }
+            return false;
+        }
+        if delta > 0.0 {
+            return self.queue_health_change(site, target, delta);
+        }
+        false
+    }
+
+    fn spatial_ray_cast(
+        &self,
+        site: Site,
+        vm_frame: u32,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        max_distance: f64,
+    ) -> Option<Option<crate::script_expr::SpatialRayHit>> {
+        self.spatial_frame
+            .as_deref()?
+            .ray_cast(site, vm_frame, origin, direction, max_distance)
+    }
+
+    fn participant_targets(&self, site: Site, filter: &Json) -> Option<Vec<u32>> {
+        if site.entity != self.entity {
+            return None;
+        }
+        let Some(frame) = self.spatial_frame.as_deref() else {
+            return Some(Vec::new());
+        };
+        let own_team = Some(self.team);
+        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
+        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let relation = match (team_mode, hostile_flag) {
+            (1, 0) => 1u64,
+            (2, _) | (_, 1) => 2u64,
+            _ => 0u64,
+        };
+        let any_mask = filter.get("m_84065FD1").and_then(Json::as_u64).unwrap_or(0);
+        let all_mask = filter.get("m_1E14CCA8").and_then(Json::as_u64).unwrap_or(0);
+        let exclude_mask = filter.get("m_4EA686DB").and_then(Json::as_u64).unwrap_or(0);
+        let mut matches = Vec::new();
+        for candidate in frame.candidates() {
+            let team_ok = match relation {
+                1 => candidate.team == own_team,
+                2 => candidate.entity != self.entity && candidate.team != own_team,
+                _ => true,
+            };
+            if !team_ok {
+                continue;
+            }
+            if (any_mask | all_mask | exclude_mask) != 0 {
+                let flags = self
+                    .entity_filter_flags(site, candidate.entity)
+                    .unwrap_or(crate::match_scene::HERO_BIT);
+                if !((any_mask == 0 || any_mask == 0x3fff_ffff || (flags & any_mask) != 0)
+                    && (flags & all_mask) == all_mask
+                    && (flags & exclude_mask) == 0)
+                {
+                    continue;
+                }
+            }
+            matches.push(candidate.entity);
+        }
+        Some(matches)
     }
 
     fn tracked_targets(
@@ -329,6 +421,32 @@ impl World for StockBotWorld {
         }
     }
 
+    fn entity_velocity(&self, entity: u32) -> crate::script_expr::VelocityQuery {
+        if entity == self.entity {
+            return crate::script_expr::VelocityQuery::Present(self.velocity);
+        }
+        if let Some(frame) = self.spatial_frame.as_deref() {
+            if let Some(velocity) = frame.actor_velocity(entity) {
+                return crate::script_expr::VelocityQuery::Present(velocity);
+            }
+        }
+        crate::script_expr::VelocityQuery::Unbound
+    }
+
+    fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
+        if site.entity != self.entity {
+            return None;
+        }
+        if target != self.entity && self.spatial_frame.is_none() {
+            return None;
+        }
+        match override_value {
+            Value::Null | Value::Integer(1) => Some(1.0),
+            Value::Float(scale) if *scale == 1.0 => Some(1.0),
+            _ => None,
+        }
+    }
+
     fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.position);
@@ -431,7 +549,10 @@ impl World for StockBotWorld {
     }
 
     fn entity_hero(&self, _site: Site, entity: u32) -> Option<u64> {
-        (entity == self.entity).then_some(self.hero)
+        if entity == self.entity {
+            return Some(self.hero);
+        }
+        self.spatial_frame.as_deref()?.actor_hero(entity)
     }
 
     fn entity_definition(&self, _site: Site, entity: u32) -> Option<u64> {
@@ -989,6 +1110,7 @@ impl StockBotScript {
             team: bot.spawn.team,
             dead: bot.dead,
             position: bot.position,
+            velocity: bot.velocity,
             forward: forward_from_yaw(bot.yaw),
             movement: sample_bot_movement(bot, tick),
             walk_speed: bot.walk_speed(),
@@ -1249,6 +1371,7 @@ impl StockBotScript {
 
     pub(super) fn advance(&mut self, tick: u32, bot: &Bot) {
         self.world.position = bot.position;
+        self.world.velocity = bot.velocity;
         self.world.forward = forward_from_yaw(bot.yaw);
         self.world.movement = sample_bot_movement(bot, tick);
         if self.faulted || tick <= self.frame {

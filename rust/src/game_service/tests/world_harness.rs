@@ -303,12 +303,8 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
         client.send(ACK, Vec::new());
         assert!(Instant::now() < deadline, "waiting for first world creates");
     };
-    let expected_bot_controllers: Vec<u32> = (1..=15)
-        .map(|slot| crate::game_bots::BOT_CONTROLLER_BASE | (slot << 8))
-        .collect();
     let mut creates = HashSet::new();
     let mut acknowledged_creates = HashSet::<u32>::new();
-    let mut bot_possessions = HashMap::new();
     let mut retried_all_creates = false;
     let mut mode = false;
     let mut mode_ack_sent = false;
@@ -325,19 +321,11 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
                 assert!(!retried_all_creates);
                 assert!(creates.insert(record.entity));
             }
-            if let Some(body) = record.possessed_body {
-                if record.entity != CONTROLLER {
-                    assert!(
-                        acknowledged_creates.contains(&record.entity),
-                        "possession arrived before bot controller create ACK for {:08x}",
-                        record.entity
-                    );
-                    assert!(
-                        acknowledged_creates.contains(&body),
-                        "possession arrived before bot body create ACK for {body:08x}",
-                    );
-                    bot_possessions.insert(record.entity, body);
-                }
+            if let Some(_body) = record.possessed_body {
+                assert_eq!(
+                    record.entity, CONTROLLER,
+                    "ambient Practice Range bots must not possess PLAYER_DEFINITION controllers"
+                );
             }
             if record.movement {
                 assert!((BOT_ENTITY..BOT_ENTITY + 15).contains(&record.entity));
@@ -398,11 +386,8 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
                 }
             }
         }
-        if !retried_all_creates && creates.len() == 36 && lost.iter().all(|id| creates.contains(id))
+        if !retried_all_creates && creates.len() == 21 && lost.iter().all(|id| creates.contains(id))
         {
-            for &id in &expected_bot_controllers {
-                assert!(creates.contains(&id), "missing bot controller {id:08x}");
-            }
             retried_all_creates = true;
             // Receive one more datagram before acknowledging these creates.
             // It may carry scripts only for entities acknowledged earlier.
@@ -418,11 +403,7 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
             && moving_bot
             && target_nameplate
             && allied_nameplates.is_empty()
-            && bot_possessions.len() == 15
         {
-            let possessed_bodies: HashSet<_> = bot_possessions.values().copied().collect();
-            let expected_bodies: HashSet<_> = (BOT_ENTITY..BOT_ENTITY + 15).collect();
-            assert_eq!(possessed_bodies, expected_bodies);
             break;
         }
         assert!(

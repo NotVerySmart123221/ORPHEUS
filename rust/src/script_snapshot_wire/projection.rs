@@ -443,6 +443,7 @@ impl<'a> SnapshotEncoder<'a> {
                 if !state.active
                     || (id == manager
                         && raw != 21
+                        && raw != 19
                         && state.kind
                             != StateKind::PersistentSend(
                                 crate::pve_encounter::messages::POST_MATCH_SIGNAL,

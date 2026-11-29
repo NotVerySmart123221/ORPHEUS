@@ -930,7 +930,8 @@ mod tests {
             );
         }
         let encoded = frame(1234, 1234, &[], &[], &updates.iter().collect::<Vec<_>>()).unwrap();
-        assert_eq!(encoded.len(), 1689);
+        // Compact initial create frame without ambient bots in Tab team slots.
+        assert_eq!(encoded.len(), 1613);
         let mut remaining = updates.as_slice();
         let mut transmitted = Vec::new();
         while !remaining.is_empty() {

@@ -151,14 +151,25 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         else {
             return self.post(key.instance, Event::Finish(key.raw));
         };
-        // Only traces with an authored final-attachment output can publish
-        // a distinct edge candidate. The geometry does not drive the mover.
-        let geometry = lvalue(field(&node.fields, "m_58B4C4D7"))
-            .ok()
-            .flatten()
-            .is_some()
-            .then(|| self.world.hook_pull_geometry(site))
-            .flatten();
+        // Only traces with an authored final-attachment output AND non-zero
+        // ledge-assist cone (`m_3D5CAF44`, e.g. Widowmaker `0x005A:1` uses
+        // `10 * sensitivity`, whereas Wrecking Ball `0x14E4:1` sets `0`) can
+        // promote a wall hit to a standable roof lip.
+        let assist_field = field(&node.fields, "m_3D5CAF44");
+        let assist_enabled = if assist_field.is_null() {
+            true
+        } else {
+            self.evaluate(key.instance, node, assist_field, None)
+                .map(|value| script_expr::to_float(&value))
+                .is_none_or(|angle| angle.is_finite() && angle > 0.0)
+        };
+        let geometry = (assist_enabled
+            && lvalue(field(&node.fields, "m_58B4C4D7"))
+                .ok()
+                .flatten()
+                .is_some())
+        .then(|| self.world.hook_pull_geometry(site))
+        .flatten();
         let (anchor, feet, face, promoted) = match (geometry, hit) {
             // A direct hit on a walkable surface does not need edge assist.
             // In particular, a neighbouring face sampled by the fan must

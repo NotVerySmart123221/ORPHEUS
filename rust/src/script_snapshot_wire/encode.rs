@@ -83,20 +83,42 @@ pub(crate) fn encounter_message_delta(
     entity_variables: &Variables,
     instance_variables: Variables,
 ) -> Result<BitWriter, WireError> {
-    let node = graph
-        .state(usize::from(raw))
-        .filter(|node| node.class == "STU_38EE1100" && node.is_networked())
-        .ok_or(WireError::InvalidValue)?;
-    let slot = graph
-        .remote_nodes
-        .iter()
-        .position(|pos| *pos == Some(node.pos))
-        .filter(|&slot| graph.remote_slot(slot).is_some())
-        .ok_or(WireError::SlotOutOfRange)?;
-    let codec = codecs.codec(&node.class).ok_or(WireError::InvalidValue)?;
-    let payload = codec
-        .payload(&StatePayload::new(), PayloadMode::Remote { full: false })
-        .map_err(|_| WireError::InvalidValue)?;
+    encounter_states_delta(
+        graph,
+        codecs,
+        instance,
+        &[(raw, true)],
+        entity_variables,
+        instance_variables,
+    )
+}
+
+pub(crate) fn encounter_states_delta(
+    graph: &Graph,
+    codecs: &CodecTable,
+    instance: (u16, Option<(u16, u16)>),
+    transitions: &[(u16, bool)],
+    entity_variables: &Variables,
+    instance_variables: Variables,
+) -> Result<BitWriter, WireError> {
+    let mut slots = BTreeMap::new();
+    for &(raw, active) in transitions {
+        let node = graph
+            .state(usize::from(raw))
+            .filter(|node| node.class == "STU_38EE1100" && node.is_networked())
+            .ok_or(WireError::InvalidValue)?;
+        let slot = graph
+            .remote_nodes
+            .iter()
+            .position(|pos| *pos == Some(node.pos))
+            .filter(|&slot| graph.remote_slot(slot).is_some())
+            .ok_or(WireError::SlotOutOfRange)?;
+        let codec = codecs.codec(&node.class).ok_or(WireError::InvalidValue)?;
+        let payload = codec
+            .payload(&StatePayload::new(), PayloadMode::Remote { full: false })
+            .map_err(|_| WireError::InvalidValue)?;
+        slots.insert(slot, (active, codec.stec(), payload));
+    }
 
     let (id, parent) = instance;
     let mut out = BitWriter::new();
@@ -119,12 +141,20 @@ pub(crate) fn encounter_message_delta(
             ..Default::default()
         },
     )?;
-    write_mask(&mut out, graph.remote_nodes.len(), &BTreeSet::from([slot]));
-    if codec.stec() {
-        out.bit(true);
+    write_mask(
+        &mut out,
+        graph.remote_nodes.len(),
+        &slots.keys().copied().collect(),
+    );
+    for (active, stec, payload) in slots.into_values() {
+        if stec {
+            out.bit(true);
+        }
+        out.bit(active);
+        if active || stec {
+            out.append(&payload);
+        }
     }
-    out.bit(true);
-    out.append(&payload);
     out.bits(0, 2)?; // no frame action
     Ok(out)
 }

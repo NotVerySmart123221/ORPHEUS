@@ -192,6 +192,9 @@ pub struct GameMap {
     pub mode_name: String,
     pub team_sizes: Vec<u8>,
     pub free_for_all: bool,
+    pub practice_barriers: Vec<BarrierEntry>,
+    pub practice_health_packs: Vec<u32>,
+    pub hero_target_spawn: Option<Spawn>,
 }
 
 impl GameMap {
@@ -218,6 +221,9 @@ impl GameMap {
             mode_name: PRACTICE_RANGE_NAME.into(),
             team_sizes: vec![1, 0],
             free_for_all: false,
+            practice_barriers: Vec::new(),
+            practice_health_packs: Vec::new(),
+            hero_target_spawn: None,
         }
     }
 
@@ -352,6 +358,7 @@ impl MapCatalog {
                     control_room_models: raw.control_room_models,
                     control_healing_rooms: raw.control_healing_rooms,
                     control_objective_placeables: raw.control_objective_placeables,
+                    practice_room_placeables: raw.practice_room_placeables,
                     health_packs: raw.health_packs,
                 },
             );
@@ -395,7 +402,62 @@ impl MapCatalog {
         team_sizes: &[u8],
     ) -> Option<GameMap> {
         if map_guid == PRACTICE_RANGE_MAP {
-            return Some(GameMap::practice_range());
+            let Some(entry) = self.entries.get(&map_guid) else {
+                return Some(GameMap::practice_range());
+            };
+            let mut placeables = entry.placeables.clone();
+            for &id in &entry.mirrored {
+                if !placeables.contains(&id) {
+                    placeables.push(id);
+                }
+            }
+            placeables.sort_unstable();
+            let spawns: Vec<_> = entry
+                .spawns
+                .iter()
+                .filter(|spawn| spawn.spawn.team != Some(1))
+                .map(|spawn| spawn.spawn)
+                .collect();
+            let hero_target_spawn = entry
+                .spawns
+                .iter()
+                .find(|spawn| spawn.spawn.team == Some(1) || spawn.placeable == Some(649))
+                .map(|spawn| spawn.spawn);
+            let practice_barriers = entry
+                .practice_room_placeables
+                .iter()
+                .filter_map(RawBarrier::entry)
+                .collect();
+            let practice_health_packs = entry
+                .health_packs
+                .iter()
+                .map(|pack| pack.placeable)
+                .collect();
+            return Some(GameMap {
+                name: entry
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| PRACTICE_RANGE_NAME.into()),
+                map_guid,
+                mode_guid,
+                preset_guid: 0,
+                placeables,
+                first_entity: entry.first_entity,
+                spawns: if spawns.is_empty() {
+                    GameMap::practice_range().spawns
+                } else {
+                    spawns
+                },
+                objectives: Vec::new(),
+                payload_route: None,
+                capture_course: None,
+                mode_name: mode_name.into(),
+                team_sizes: team_sizes.into(),
+                free_for_all,
+                practice_barriers,
+                practice_health_packs,
+                hero_target_spawn,
+            });
         }
         let entry = self.entries.get(&map_guid)?;
         if SCRIPTED_LOADING_MODES.contains(&mode_guid) || !entry.modes.contains(&mode_guid) {
@@ -621,6 +683,9 @@ impl MapCatalog {
             mode_name: mode_name.into(),
             team_sizes: team_sizes.into(),
             free_for_all,
+            practice_barriers: Vec::new(),
+            practice_health_packs: Vec::new(),
+            hero_target_spawn: None,
         })
     }
 }
@@ -651,6 +716,7 @@ struct MapEntry {
     control_room_models: HashMap<u32, Vec<serde_json::Value>>,
     control_healing_rooms: Vec<ControlHealingRoom>,
     control_objective_placeables: Vec<u32>,
+    practice_room_placeables: Vec<RawBarrier>,
     health_packs: Vec<RawPlacement>,
 }
 
@@ -915,6 +981,8 @@ struct RawMap {
     control_healing_rooms: Vec<ControlHealingRoom>,
     #[serde(default)]
     control_objective_placeables: Vec<u32>,
+    #[serde(default)]
+    practice_room_placeables: Vec<RawBarrier>,
     #[serde(default)]
     health_packs: Vec<RawPlacement>,
 }

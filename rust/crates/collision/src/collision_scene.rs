@@ -352,6 +352,10 @@ impl CollisionScene {
         self.weapon_terrain_category
     }
 
+    pub fn has_breakables(&self) -> bool {
+        self.has_breakables
+    }
+
     pub fn triangles(&self) -> &TriangleIndex {
         &self.triangles
     }

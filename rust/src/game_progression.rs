@@ -329,10 +329,18 @@ impl TrackedPlayerBoard {
     }
 
     fn update_accuracy_stats(&mut self) {
-        if self.shots_fired == 0 {
-            return;
-        }
-        let ratio = (f64::from(self.shots_hit) / f64::from(self.shots_fired)).clamp(0.0, 1.0);
+        let (shots_hit, shots_fired) = if self.hero != 0 {
+            self.per_hero
+                .get(&self.hero)
+                .map_or((0_u64, 0_u64), |hero| (hero.shots_hit, hero.shots_fired))
+        } else {
+            (u64::from(self.shots_hit), u64::from(self.shots_fired))
+        };
+        let ratio = if shots_fired == 0 {
+            0.0
+        } else {
+            (shots_hit as f64 / shots_fired as f64).clamp(0.0, 1.0)
+        };
         for stat in [
             WEAPON_ACCURACY,
             PRIMARY_FIRE_ACCURACY,
@@ -484,6 +492,7 @@ impl MatchScoreboard {
                 entry.hero = hero;
                 entry.active_hero_since = Some(now_secs);
                 entry.per_hero.entry(hero).or_default();
+                entry.update_accuracy_stats();
             } else {
                 entry.hero = hero;
                 entry.active_hero_since.get_or_insert(now_secs);

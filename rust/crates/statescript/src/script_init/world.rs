@@ -1025,6 +1025,19 @@ pub trait World {
     ) -> bool {
         self.queue_modify_health(site, target, delta, impulse)
     }
+    #[allow(clippy::too_many_arguments)]
+    fn queue_modify_health_with_instigator(
+        &mut self,
+        site: Site,
+        _instigator: Option<u32>,
+        target: u32,
+        delta: f64,
+        impulse: Option<[f64; 3]>,
+        loadout: Option<u64>,
+        tags: HitTags,
+    ) -> bool {
+        self.queue_modify_health_with_meta(site, target, delta, impulse, loadout, tags)
+    }
     fn set_same_team_contact_suppressed(&mut self, _site: Site, _suppressed: bool) -> bool {
         false
     }
@@ -1129,6 +1142,14 @@ pub trait World {
     /// None means the host cannot resolve this binding or its service.
     fn player_stats_service_available(&self, _site: Site) -> Option<bool> {
         None
+    }
+    /// Whether this host implements `record_player_stat` for `STU_CEBDAF17` / `STU_441B50E4`.
+    fn player_stats_sink_ready(&self, _site: Site) -> bool {
+        false
+    }
+    /// Record an authored `STU_CEBDAF17` stat increment on `target`.
+    fn record_player_stat(&mut self, _site: Site, _target: u32, _stat: u64, _amount: f64) -> bool {
+        false
     }
     /// Whether the local combat accumulator is available to this state's owner.
     /// `None` means the host cannot establish availability for this binding.

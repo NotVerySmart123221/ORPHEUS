@@ -62,6 +62,7 @@ impl ActorHealthSnapshot {
 #[derive(Clone)]
 pub(super) struct RoomScriptTarget {
     pub(super) entity: Entity,
+    pub(super) hero: u64,
     pub(super) controller: Option<u32>,
     pub(super) model: Option<(u64, u64)>,
     pub(super) candidate_index: Option<usize>,
@@ -95,6 +96,13 @@ pub(super) struct DeathVoiceBody {
 }
 
 impl RoomSpatialFrame {
+    pub(crate) fn actor_hero(&self, wire: u32) -> Option<u64> {
+        self.script_targets
+            .get(&wire)
+            .map(|body| body.hero)
+            .filter(|&hero| hero != 0)
+    }
+
     pub(crate) fn actor_voice_available(&self, source: u32) -> bool {
         self.actor_voice.is_some()
             && self
@@ -241,7 +249,8 @@ impl RoomScriptRequest {
             ScriptEffect::SpawnPet { .. }
             | ScriptEffect::DespawnPet { .. }
             | ScriptEffect::StartDuplicate { .. }
-            | ScriptEffect::HackHealthPack { .. } => true,
+            | ScriptEffect::HackHealthPack { .. }
+            | ScriptEffect::RecordStat { .. } => true,
         };
         supported.then_some(Self {
             wire,
@@ -256,6 +265,7 @@ enum ScriptEffect {
     Health(HealthEffect),
     Contact {
         source_frame: u32,
+        instigator: Option<u32>,
         damage: f64,
         loadout: Option<u64>,
         tags: crate::script_init::HitTags,
@@ -297,6 +307,10 @@ enum ScriptEffect {
     DetachAuraStatus {
         site: crate::script_init::Site,
         effect: u64,
+    },
+    RecordStat {
+        stat: u64,
+        amount: f64,
     },
 }
 
@@ -396,6 +410,28 @@ impl RoomScriptRequests {
         tags: crate::script_init::HitTags,
         changes: &[(u32, Option<Vec3>)],
     ) -> bool {
+        self.queue_contact_damage_with_instigator(
+            frame,
+            source_frame,
+            None,
+            damage,
+            loadout,
+            tags,
+            changes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn queue_contact_damage_with_instigator(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        source_frame: u32,
+        instigator: Option<u32>,
+        damage: f64,
+        loadout: Option<u64>,
+        tags: crate::script_init::HitTags,
+        changes: &[(u32, Option<Vec3>)],
+    ) -> bool {
         if !damage.is_finite() || damage < 0.0 {
             return false;
         }
@@ -413,6 +449,7 @@ impl RoomScriptRequests {
                     wire,
                     ScriptEffect::Contact {
                         source_frame,
+                        instigator,
                         damage,
                         loadout,
                         tags,
@@ -505,6 +542,19 @@ impl RoomScriptRequests {
                 .into_iter()
                 .map(|wire| Some((wire, ScriptEffect::Message(message.clone())))),
         )
+    }
+
+    pub(crate) fn queue_record_stat(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        stat: u64,
+        amount: f64,
+    ) -> bool {
+        if stat == 0 || !amount.is_finite() || amount <= 0.0 {
+            return false;
+        }
+        self.queue(frame, wire, ScriptEffect::RecordStat { stat, amount })
     }
 
     pub(crate) fn queue_cue(
@@ -782,12 +832,21 @@ impl RoomSimulation {
             }
             ScriptEffect::Contact {
                 source_frame,
+                instigator,
                 damage,
                 loadout,
                 tags,
                 impulse,
             } => {
-                let same_team_other = source.wire != request.wire && {
+                let attacker = instigator
+                    .and_then(|wire| self.sample_health_body(wire))
+                    .unwrap_or(source);
+                let contact_death = Death {
+                    time: now.as_secs_f64(),
+                    frame: tick,
+                    killer: attacker.wire,
+                };
+                let same_team_other = attacker.wire != request.wire && {
                     #[cfg(feature = "lua-mods")]
                     let ffa = self.free_for_all || self.mod_friendly_fire();
                     #[cfg(not(feature = "lua-mods"))]
@@ -795,7 +854,7 @@ impl RoomSimulation {
                     if ffa {
                         false
                     } else {
-                        let source_team = self.actor_team(source.wire);
+                        let source_team = self.actor_team(attacker.wire);
                         let target_team = self.actor_team(request.wire);
                         source_team.is_some() && source_team == target_team
                     }
@@ -804,7 +863,7 @@ impl RoomSimulation {
                     return Ok(());
                 }
                 let damage =
-                    self.scale_continuous_beam_damage(source.wire, request.wire, damage, tick);
+                    self.scale_continuous_beam_damage(attacker.wire, request.wire, damage, tick);
                 if damage > 0.0 {
                     let target_facts = self
                         .sample_health_body(request.wire)
@@ -822,7 +881,7 @@ impl RoomSimulation {
                     let settled = self.apply_health(
                         request.wire,
                         HealthEffect::Damage(damage),
-                        death,
+                        contact_death,
                         now,
                         Some(&contact_impact),
                     )?;
@@ -832,7 +891,7 @@ impl RoomSimulation {
                         // always processes `CombatNotice::Hit` and reveals overhead healthbars.
                         let hit_frame = source_frame.max(tick).max(1);
                         self.record_contact_feedback(
-                            source,
+                            attacker,
                             request.wire,
                             hit_frame,
                             dealt,
@@ -840,13 +899,13 @@ impl RoomSimulation {
                             outcome.elim_fire,
                             loadout,
                         );
-                        if source.wire != request.wire {
+                        if attacker.wire != request.wire {
                             if let Some(mut facts) = target_facts {
                                 if let Some(body) = self.sample_health_body(request.wire) {
                                     facts.room_status = self.sample_health_target_room_status(body);
                                 }
                                 self.deliver_applied_damage_by_wire(super::AppliedDamage {
-                                    source: source.wire,
+                                    source: attacker.wire,
                                     amount: dealt,
                                     named_pool_losses: outcome.named_pool_losses,
                                     tags: contact_impact.tags,
@@ -898,10 +957,16 @@ impl RoomSimulation {
                 // - Roadhog Chain Hook (`0x01B3` / `0x076B` / `0x0A44` / `0x0B57`) -> 2-stage hook pull
                 // - Junkrat Concussion Mine detonate (`0x013D` / `0x013E` / `0x013F`) -> remote mine blast
                 let topic = message.id;
-                if matches!(
-                    topic,
-                    0x0240_0000_0000_0785 | 0x0240_0000_0000_1bbe | 0x0240_0000_0000_0959
-                ) {
+                let source_is_mercy = self
+                    .world
+                    .get::<PlayerBodyState>(source.entity)
+                    .is_some_and(|state| state.hero == 0x02e0_0000_0000_0004);
+                if source_is_mercy
+                    && matches!(
+                        topic,
+                        0x0240_0000_0000_0785 | 0x0240_0000_0000_1bbe | 0x0240_0000_0000_0959
+                    )
+                {
                     if let (Some(team), Some(pos)) =
                         (self.actor_team(source.wire), source.position(&self.world))
                     {
@@ -1024,6 +1089,16 @@ impl RoomSimulation {
             }
             ScriptEffect::DetachAuraStatus { site, effect } => {
                 self.detach_aura_status_script(source.wire, site, request.wire, effect);
+            }
+            ScriptEffect::RecordStat { stat, amount } => {
+                if let Some(owner) = self
+                    .world
+                    .get::<PlayerBodyState>(request.entity)
+                    .map(|player| player.owner)
+                {
+                    self.scoreboard
+                        .record_hero_stat(owner, stat, amount, Self::sim_now_secs(tick));
+                }
             }
             ScriptEffect::Cue(cue, source_entity, voice_wire, voice_entity, death_self) => {
                 if source_entity != source.entity
@@ -1697,6 +1772,7 @@ mod tests {
         let mut world = bevy_ecs::world::World::new();
         let mut target = |candidate_index, health, messages| RoomScriptTarget {
             entity: world.spawn_empty().id(),
+            hero: 0,
             model: None,
             controller: None,
             candidate_index: Some(candidate_index),

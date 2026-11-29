@@ -407,7 +407,43 @@ impl Mover {
         let lift = pogo(active, crouched) as f32 + posture.spring_offset();
         let origin = crate::mover_ground::standing_origin(self.pose.position, lift);
         let mut body = self.body.fresh_at(origin);
-        if !matches!(body.try_resize(radius, segment + radius), Ok(true)) {
+        let mut resized = matches!(body.try_resize(radius, segment + radius), Ok(true));
+        if !resized && override_settings.is_none() {
+            // Near a wall or corner, exiting a temporary mover override (e.g.
+            // Wrecking Ball leaving Roll mode back to Crab mode) expands the
+            // capsule. Probe small radial/upward nudges so Crab mode never stays
+            // permanently trapped in Roll mover physics, while blocked entry into
+            // a wider override still leaves the active capsule untouched.
+            const NUDGES: [[f64; 3]; 11] = [
+                [0.0, 0.2, 0.0],
+                [0.25, 0.0, 0.0],
+                [-0.25, 0.0, 0.0],
+                [0.0, 0.0, 0.25],
+                [0.0, 0.0, -0.25],
+                [0.25, 0.2, 0.25],
+                [-0.25, 0.2, 0.25],
+                [0.25, 0.2, -0.25],
+                [-0.25, 0.2, -0.25],
+                [0.5, 0.2, 0.0],
+                [-0.5, 0.2, 0.0],
+            ];
+            for offset in NUDGES {
+                let candidate_feet = [
+                    self.pose.position[0] + offset[0],
+                    self.pose.position[1] + offset[1],
+                    self.pose.position[2] + offset[2],
+                ];
+                let candidate_origin = crate::mover_ground::standing_origin(candidate_feet, lift);
+                let mut probe_body = self.body.fresh_at(candidate_origin);
+                if matches!(probe_body.try_resize(radius, segment + radius), Ok(true)) {
+                    body = probe_body;
+                    self.pose.position = candidate_feet.map(snap);
+                    resized = true;
+                    break;
+                }
+            }
+        }
+        if !resized {
             return;
         }
         self.body = body;
@@ -1053,10 +1089,11 @@ impl Mover {
             standing_on_actor,
         )?;
         // Reference parity: the owner's correction window opens on a pose
-        // whose dt-valid drive actually moved the feet, not on every frame
-        // with a pending request (a dt-discarded or fully-seated drive runs
-        // ordinary motion, not scripted motion).
-        scripted_motion_changed |= self.drive_pose_moved || tether_limited;
+        // whose dt-valid drive actually moved the feet, not on every predicted
+        // tether swing tick (client predicts `0x14E4` tether locally; forcing
+        // corrections every tick rubber-bands the swing).
+        let _ = tether_limited;
+        scripted_motion_changed |= self.drive_pose_moved;
         self.posture.finish_fall(settings.gravity_scale, vertical);
 
         if input.throttles != [0; 2] {
@@ -1239,7 +1276,11 @@ impl Mover {
         let movement = self.body.move_capsule_against(displacement, dt, blockers)?;
         let actor_contact = movement.actor_contact;
         let [mut x, mut y, mut z] = clip_velocity(velocity, movement.planes).map(f64::from);
-        if grounded {
+        let tether_liftoff = grounded && limited.is_some() && y > 0.5;
+        if tether_liftoff {
+            self.posture.flags |= u32::from(crate::mover_ground::NOT_GROUND);
+            self.posture.air_ticks = self.posture.air_ticks.max(1);
+        } else if grounded {
             let squared = (x * x + y * y) + z * z;
             let flat = x * x + z * z;
             if squared >= EPSILON && flat >= EPSILON {

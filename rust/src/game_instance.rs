@@ -83,21 +83,16 @@ impl Instance<'_> {
             }
         }
         let team = |number, size| {
-            let mut slots: Vec<_> = playing()
+            // Only active match-roster players occupy team Tab scoreboard slots.
+            // Ambient map-spawner bots keep their seat display names in `records`
+            // above (for killfeed and overhead nameplates) without inflating Tab.
+            let slots: Vec<_> = playing()
                 .filter(|member| {
                     member.team != SPECTATOR_TEAM
                         && (self.map.free_for_all || member.team == number)
                 })
                 .map(|member| entity(member.entity))
                 .collect();
-            if !self.map.free_for_all {
-                slots.extend(
-                    seated
-                        .iter()
-                        .filter(|bot| bot.team == number)
-                        .map(|bot| entity(bot.controller)),
-                );
-            }
             Struct(Fields::from([
                 (0x18, Array(slots)),
                 (0x60, Unsigned(u64::from(number))),
@@ -289,12 +284,9 @@ mod tests {
         let Struct(team1) = &teams[1] else {
             panic!("missing team 1");
         };
-        assert_eq!(
-            team0[&0x18],
-            Array(vec![entity(members[0].entity), entity(0xa000_8400)])
-        );
+        assert_eq!(team0[&0x18], Array(vec![entity(members[0].entity)]));
         assert_eq!(team0[&0x61], Unsigned(1));
-        assert_eq!(team1[&0x18], Array(vec![entity(0xa000_8200)]));
+        assert_eq!(team1[&0x18], Array(Vec::new()));
         assert_eq!(team1[&0x61], Unsigned(0));
 
         let ffa_map = GameMap {

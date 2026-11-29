@@ -134,6 +134,7 @@ impl WorldDelivery {
             encounter_phases: BTreeMap::new(),
             encounter_result_queued: false,
             encounter_outcome_queued: false,
+            gate_team_sent: None,
             select_open: true,
             viewer_team: 0,
             assembly_choice: None,
@@ -206,6 +207,7 @@ impl WorldDelivery {
         self.encounter_phases.clear();
         self.encounter_result_queued = false;
         self.encounter_outcome_queued = false;
+        self.gate_team_sent = None;
         self.body_script = None;
         self.detached_motion = None;
         self.pending_owner_correction = None;
@@ -1512,6 +1514,9 @@ impl WorldDelivery {
             self.queue_capture_presentation(scene, tick, team, now, graphs, codecs)?;
             return Ok(());
         }
+        if scene.map().map_guid == crate::game_content::PRACTICE_RANGE_MAP {
+            self.queue_practice_presentation(scene, tick, team, now)?;
+        }
         let (Some(previous), Some(current)) = (self.custom_mode_view, scene.custom_mode_view())
         else {
             return Ok(());
@@ -1530,6 +1535,73 @@ impl WorldDelivery {
         self.push(Record::script(chunk, false));
         self.custom_mode_view = Some(current);
         self.update_assembly_controller(scene, tick, team, Some(previous.0), current.0)
+    }
+
+    fn queue_practice_presentation(
+        &mut self,
+        scene: &PreparedScene,
+        tick: u32,
+        team: u8,
+        now: Duration,
+    ) -> io::Result<()> {
+        if !self.mode_ready() {
+            return Ok(());
+        }
+        let Some((graphs, codecs)) = scene.practice_presentation() else {
+            return Ok(());
+        };
+        let encoder = SnapshotEncoder::new(graphs, codecs);
+        let barriers = scene.practice_barriers();
+        if !barriers.is_empty() {
+            self.queue_objective_rooms(
+                &encoder,
+                barriers,
+                now.as_secs_f64(),
+                team,
+                |_entry, _previous| crate::room_primitives::DoorState {
+                    pose: crate::room_primitives::DoorPose::Open,
+                    states: std::collections::BTreeSet::new(),
+                    starts_at: 0.0,
+                    ends_at: 0.0,
+                    timed: false,
+                    debris_played: false,
+                },
+                |_entry| true,
+            )?;
+        }
+        let pack_states = scene.simulation().health_pack_visual_states(tick);
+        for (&placeable, (mega, ready, progress)) in
+            scene.practice_health_packs().iter().zip(pack_states)
+        {
+            if self.identity_ready(crate::room_primitives::MAP_ENTITY_BIT | placeable) {
+                self.queue_objective(
+                    &encoder,
+                    crate::pvp_mode::presentation::health_pack(
+                        graphs, placeable, mega, ready, progress,
+                    )?,
+                    None,
+                )?;
+            }
+        }
+        if scene.map().placeables.contains(&267)
+            && self.identity_ready(crate::room_primitives::MAP_ENTITY_BIT | 267)
+        {
+            self.queue_objective(
+                &encoder,
+                crate::pvp_mode::presentation::practice_target_console(graphs, 267)?,
+                None,
+            )?;
+        }
+        if scene.map().placeables.contains(&586)
+            && self.identity_ready(crate::room_primitives::MAP_ENTITY_BIT | 586)
+        {
+            self.queue_objective(
+                &encoder,
+                crate::pvp_mode::presentation::practice_target_pedestal(graphs, 586)?,
+                None,
+            )?;
+        }
+        Ok(())
     }
 
     fn update_assembly_controller(
@@ -2225,6 +2297,23 @@ impl WorldDelivery {
         scene: &PreparedScene,
         tick: u32,
     ) -> io::Result<()> {
+        if let Some((gate_entity, team)) = scene.simulation().gate_team_entity() {
+            if self.gate_team_sent != Some(team)
+                && self.created.contains(&gate_entity)
+                && let Ok(team_u8) = u8::try_from(team)
+                && let Ok(component) = crate::match_scene::team_filter_component(team_u8, 0)
+            {
+                self.gate_team_sent = Some(team);
+                self.push(Record {
+                    update: EntityUpdate {
+                        entity: gate_entity,
+                        operation: Some(Operation::Update(vec![component])),
+                        ..Default::default()
+                    },
+                    delivery: Delivery::Baseline,
+                });
+            }
+        }
         if let Some(projection) = scene.simulation().gate_projection() {
             self.present_scene_script(projection)?;
         }
@@ -2413,22 +2502,22 @@ impl WorldDelivery {
             return Ok(());
         }
         let sim = scene.simulation();
-        if !self.encounter_post_match_queued {
-            if let Some(payload) = sim.encounter_post_match_wire()? {
+        // Phase/signal states on `0x0C8C` (including `0x06AF` which hides player
+        // ability/portrait HUD on match end, `0x06C4`, `0x06F9`, `0x069D`) must
+        // replicate promptly and NEVER be blocked by `encounter_outcome_queued`.
+        if self.encounter_notifications.is_some() || sim.encounter_ended() {
+            if let Some((next_phases, payload)) =
+                sim.encounter_phase_wire(&self.encounter_phases)?
+            {
                 let chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
                 self.push(Record::script(chunk, false));
-                self.encounter_post_match_queued = true;
+                self.encounter_phases = next_phases;
                 return Ok(());
             }
         }
-        if !self.encounter_result_queued {
-            if let Some(payload) = sim.encounter_result_wire()? {
-                let chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
-                self.push(Record::script(chunk, false));
-                self.encounter_result_queued = true;
-                return Ok(());
-            }
-        }
+        // Retail order: Outcome (`0x08F9`/`0x08FA` + Component 114 `winner`) and
+        // Result Summary (`0x0CC7`) arrive BEFORE Phase 5 (`0x0695`) starts the
+        // post-match screen sequence (`0x180A`).
         if !self.encounter_outcome_queued {
             if let Some(stamp) = self.mode.latest_data().checked_add(1) {
                 if let Some(payload) = sim.encounter_outcome_wire(stamp)? {
@@ -2440,6 +2529,22 @@ impl WorldDelivery {
                     self.encounter_outcome_queued = true;
                     return Ok(());
                 }
+            }
+        }
+        if !self.encounter_result_queued {
+            if let Some(payload) = sim.encounter_result_wire()? {
+                let chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
+                self.push(Record::script(chunk, false));
+                self.encounter_result_queued = true;
+                return Ok(());
+            }
+        }
+        if !self.encounter_post_match_queued {
+            if let Some(payload) = sim.encounter_post_match_wire()? {
+                let chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
+                self.push(Record::script(chunk, false));
+                self.encounter_post_match_queued = true;
+                return Ok(());
             }
         }
         if self.encounter_post_match_queued {
@@ -2454,16 +2559,6 @@ impl WorldDelivery {
         }
         if self.encounter_result_queued || self.encounter_outcome_queued {
             return Ok(());
-        }
-        if self.encounter_notifications.is_some() {
-            if let Some((raw, activation, payload)) =
-                sim.encounter_phase_wire(&self.encounter_phases)?
-            {
-                let chunk = self.mode.reliable_delta(&payload).map_err(invalid)?;
-                self.push(Record::script(chunk, false));
-                self.encounter_phases.insert(raw, activation);
-                return Ok(());
-            }
         }
         let countdown = sim
             .encounter_countdown()
@@ -2608,10 +2703,17 @@ impl WorldDelivery {
                 )?;
             }
             Some(HeroSelectAction::OpenOrClose(wanted)) => {
+                let in_spawn_room = self
+                    .body
+                    .is_some_and(|body| scene.player_in_spawn_room(body.id.entity));
                 let open = self.body.is_none()
                     || self.assembly_confirmed
                     || scene.holds_assembly_spawn(viewer.team)
-                    || wanted.unwrap_or(!self.select_open);
+                    || if scene.map().map_guid == crate::game_content::PRACTICE_RANGE_MAP {
+                        in_spawn_room && wanted.unwrap_or(!self.select_open)
+                    } else {
+                        wanted.unwrap_or(!self.select_open)
+                    };
                 let hero = self.assembly_choice.or(self.body.map(|body| body.hero));
                 self.queue_controller(scene, tick, open, hero)?;
             }
@@ -3549,12 +3651,11 @@ impl WorldDelivery {
                 Some((position, yaw)) => {
                     scene.player_spawn_mover_at(body_def, viewer.team, position, yaw)
                 }
-                None if scene.custom_mode_view().is_some() => scene.player_spawn_mover_for_slot(
+                None => scene.player_spawn_mover_for_slot(
                     body_def,
                     viewer.team,
                     viewer.slot.max(0) as usize,
                 ),
-                None => scene.player_spawn_mover(body_def, viewer.team),
             }
         };
         let mut mover = make_mover(effective_hero.body)?;
@@ -3868,7 +3969,9 @@ impl WorldDelivery {
             hide_assemble: scene.hide_assemble(),
             hero,
             confirmed_hero: self.assembly_choice.filter(|_| self.assembly_confirmed),
-            send_selection: self.refresh_selection || scene.has_objective_presenter(),
+            send_selection: self.refresh_selection
+                || scene.has_objective_presenter()
+                || open != self.select_open,
             objective: scene.hero_select_objective(self.viewer_team),
             ..ControllerFrame::default()
         }

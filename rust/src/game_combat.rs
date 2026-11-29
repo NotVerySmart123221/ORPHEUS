@@ -1174,6 +1174,16 @@ pub(crate) struct RoomSimulation {
     mod_state: mod_bridge::RoomModState,
     #[cfg(any(test, feature = "inspector"))]
     debug_rays: Arc<crate::game_debug::DebugRayHistory>,
+    practice_target_bot: Option<PracticeTargetBotState>,
+}
+
+struct PracticeTargetBotState {
+    entity: u32,
+    position: [f64; 3],
+    yaw: f64,
+    heroes: Vec<(u64, u64, String, crate::game_pools::HealthPools)>,
+    index: usize,
+    cooldown_until_tick: u32,
 }
 
 impl RoomSimulation {
@@ -1423,6 +1433,95 @@ impl RoomSimulation {
         self.script_codecs = Some(codecs);
     }
 
+    pub(crate) fn set_practice_target_bot(
+        &mut self,
+        entity: u32,
+        position: [f64; 3],
+        yaw: f64,
+        heroes: Vec<(u64, u64, String, crate::game_pools::HealthPools)>,
+    ) {
+        self.practice_target_bot = Some(PracticeTargetBotState {
+            entity,
+            position,
+            yaw,
+            heroes,
+            index: 0,
+            cooldown_until_tick: 0,
+        });
+    }
+
+    fn try_cycle_practice_target_bot(&mut self, player_pos: [f64; 3], tick: u32) {
+        let Some(target) = self.practice_target_bot.as_mut() else {
+            return;
+        };
+        if target.heroes.len() <= 1 || tick < target.cooldown_until_tick {
+            return;
+        }
+        let dist = (player_pos[0] - target.position[0])
+            .hypot(player_pos[1] - target.position[1])
+            .hypot(player_pos[2] - target.position[2]);
+        if dist > 7.5 {
+            return;
+        }
+        let old_wire = target.entity;
+        let next_index = (target.index + 1) % target.heroes.len();
+        let (hero, body, name, pools) = target.heroes[next_index].clone();
+        let position = target.position;
+        let yaw = target.yaw;
+        let new_wire = self.next_bot;
+        if !(BOT_ENTITY..0xd000_0000).contains(&new_wire) || self.by_wire.contains_key(&new_wire) {
+            return;
+        }
+        self.next_bot = new_wire.saturating_add(1);
+        target.index = next_index;
+        target.entity = new_wire;
+        target.cooldown_until_tick = tick.saturating_add(31);
+
+        if let Some(ecs_entity) = self.by_wire.shift_remove(&old_wire) {
+            self.world.despawn(ecs_entity);
+            self.actor_statuses.remove(&old_wire);
+            Arc::make_mut(&mut self.retired_entity_ids).insert(old_wire);
+            self.retired_enemies.push(old_wire);
+        }
+        let bot = Bot::practice_target(
+            new_wire,
+            hero,
+            body,
+            name,
+            pools.total(),
+            position,
+            yaw,
+            Default::default(),
+            tick,
+        );
+        let vitals = pools.vitals();
+        if let Ok(update) = bot_create(&bot, Some(&vitals)) {
+            let state = BotState {
+                bot,
+                vitals,
+                history: crate::game_hitscan::TargetHistory::new(None),
+                respawn_at: None,
+                resurrect_pending: None,
+                enemy: None,
+                stock_script: None,
+                base_target_tags: Default::default(),
+            };
+            let entity = self.world.spawn(state).id();
+            self.by_wire.insert(new_wire, entity);
+            self.created.push(update);
+        }
+    }
+
+    pub(crate) fn script_graphs_and_codecs(
+        &self,
+    ) -> Option<(
+        &crate::script_graph::GraphStore,
+        &crate::script_codecs::CodecTable,
+    )> {
+        let (graphs, _) = self.script_graphs.as_ref()?;
+        Some((graphs.as_ref(), self.script_codecs.as_deref()?))
+    }
+
     pub(crate) fn enable_stock_bot_scripts(
         &mut self,
         graphs: Arc<crate::script_graph::GraphStore>,
@@ -1475,6 +1574,18 @@ impl RoomSimulation {
         if map.free_for_all {
             return;
         }
+        let mut open = [0usize; 2];
+        for (team, slot) in open.iter_mut().enumerate() {
+            let cap = usize::from(map.team_sizes.get(team).copied().unwrap_or(0));
+            let humans = self
+                .team_member_counts
+                .and_then(|counts| counts.count(team as u8))
+                .unwrap_or(0) as usize;
+            *slot = cap.saturating_sub(humans);
+        }
+        if self.team_member_counts.is_none() && player_count > 0 {
+            open[0] = open[0].saturating_sub(player_count);
+        }
         let first = map
             .team_sizes
             .iter()
@@ -1492,6 +1603,12 @@ impl RoomSimulation {
             if state.enemy.is_some() {
                 continue;
             }
+            let team = usize::from(state.bot.spawn.team);
+            if open.get(team).copied().unwrap_or(0) == 0 {
+                state.bot.slot = None;
+                continue;
+            }
+            open[team] -= 1;
             let seat = first.saturating_add(offset);
             offset += 1;
             state.bot.slot = (seat < crate::game_instance::PARTICIPANTS)
@@ -1567,6 +1684,10 @@ impl RoomSimulation {
                     queries.step_ai_walk(bot, tick, destination, speed);
                 }
                 script.advance(tick, bot);
+                let velocity_changes = script.take_velocity_changes();
+                if !velocity_changes.is_empty() && !bot.dead && state.vitals.death().is_none() {
+                    bot.queue_status_velocity_changes(velocity_changes);
+                }
                 if prior_walk.is_some() && !bot.patrol_active() && script.walk_request().is_none() {
                     bot.end_walk_request(tick);
                 }
@@ -1732,6 +1853,7 @@ impl RoomSimulation {
             last_mode_clock_second: None,
             completed_career_records: Vec::new(),
             player_names: HashMap::new(),
+            practice_target_bot: None,
             #[cfg(feature = "lua-mods")]
             mod_host: None,
             #[cfg(feature = "lua-mods")]
@@ -1902,7 +2024,7 @@ impl RoomSimulation {
                     button_edges.push((wire, pressed, released));
                     #[cfg(not(feature = "lua-mods"))]
                     let _ = wire;
-                    if has_props && pressed != 0 {
+                    if (has_props || self.practice_target_bot.is_some()) && pressed != 0 {
                         let pose = state.mover.pose();
                         if pressed & crate::room_primitives::INTERACT_BUTTON_BIT != 0 {
                             interact_positions.push(pose.position);
@@ -1942,9 +2064,12 @@ impl RoomSimulation {
                         &[],
                     );
                 }
-                for pos in interact_positions {
-                    self.interactive_props.press_nearby_button(pos, now_secs);
+                for pos in &interact_positions {
+                    self.interactive_props.press_nearby_button(*pos, now_secs);
                 }
+            }
+            for pos in interact_positions {
+                self.try_cycle_practice_target_bot(pos, tick);
             }
             #[cfg(feature = "lua-mods")]
             if has_mods {
@@ -2753,6 +2878,7 @@ impl RoomSimulation {
                     bot.entity,
                     RoomScriptTarget {
                         entity,
+                        hero: bot.spawn.hero,
                         candidate_index: Some(candidates.len()),
                         position: pose.position,
                         angles: [pose.yaw, pose.pitch],
@@ -2838,6 +2964,7 @@ impl RoomSimulation {
                     wire,
                     RoomScriptTarget {
                         entity,
+                        hero: state.hero,
                         candidate_index: Some(candidates.len()),
                         position: pose.position,
                         angles: [pose.yaw, pose.pitch],
@@ -2880,6 +3007,7 @@ impl RoomSimulation {
                     wire,
                     RoomScriptTarget {
                         entity: pet.ecs_entity,
+                        hero: 0,
                         controller: None,
                         model: Some((pet.definition, 0)),
                         candidate_index: None,
@@ -2904,6 +3032,7 @@ impl RoomSimulation {
                     wire,
                     RoomScriptTarget {
                         entity: dep.ecs_entity,
+                        hero: 0,
                         controller: None,
                         model: Some((dep.definition, 0)),
                         candidate_index: None,
@@ -4423,6 +4552,17 @@ impl RoomSimulation {
                             end.impacts.len()
                         ));
                     }
+                    let mut recorded_hit = false;
+                    let mut record_projectile_hit =
+                        |scoreboard: &mut crate::game_progression::MatchScoreboard| {
+                            if !recorded_hit {
+                                recorded_hit = true;
+                                if let Some(p_owner) = proj_shooter_owner {
+                                    scoreboard
+                                        .record_shot_hit(p_owner, Self::sim_now_secs(context.tick));
+                                }
+                            }
+                        };
                     for impact in &end.impacts {
                         #[cfg(feature = "inspector")]
                         crate::owner_trace::playtest(format_args!(
@@ -4527,6 +4667,7 @@ impl RoomSimulation {
                                     context,
                                     &dot_impact,
                                 )? {
+                                    record_projectile_hit(&mut self.scoreboard);
                                     hits.push(hit);
                                 }
                             } else if let Some(hit) = self.apply_bot_impact(
@@ -4535,6 +4676,7 @@ impl RoomSimulation {
                                 context,
                                 &dot_impact,
                             )? {
+                                record_projectile_hit(&mut self.scoreboard);
                                 hits.push(hit);
                             }
                             continue;
@@ -4567,6 +4709,9 @@ impl RoomSimulation {
                                 context,
                                 impact,
                             )? {
+                                if impact.entity != owner.entity {
+                                    record_projectile_hit(&mut self.scoreboard);
+                                }
                                 if hit.notices[1].is_some() {
                                     killed_in_tick.push(impact.entity);
                                 }
@@ -4589,6 +4734,7 @@ impl RoomSimulation {
                         if let Some(hit) =
                             self.apply_bot_impact(owner.entity, launch_frame, context, impact)?
                         {
+                            record_projectile_hit(&mut self.scoreboard);
                             if hit.notices[1].is_some() {
                                 killed_in_tick.push(impact.entity);
                             }

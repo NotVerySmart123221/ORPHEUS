@@ -1105,7 +1105,7 @@ internal static class Program
                         packs.Add(new JsonObject
                         {
                             ["position"] = new JsonArray(R3(pos.X), R3(pos.Y), R3(pos.Z)),
-                            ["mega"] = dguid == 0x0400000000000FC3UL,
+                            ["mega"] = dguid == 0x0400000000000FC2UL,
                         });
                     }
                     continue;

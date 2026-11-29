@@ -44,12 +44,91 @@ impl RoomSimulation {
         true
     }
 
+    pub(crate) fn health_pack_visual_states(&self, tick: u32) -> Vec<(bool, bool, f64)> {
+        self.environment
+            .health_packs()
+            .iter()
+            .enumerate()
+            .map(|(idx, pack)| {
+                let state = self
+                    .health_pack_states
+                    .get(idx)
+                    .copied()
+                    .unwrap_or_default();
+                let ready = tick >= state.ready_at_tick;
+                let progress = if ready {
+                    1.0
+                } else {
+                    let total = pack.respawn_ticks(state.hacked_by.is_some()).max(1) as f64;
+                    let rem = state.ready_at_tick.saturating_sub(tick) as f64;
+                    (1.0 - rem / total).clamp(0.0, 1.0)
+                };
+                (pack.mega, ready, progress)
+            })
+            .collect()
+    }
+
+    pub(crate) fn practice_spawn_room_contains(&self, pos: [f64; 3]) -> bool {
+        self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
+            && Self::practice_spawn_room_box(pos)
+    }
+
+    fn practice_spawn_room_box(pos: [f64; 3]) -> bool {
+        (37.0..=63.0).contains(&pos[0])
+            && (-1.0..=10.0).contains(&pos[1])
+            && (27.0..=50.0).contains(&pos[2])
+    }
+
+    pub(crate) fn player_in_spawn_room(&self, wire: u32) -> bool {
+        let Some(&entity) = self.players_by_wire.get(&wire) else {
+            return false;
+        };
+        let Some(state) = self.world.get::<PlayerBodyState>(entity) else {
+            return false;
+        };
+        let pos = state.mover.pose().position;
+        let team = state.team;
+        if self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP) {
+            team == 0 && self.practice_spawn_room_contains(pos)
+        } else if let Some(pvp) = &self.pvp_objective {
+            pvp.in_healing_room(team, pos)
+        } else {
+            false
+        }
+    }
+
     pub(super) fn settle_environment(
         &mut self,
         tick: u32,
         now: Duration,
     ) -> Result<(), CombatError> {
         self.step_health_packs_and_jump_pads(tick, now)?;
+        if self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP) {
+            let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+            let wires: Vec<u32> = self.players_by_wire.keys().copied().collect();
+            for wire in wires {
+                let Some(&entity) = self.players_by_wire.get(&wire) else {
+                    continue;
+                };
+                let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) else {
+                    continue;
+                };
+                if state.team != 0 || !state.alive() {
+                    continue;
+                }
+                if Self::practice_spawn_room_box(state.mover.pose().position)
+                    && state.heal(400.0 * dt) > 0.0
+                {
+                    if let Some(component) = state.take_health_update() {
+                        self.scripted_health.push(crate::world::EntityUpdate {
+                            entity: wire,
+                            operation: Some(crate::world::Operation::Update(vec![component])),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
         if self.environment.is_empty() {
             return Ok(());
         }

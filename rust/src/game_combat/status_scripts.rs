@@ -123,8 +123,10 @@ impl RoomSimulation {
                     .is_some_and(|vitals| vitals.death().is_some())
                 {
                     player.mover.clear_pending_motion();
-                } else if !player.mover.is_stunned() {
-                    player.mover.set_move_request(runtime.move_request());
+                } else {
+                    if !player.mover.is_stunned() {
+                        player.mover.set_move_request(runtime.move_request());
+                    }
                     for (frame, change) in velocity_changes {
                         player.mover.queue_status_velocity_change(frame, change);
                     }

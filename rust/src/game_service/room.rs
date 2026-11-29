@@ -1180,7 +1180,7 @@ impl Room {
                 )?;
             }
         }
-        if respawn_delay.is_some() && !world.scene.simulation().encounter_screens_complete() {
+        if respawn_delay.is_some() && !world.scene.simulation().encounter_ended() {
             for member in self.members.values_mut() {
                 let Some(peer) = &mut member.peer else {
                     continue;
@@ -1224,7 +1224,7 @@ impl Room {
                 }
             }
         }
-        if !world.scene.simulation().encounter_screens_complete() {
+        if !world.scene.simulation().encounter_ended() {
             for member in self.members.values_mut() {
                 let Some(peer) = &mut member.peer else {
                     continue;

@@ -31,7 +31,11 @@ use super::{
 enum MessageDestination {
     Ordinary(Option<u16>, u64),
     Command(u64, Option<u32>),
-    SettledDamage(u16, u64),
+    SettledDamage {
+        only: Option<u16>,
+        exclude: Option<u16>,
+        message: u64,
+    },
     BodyDeath,
     Room(u64),
     Host(HostEventKind),
@@ -42,7 +46,7 @@ impl MessageDestination {
         match self {
             Self::Ordinary(_, message)
             | Self::Command(message, _)
-            | Self::SettledDamage(_, message)
+            | Self::SettledDamage { message, .. }
             | Self::Room(message) => EntryTopic::Message(message),
             Self::Host(kind) => EntryTopic::Host(kind),
             Self::BodyDeath => EntryTopic::Message(0x0240_0000_0000_003e),
@@ -378,6 +382,7 @@ pub(super) struct Machine {
     pub(super) command_buttons: u32,
     pub(super) command_directions: u8,
     pub(super) held_buttons: Vec<u8>,
+    pub(super) button_press_ms: Vec<(u8, u64)>,
     pub(super) button_blocks: [usize; 256],
     pub(super) owner_dead: bool,
     pub(super) life_generation: u64,
@@ -426,6 +431,7 @@ impl Clone for Machine {
             command_buttons: self.command_buttons,
             command_directions: self.command_directions,
             held_buttons: self.held_buttons.clone(),
+            button_press_ms: self.button_press_ms.clone(),
             button_blocks: self.button_blocks,
             owner_dead: self.owner_dead,
             life_generation: self.life_generation,
@@ -518,6 +524,7 @@ impl Machine {
             command_buttons: 0,
             command_directions: 0,
             held_buttons: Vec::new(),
+            button_press_ms: Vec::new(),
             button_blocks: [0; 256],
             owner_dead: false,
             life_generation: 0,
@@ -670,14 +677,19 @@ impl Machine {
     pub(super) fn queue_settled_damage_entries(
         &mut self,
         graphs: &GraphStore,
-        instance: u16,
+        only: Option<u16>,
+        exclude: Option<u16>,
         message: u64,
         parameters: Variables,
         health_context: HostHealthContext,
     ) -> Result<usize, InitFault> {
         self.queue_message_entries(
             graphs,
-            MessageDestination::SettledDamage(instance, message),
+            MessageDestination::SettledDamage {
+                only,
+                exclude,
+                message,
+            },
             None,
             parameters,
             self.now_ms,
@@ -771,8 +783,13 @@ impl Machine {
         for (&id, item) in &self.snapshot.instances {
             if matches!(
                 destination,
-                MessageDestination::Ordinary(Some(recipient), _)
-                    | MessageDestination::SettledDamage(recipient, _) if recipient != id
+                MessageDestination::Ordinary(Some(recipient), _) if recipient != id
+            ) || matches!(
+                destination,
+                MessageDestination::SettledDamage { only: Some(recipient), .. } if recipient != id
+            ) || matches!(
+                destination,
+                MessageDestination::SettledDamage { exclude: Some(skipped), .. } if skipped == id
             ) {
                 continue;
             }
@@ -788,7 +805,7 @@ impl Machine {
                     MessageDestination::Ordinary(_, _)
                     | MessageDestination::BodyDeath
                     | MessageDestination::Command(_, _)
-                    | MessageDestination::SettledDamage(_, _) => {
+                    | MessageDestination::SettledDamage { .. } => {
                         !node.declares_room_message_entry()
                             && (node.is_message_entry()
                                 || node.state.is_some_and(|raw| {
@@ -820,7 +837,7 @@ impl Machine {
                     sender,
                     parameters: Arc::clone(&parameters),
                     health_context: health_context.clone(),
-                    settled_damage: matches!(destination, MessageDestination::SettledDamage(_, _)),
+                    settled_damage: matches!(destination, MessageDestination::SettledDamage { .. }),
                     room_directed: matches!(destination, MessageDestination::Room(_)),
                 },
                 origin,

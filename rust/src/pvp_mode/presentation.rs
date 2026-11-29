@@ -1137,3 +1137,64 @@ pub(crate) fn room_visual(
         .map_err(invalid)?;
     Ok(out)
 }
+
+pub(crate) fn health_pack(
+    graphs: &GraphStore,
+    placeable: u32,
+    mega: bool,
+    ready: bool,
+    progress: f64,
+) -> io::Result<ProjectedSnapshot> {
+    let parent_guid = if mega {
+        0x0580_0000_0000_0216
+    } else {
+        0x0580_0000_0000_0217
+    };
+    let parent_graph = graph_ref(graphs, parent_guid)?;
+    let child_graph = graph_ref(graphs, 0x0580_0000_0000_0046)?;
+    let parent_node = if mega { 1 } else { 0 };
+    let cooldown = if mega { 15.0 } else { 10.0 };
+    let progress = if ready { 1.0 } else { progress.clamp(0.0, 1.0) };
+    let states = if ready {
+        vec![plain(1), plain(3)]
+    } else {
+        vec![plain(3)]
+    };
+    let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
+    out.mount(1, parent_graph, None, Variables::new(), [])
+        .map_err(invalid)?;
+    out.mount(
+        2,
+        child_graph,
+        Some((1, parent_node)),
+        Variables::from([
+            (0x0180, Value::Float(cooldown)),
+            (0x01D3, Value::Float(progress)),
+        ]),
+        states,
+    )
+    .map_err(invalid)?;
+    Ok(out)
+}
+
+pub(crate) fn practice_target_console(
+    graphs: &GraphStore,
+    placeable: u32,
+) -> io::Result<ProjectedSnapshot> {
+    let graph = graph_ref(graphs, 0x0580_0000_0000_265F)?;
+    let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
+    out.mount(1, graph, None, Variables::new(), [plain(1), plain(22)])
+        .map_err(invalid)?;
+    Ok(out)
+}
+
+pub(crate) fn practice_target_pedestal(
+    graphs: &GraphStore,
+    placeable: u32,
+) -> io::Result<ProjectedSnapshot> {
+    let graph = graph_ref(graphs, 0x0580_0000_0000_26F8)?;
+    let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
+    out.mount(1, graph, None, Variables::new(), [plain(0)])
+        .map_err(invalid)?;
+    Ok(out)
+}

@@ -549,8 +549,8 @@ pub(super) fn into_array(value: Value) -> Vec<Value> {
 }
 
 pub(super) fn vector(value: &Value) -> [f64; 3] {
-    match value {
-        Value::Vector(parts) => *parts,
+    match super::first_scalar(value) {
+        Some(Value::Vector(parts)) => *parts,
         _ => [0.0; 3],
     }
 }
@@ -559,9 +559,9 @@ pub(super) fn vector_position(
     value: &Value,
     context: &mut impl Context,
 ) -> Result<Option<[f64; 3]>, EvalError> {
-    match value {
-        Value::Vector(parts) => Ok(Some(*parts)),
-        Value::Entity(id) => context
+    match super::first_scalar(value) {
+        Some(Value::Vector(parts)) => Ok(Some(*parts)),
+        Some(Value::Entity(id)) => context
             .position(*id)
             .map(Some)
             .ok_or(EvalError::UnavailableEntityPosition(*id)),
@@ -591,6 +591,8 @@ pub(super) fn arithmetic(
     b: &Value,
     context: &mut impl Context,
 ) -> Result<Value, EvalError> {
+    let a = super::first_scalar(a).unwrap_or(a);
+    let b = super::first_scalar(b).unwrap_or(b);
     if matches!(opcode, 23 | 24)
         && matches!(a, Value::Vector(_) | Value::Entity(_))
         && matches!(b, Value::Vector(_) | Value::Entity(_))

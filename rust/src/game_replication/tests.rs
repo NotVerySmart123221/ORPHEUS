@@ -4458,9 +4458,9 @@ fn present_bot_controllers_sequences_creation_possession_and_respawn() {
     };
 
     let mut scene = PreparedScene::fixture_for_bots(vec![Bot::fixture_walker([0.0, 0.0, 10.0])]);
-    scene
-        .simulation_mut()
-        .seat_bots(&GameMap::practice_range(), 1);
+    let mut map = GameMap::practice_range();
+    map.team_sizes = vec![0, 1];
+    scene.simulation_mut().seat_bots(&map, 0);
     let seated = scene.simulation().seated_bots();
     assert_eq!(seated.len(), 1);
     let controller = seated[0].controller;

@@ -868,6 +868,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 let _ = hit_tags.push(guid);
             }
         }
+        let instigator = match self.evaluate(id, node, field(effect, "m_instigator"), None) {
+            Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => Some(entity),
+            _ => None,
+        };
         for &target in targets {
             let impulse = direct_knockback.or_else(|| {
                 let kb = knockback.as_ref()?;
@@ -883,9 +887,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 }
             });
             if delta != 0.0 || impulse.is_some() {
-                let _ = self
-                    .world
-                    .queue_modify_health_with_meta(site, target, delta, impulse, loadout, hit_tags);
+                let _ = self.world.queue_modify_health_with_instigator(
+                    site, instigator, target, delta, impulse, loadout, hit_tags,
+                );
             }
         }
         Ok(())
@@ -1344,7 +1348,27 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             };
             self.write(source_key(key.instance, output), Value::Array(distances))?;
         }
-        let targets: Vec<_> = samples.into_iter().map(|sample| sample.entity).collect();
+        let drop_exited = {
+            let cfg = field(&node.fields, "m_8CBE558B");
+            if cfg.is_null() {
+                true
+            } else {
+                self.evaluate(key.instance, node, cfg, None)
+                    .is_none_or(|value| truthy(&value))
+            }
+        };
+        let mut targets: Vec<u32> = if !drop_exited && !self.machine.owner_dead {
+            self.state(key)
+                .map(|state| state.tracked_targets.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for sample in samples {
+            if !targets.contains(&sample.entity) {
+                targets.push(sample.entity);
+            }
+        }
         if let Some(output) = script_expr::lvalue(field(&node.fields, "m_8A2905A0"))
             .map_err(|_| InitFault::InvalidRoot(key.instance))?
         {
@@ -1960,9 +1984,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             let instance = &self.machine.snapshot.instances[&id];
             let stacked = instance.parent.is_none() && instance.retire_after_frame.is_some();
             if maximum == 0.0 {
-                if stacked {
-                    self.post(id, Event::Finish(key.raw))?;
-                }
+                self.post(id, Event::Finish(key.raw))?;
                 return Ok(());
             }
             let Some(pool) = self
@@ -1979,10 +2001,15 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             };
             self.state_mut(key).expect("active temporary shield").kind =
                 StateKind::HealthPool { pool: Some(pool) };
-            if stacked {
-                self.register_tick(key, self.machine.now_ms);
+            self.register_tick(key, self.machine.now_ms);
+            if let Ok(Some(max_var)) = script_expr::lvalue(field(&node.fields, "m_C99FAFDD")) {
+                let max_key = source_key(key.instance, max_var);
+                let max_val = Value::Float(maximum);
+                if !same(&self.machine.value(max_key, None), &max_val) {
+                    self.write(max_key, max_val)?;
+                }
             }
-            return self.publish_health_totals(site);
+            return self.publish_health_pool(key, node, maximum);
         }
         let initial = field(&node.fields, "m_BCFDD2E9");
         let current = if initial.is_null() {
@@ -2075,10 +2102,6 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         node: &Node,
         current: f64,
     ) -> Result<(), InitFault> {
-        if !field(&node.fields, "m_7BE02F89").is_null() {
-            // The reference exposes the named value through the pool query.
-            return self.publish_health_totals(self.site(key.instance, node));
-        }
         if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_CEAB19E8")) {
             let output = source_key(key.instance, output);
             let current = Value::Float(current);
@@ -4971,17 +4994,22 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 let _ = self.evaluate(id, node, field(&node.fields, "m_4999D53A"), None);
                 let _ = self.evaluate(id, node, field(&node.fields, "m_62F6795F"), None);
                 if node.class == "STU_6154B909" {
-                    // Hold vertical velocity at 0 while Doomfist steers the Meteor Strike
-                    // ground reticle via `0x0C51:69` (`speed = 35`), until LMB (`pos=63`)
-                    // or sky timeout (`pos=74`) lands him.
-                    let _ = self.world.apply_velocity_ops(
-                        site,
-                        self.machine.frame,
-                        &[crate::script_init::VelocityOp::SetSpeed {
-                            axis: crate::script_init::VelocityAxis::Vertical,
-                            value: 0.0,
-                        }],
+                    // Hold vertical velocity at 0 while Doomfist hovers during Meteor Strike
+                    // sky targeting, without canceling an active upward takeoff leap (`vy > 0`).
+                    let rising = matches!(
+                        self.world.entity_velocity(site.entity),
+                        script_expr::VelocityQuery::Present(v) if v[1] > 0.5
                     );
+                    if !rising {
+                        let _ = self.world.apply_velocity_ops(
+                            site,
+                            self.machine.frame,
+                            &[crate::script_init::VelocityOp::SetSpeed {
+                                axis: crate::script_init::VelocityAxis::Vertical,
+                                value: 0.0,
+                            }],
+                        );
+                    }
                     self.register_tick(key, self.machine.now_ms);
                 } else {
                     let target_pt =
@@ -5179,14 +5207,20 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 if node.class == "STU_6154B909" {
                     let _ = self.evaluate(id, node, field(&node.fields, "m_4999D53A"), None);
                     let _ = self.evaluate(id, node, field(&node.fields, "m_62F6795F"), None);
-                    let _ = self.world.apply_velocity_ops(
-                        site,
-                        self.machine.frame,
-                        &[crate::script_init::VelocityOp::SetSpeed {
-                            axis: crate::script_init::VelocityAxis::Vertical,
-                            value: 0.0,
-                        }],
+                    let rising = matches!(
+                        self.world.entity_velocity(site.entity),
+                        script_expr::VelocityQuery::Present(v) if v[1] > 0.5
                     );
+                    if !rising {
+                        let _ = self.world.apply_velocity_ops(
+                            site,
+                            self.machine.frame,
+                            &[crate::script_init::VelocityOp::SetSpeed {
+                                axis: crate::script_init::VelocityAxis::Vertical,
+                                value: 0.0,
+                            }],
+                        );
+                    }
                     return Ok(());
                 }
                 // Seismic Slam / Air arc control: steer forward and finish on ground contact.

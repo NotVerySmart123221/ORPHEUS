@@ -646,7 +646,15 @@ impl Evaluator {
             }
             "STU_309B0570"
                 if native_fields(config, &["m_entity", "m_5B94EDB8"])
-                    && child(config, "m_5B94EDB8").is_null() =>
+                    && (child(config, "m_5B94EDB8").is_null()
+                        || (native_shape(
+                            child(config, "m_5B94EDB8"),
+                            "STUConfigVarBool",
+                            Some("m_value"),
+                        ) && matches!(
+                            child(child(config, "m_5B94EDB8"), "m_value"),
+                            Json::Bool(false) | Json::Number(_) if child(child(config, "m_5B94EDB8"), "m_value").as_u64() == Some(0) || child(child(config, "m_5B94EDB8"), "m_value").as_bool() == Some(false)
+                        ))) =>
             {
                 let target = self.scalar_config(
                     child(config, "m_entity"),
@@ -1305,10 +1313,12 @@ impl Evaluator {
                             .filter(|point| point.iter().all(|axis| axis.is_finite()))
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                     ),
-                    Some(Value::Vector(point))
-                        if *point != [0.0; 3] && point.iter().all(|axis| axis.is_finite()) =>
-                    {
-                        Value::Vector(*point)
+                    Some(Value::Vector(point)) if point.iter().all(|axis| axis.is_finite()) => {
+                        if *point == [0.0; 3] {
+                            initial
+                        } else {
+                            Value::Vector(*point)
+                        }
                     }
                     _ => return Err(EvalError::UnsupportedConfig(class.into())),
                 }
@@ -2223,7 +2233,9 @@ impl Evaluator {
                         let len = v[0].hypot(v[1]).hypot(v[2]);
                         if len > 1e-9 {
                             let yaw = rounded(v[0].atan2(v[2]).to_degrees());
-                            let pitch = rounded((v[1] / len).clamp(-1.0, 1.0).asin().to_degrees());
+                            // Overwatch pitch uses negative degrees for upward aim/velocity
+                            // (matching `STU_40AC5AE4` and `Command.pitch`).
+                            let pitch = rounded((-v[1] / len).clamp(-1.0, 1.0).asin().to_degrees());
                             [yaw, pitch, 0.0]
                         } else {
                             [0.0; 3]
@@ -2245,11 +2257,31 @@ impl Evaluator {
                 else {
                     return Err(EvalError::UnsupportedConfig(class.into()));
                 };
+                if entity == 0 {
+                    return Ok(Value::Asset(0));
+                }
                 Value::Asset(
                     context
                         .entity_hero(entity)
                         .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
                 )
+            }
+            "STU_ABE57332" if native_shape(config, class, Some("m_entity")) => {
+                if let Some(value) = context.native(config) {
+                    return Ok(value);
+                }
+                let entity = self.config(child(config, "m_entity"), context, nested)?;
+                let scale = match first_scalar(&entity) {
+                    // Retail knockback scale multiplier (`1.0` default; Reinhardt
+                    // Steadfast passive reduces knockback by 30% -> `0.7`).
+                    Some(Value::Entity(id))
+                        if *id != 0 && context.entity_hero(*id) == Some(0x02e0_0000_0000_0007) =>
+                    {
+                        0.7
+                    }
+                    _ => 1.0,
+                };
+                Value::Float(scale)
             }
             "STU_783B4CF0"
                 if !child(config, "m_7BE02F89").is_null()
@@ -2326,9 +2358,11 @@ impl Evaluator {
                 Value::Float(scale)
             }
             "STU_88687E54" => {
-                // Ground-below-point check (used by Doomfist Seismic Slam `0x0C51:109`,
-                // `0x0B2F:82`, `0x142C:105`): true if terrain lies within `m_83C99CE5`
-                // meters beneath `m_A8D12F28`.
+                // Over-pit / no-ground-below-point check (used by Doomfist Meteor Strike
+                // `0x0C51:109`): true when NO terrain lies within `m_83C99CE5` meters
+                // beneath `m_A8D12F28`, so `0x0C51:111`/`116` take the normal landing
+                // teleport (`9`) and crater VFX/audio (`18`) on solid ground while
+                // `0x0C51:115` takes the pit plunge (`114`) over bottomless pits.
                 let origin = match self.scalar_config(
                     child(config, "m_A8D12F28"),
                     context,
@@ -2349,12 +2383,12 @@ impl Evaluator {
                     Value::Integer(d) if d > 0 => d as f64,
                     _ => 50.0,
                 };
-                let grounded = origin.is_some_and(|pos| {
+                let over_pit = origin.is_some_and(|pos| {
                     context
                         .spatial_ray_cast(pos, [0.0, -1.0, 0.0], max_dist)
-                        .is_none_or(|hit| hit.is_some())
+                        .is_some_and(|hit| hit.is_none())
                 });
-                Value::Bool(grounded)
+                Value::Bool(over_pit)
             }
             "STU_295F1CDE" if native_shape(config, class, None) => {
                 // 104319 CC9A80/C1BBB0: barrier health multiplier for this actor's ruleset.
@@ -3441,10 +3475,13 @@ impl Evaluator {
                     let (a, b) = pair(&mut stack, pc)?;
                     arithmetic(opcode, &a, &b, context)?
                 }
-                29 => match pop(&mut stack, pc)? {
-                    Value::Vector(parts) => Value::Vector(parts.map(|part| -part)),
-                    value => Value::Float(rounded(-to_float(&value))),
-                },
+                29 => {
+                    let operand = pop(&mut stack, pc)?;
+                    match super::first_scalar(&operand) {
+                        Some(Value::Vector(parts)) => Value::Vector(parts.map(|part| -part)),
+                        _ => Value::Float(rounded(-to_float(&operand))),
+                    }
+                }
                 30 => Value::Bool(!truthy(&pop(&mut stack, pc)?)),
                 31 | 32 => {
                     let scope = if opcode == 31 {

@@ -456,6 +456,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     .admits_generic_player_runtime(self.site(id, node)) =>
             {
                 self.run_authored_raycast(id, node, caller)?;
+                if node.remote >= 0 && node.is_networked() {
+                    let _ = self.capture_frame_action(id, node);
+                }
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
@@ -955,13 +958,64 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
-            "STU_CEBDAF17" if registration.shape(is_stat_action(node)) => {
+            "STU_CEBDAF17"
+                if registration.shape(
+                    is_stat_action(node)
+                        || (node.runs_on_server()
+                            && node.is_action()
+                            && !node.is_state()
+                            && self.world.player_stats_sink_ready(self.site(id, node))),
+                ) =>
+            {
                 let site = self.site(id, node);
                 let stats_available = if is_self_target(node, "m_targets") {
                     self.world.player_stats_available(site)
                 } else {
                     self.world.player_stats_service_available(site)
                 };
+                if stats_available == Some(true) && self.world.player_stats_sink_ready(site) {
+                    let targets: Vec<u32> = if is_self_target(node, "m_targets") {
+                        vec![site.entity]
+                    } else {
+                        match self.evaluate(id, node, field(&node.fields, "m_targets"), None) {
+                            Some(Value::Entity(entity)) if entity != 0 => vec![entity],
+                            Some(Value::Array(items)) => items
+                                .into_iter()
+                                .filter_map(|item| match item {
+                                    Value::Entity(entity) if entity != 0 => Some(entity),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        }
+                    };
+                    let amount = self
+                        .evaluate(id, node, field(&node.fields, "m_amount"), None)
+                        .and_then(|value| match value {
+                            Value::Integer(n) => Some(n as f64),
+                            Value::Float(f) if f.is_finite() => Some(f),
+                            _ => None,
+                        });
+                    if let Some(amount) = amount.filter(|&a| a > 0.0) {
+                        let mut guids = Vec::new();
+                        if let Some(guid) =
+                            asset_guid(field(&node.fields, "m_stat")).filter(|g| g >> 48 == 0x0860)
+                        {
+                            guids.push(guid);
+                        }
+                        for entry in array_field(&node.fields, "m_stats") {
+                            if let Some(guid) = asset_guid(entry).filter(|g| g >> 48 == 0x0860) {
+                                guids.push(guid);
+                            }
+                        }
+                        for target in targets {
+                            for &guid in &guids {
+                                let _ = self.world.record_player_stat(site, target, guid, amount);
+                            }
+                        }
+                    }
+                    return self.follow(id, node, "m_outPlug", caller, depth);
+                }
                 if stats_available != Some(false) {
                     self.report(site, Issue::UnsupportedAction(node.class.clone()));
                     return Ok(false);
@@ -1252,8 +1306,29 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             "STU_3387AB5D" | "STU_7DEB522D" => {
                 let condition = if node.class == "STU_7DEB522D" {
+                    let fresh_press_only =
+                        configured(node, "m_87F97379") && !configured(node, "m_00994FF0");
                     self.logical_button_id(id, node, None)
-                        .is_some_and(|button| self.effective_button_held(button))
+                        .is_some_and(|button| {
+                            if !self.effective_button_held(button) {
+                                return false;
+                            }
+                            if fresh_press_only {
+                                let pressed_at = self
+                                    .machine
+                                    .button_press_ms
+                                    .iter()
+                                    .find(|(b, _)| *b == button)
+                                    .map(|&(_, ts)| ts);
+                                let caller_start = caller
+                                    .and_then(|key| self.state(key))
+                                    .map(|state| state.start_ms)
+                                    .unwrap_or(self.machine.now_ms);
+                                pressed_at.is_some_and(|ts| ts >= caller_start)
+                            } else {
+                                true
+                            }
+                        })
                 } else {
                     let active = if (self.graph(id).index, node.pos) == (0x0c87, 21) {
                         self.world.objective_route_active(self.site(id, node))
@@ -1476,6 +1551,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     "STU_A90C5991" | "STU_A1DF3B2D" | "STU_D6EB7F8D" | "STU_74B41EA0"
                     | "STU_3E5D9838" | "STU_3218BAEB" | "STU_5EAA04BB" | "STU_DC33334B"
                     | "STU_85438EDF" | "STU_9D4A25D1" | "STU_7EBA8E5E" | "STU_6E18DEA0" => {
+                        if node.remote >= 0 && node.is_networked() {
+                            let _ = self.capture_frame_action(id, node);
+                        }
                         self.follow(id, node, "m_outPlug", caller, depth)?;
                         return Ok(true);
                     }
@@ -2121,7 +2199,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             "STU_441B50E4"
                 if registration.shape(is_self_stat_timer(node))
-                    && self.world.player_stats_available(self.site(id, node)) == Some(false) =>
+                    && (self.world.player_stats_available(self.site(id, node)) == Some(false)
+                        || (self.world.player_stats_available(self.site(id, node))
+                            == Some(true)
+                            && self.world.player_stats_sink_ready(self.site(id, node)))) =>
             {
                 StateKind::Plain
             }
@@ -3032,7 +3113,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             StateKind::RecallRewind => self.begin_recall_rewind(key, node)?,
             // The authored movement profile owns roll acceleration and friction.
-            StateKind::BallRoll { .. } => {}
+            StateKind::BallRoll { .. } => {
+                let site = self.site(id, node);
+                let _ = self.world.set_ball_roll_state(site, true, 10.0);
+                self.register_tick(key, self.machine.now_ms);
+            }
             StateKind::SpatialQuery => self.begin_spatial_query(key, node)?,
             StateKind::PhysicsExplosion => self.begin_physics_explosion(key, node)?,
             StateKind::HitTracker { .. } => {
@@ -3446,7 +3531,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .world
             .admits_generic_player_runtime(self.site(id, node))
         {
-            if node.class == "STU_54FEB21C" && timed_graph_duration.is_none() {
+            if node.class == "STU_54FEB21C"
+                && timed_graph_duration.is_none()
+                && (node.links("m_onFinishedPlug").next().is_some()
+                    || field(&node.fields, "m_0B1AA8CA").is_null())
+            {
                 self.post(id, Event::Finish(key.raw))?;
             } else if node.class == "STU_CA861E44" {
                 let site = self.site(id, node);

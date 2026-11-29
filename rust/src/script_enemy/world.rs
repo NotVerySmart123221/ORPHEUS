@@ -70,6 +70,34 @@ impl World for EnemyWorld<'_> {
         true
     }
 
+    fn admits_velocity_ops(&self, site: Site) -> bool {
+        site.entity == self.binding.body
+            && is_junkenstein_mode(self.binding.mode)
+            && self.vitals.death().is_none()
+    }
+
+    fn apply_velocity_ops(
+        &mut self,
+        site: Site,
+        frame: u32,
+        ops: &[crate::script_init::VelocityOp],
+    ) -> bool {
+        if !self.admits_velocity_ops(site) {
+            return false;
+        }
+        let mut applied = false;
+        for &op in ops {
+            let change = crate::mover::VelocityChange::from_script_op(op);
+            if change.valid() && self.control_records.velocity_changes.len() < MAX_INIT_WORK {
+                self.control_records
+                    .velocity_changes
+                    .push((frame.saturating_add(1), change));
+                applied = true;
+            }
+        }
+        applied
+    }
+
     fn queue_scripted_motion(
         &mut self,
         site: Site,

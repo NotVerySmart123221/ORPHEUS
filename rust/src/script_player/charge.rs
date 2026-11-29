@@ -211,8 +211,7 @@ impl PlayerBodyRuntime {
         };
         // Old detached callers bootstrap charge even without room activity.
         // A known room phase takes precedence for live damage credit.
-        if !binding.activity_allows(self.world.room_activity)
-            || damage.source != self.world.entity
+        if damage.source != self.world.entity
             || self.world.vitals.death().is_some()
             || !damage.amount.is_finite()
             || damage.amount <= 0.0
@@ -220,31 +219,29 @@ impl PlayerBodyRuntime {
             return Ok(());
         }
         let snapshot = self.component.snapshot();
-        if binding.inhibited_by.is_some_and(|(graph, state)| {
-            snapshot.is_some_and(|snapshot| {
-                snapshot.instances.values().any(|instance| {
-                    instance.graph == graph
-                        && instance
-                            .states
-                            .get(&state)
-                            .is_some_and(State::ability_running)
+        let charge_instance = snapshot.and_then(|snapshot| binding.receiving_instance(snapshot));
+        let charge_inhibited = !binding.activity_allows(self.world.room_activity)
+            || binding.inhibited_by.is_some_and(|(graph, state)| {
+                snapshot.is_some_and(|snapshot| {
+                    snapshot.instances.values().any(|instance| {
+                        instance.graph == graph
+                            && instance
+                                .states
+                                .get(&state)
+                                .is_some_and(State::ability_running)
+                    })
                 })
-            })
-        }) {
-            return Ok(());
-        }
-        let Some(instance) = snapshot.and_then(|snapshot| binding.receiving_instance(snapshot))
-        else {
-            if matches!(
+            });
+        if charge_instance.is_none()
+            && !matches!(
                 binding.recipient,
                 ChargeRecipient::SubScript { .. } | ChargeRecipient::CommonGraph(_)
-            ) {
-                return Ok(());
-            }
+            )
+        {
             return Err(unsupported(
                 "damage credit requires the authored common charge graph",
             ));
-        };
+        }
         let scaled_amount = damage.amount * self.ult_charge_scale;
         if !scaled_amount.is_finite() || scaled_amount <= 0.0 {
             return Ok(());
@@ -266,9 +263,18 @@ impl PlayerBodyRuntime {
             ),
             (0x624, named_pool_records(&damage.named_pool_losses)),
         ]);
+        // Broadcast settled damage to all active body instances (both `0x0B8B`
+        // ultimate charge and passive listeners such as Doomfist `0x0DDD`).
+        // Ult-charge inhibition only skips the charge graph instance so abilities
+        // like Meteor Strike still trigger passive shields on hit.
+        let exclude = if charge_inhibited {
+            charge_instance
+        } else {
+            None
+        };
         self.component
-            .queue_settled_damage_message(
-                instance,
+            .queue_settled_damage_broadcast(
+                exclude,
                 binding.damage_message,
                 parameters,
                 Arc::new(damage.target_facts),

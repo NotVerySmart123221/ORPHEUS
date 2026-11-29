@@ -4597,3 +4597,49 @@ fn track_b2_config_vars_evaluate_generically() {
         Ok(Value::Entity(77))
     );
 }
+
+#[test]
+fn play_script_single_element_array_vectors_work_in_arithmetic_and_negation() {
+    struct ArrayVars;
+    impl Context for ArrayVars {
+        fn variable(&mut self, variable: Variable) -> Value {
+            match variable.id {
+                2083 => Value::Array(vec![Value::Vector([0.0, 0.0, -1.0])]),
+                9275 => Value::Float(20.0),
+                _ => Value::Null,
+            }
+        }
+    }
+    // Mirrors 0x0D07:58: var[9275] * var[2083] + [0, 1, 0]
+    let scaled_and_added = json!({
+        "$": "STU_919FD47C",
+        "m_expression": {
+            "$": "STUConfigVarExpressionData",
+            "m_D99EF254": [0, 1],
+            "m_dynamicVars": [
+                {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 9275},
+                {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 2083}
+            ],
+            "m_opcodes": [8, 0, 8, 1, 25, 6, 0, 6, 1, 6, 0, 58, 23, 0]
+        }
+    });
+    assert_eq!(
+        evaluate(&scaled_and_added, &mut ArrayVars),
+        Ok(Value::Vector([0.0, 1.0, -20.0]))
+    );
+    // Unary negate on PlayScript single-element vector array
+    let negated = json!({
+        "$": "STU_919FD47C",
+        "m_expression": {
+            "$": "STUConfigVarExpressionData",
+            "m_dynamicVars": [
+                {"$": "STUConfigVarDynamic", "m_60DB8F99": 0, "m_identifier": 2083}
+            ],
+            "m_opcodes": [8, 0, 29, 0]
+        }
+    });
+    assert_eq!(
+        evaluate(&negated, &mut ArrayVars),
+        Ok(Value::Vector([-0.0, -0.0, 1.0]))
+    );
+}

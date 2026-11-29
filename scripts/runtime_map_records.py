@@ -43,6 +43,34 @@ def _export_records(
     return RecordCatalog.load(catalog_path, collision_chunks=map_chunks).records
 
 
+def _practice_room_placeables(game_maps, header: dict, raw: Path, ents: Path) -> list[dict]:
+    base, entities = game_maps.read_map(raw, header["map"])
+    stus = game_maps.instance_data(ents, header["index"])
+    out = []
+    for number, (entity, data) in enumerate(zip(entities, stus, strict=True)):
+        if entity["client_id"] != 0:
+            continue
+        graphs = game_maps.graph_vars(data)
+        definition = entity["definition"] & 0xFFFFFFFF
+        flat = base + number
+        if definition in (0x1307, 0x130C, 0x1225):
+            out.append(
+                {
+                    "placeable": flat,
+                    "kind": "restricted_sign",
+                    "rooms": [[0, 0]],
+                    "viewers": [0],
+                }
+            )
+        elif game_maps.ROOM_VISIBILITY_GRAPH in graphs:
+            out.append({"placeable": flat, "kind": "overlay", "rooms": [[0, 0]], "viewers": [0]})
+        elif game_maps.ROOM_BARRIER_GRAPH in graphs:
+            out.append({"placeable": flat, "kind": "barrier", "rooms": [[0, 0]]})
+        elif game_maps.SPAWN_DOOR_GRAPH in graphs:
+            out.append({"placeable": flat, "kind": "door", "rooms": [[0, 0]]})
+    return out
+
+
 def write_maps_and_geometry(
     game: Path,
     version: str,
@@ -52,6 +80,7 @@ def write_maps_and_geometry(
     extracted_maps_path: Path,
     map_06c9_dir: Path,
     out: Path,
+    map_0688_dir: Path | None = None,
 ) -> None:
     """Write game_maps_174.json, collision_keys_174.json, and collision_props_174.json for 0688 + 06C9."""
     from ow174.game import props
@@ -71,6 +100,31 @@ def write_maps_and_geometry(
     defs, models = game_maps.components(xml)
     mode_ids = game_maps.modes(xml)
     english = json.loads(extracted_maps_path.read_text(encoding="utf-8"))
+    if map_0688_dir is not None:
+        p_header = next(
+            (h for h in game_maps.headers(xml) if h.get("map") == (PRACTICE_RANGE.map_guid & 0xFFFFFFFF)),
+            None,
+        )
+        if p_header is not None:
+            p_entry = {"name": game_maps.map_name(p_header, english), "state": p_header["state"]}
+            p_entry.update(
+                game_maps.build_map(
+                    p_header,
+                    map_0688_dir / "raw",
+                    map_0688_dir / "ents",
+                    defs,
+                    mode_ids,
+                    models=models,
+                )
+            )
+            if not p_entry.get("spawns"):
+                p_entry["spawns"] = combined_maps[f"0x{PRACTICE_RANGE.map_guid:016X}"]["spawns"]
+            room_placeables = _practice_room_placeables(
+                game_maps, p_header, map_0688_dir / "raw", map_0688_dir / "ents"
+            )
+            if room_placeables:
+                p_entry["practice_room_placeables"] = room_placeables
+            combined_maps[f"0x{PRACTICE_RANGE.map_guid:016X}"] = p_entry
     j_header = next(
         (h for h in game_maps.headers(xml) if h.get("map") == (JUNKENSTEIN_MAP & 0xFFFFFFFF)),
         None,

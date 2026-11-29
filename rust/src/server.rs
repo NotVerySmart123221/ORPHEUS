@@ -173,7 +173,16 @@ impl Server {
             assets.enable_contact_trace();
         }
         let maps = MapCatalog::load(data.join("game_maps_174.json"))?;
-        let scene = assets.prepare(GameMap::practice_range())?;
+        let practice_map = maps
+            .game_map(
+                crate::game_content::PRACTICE_RANGE_MAP,
+                crate::game_content::PRACTICE_RANGE_MODE,
+                "Practice Range",
+                false,
+                &[1, 0],
+            )
+            .unwrap_or_else(GameMap::practice_range);
+        let scene = assets.prepare(practice_map)?;
         if !scene.movement_ready() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -1086,7 +1095,22 @@ impl Lobby {
                 (&self.assets, &self.collection),
                 |map| {
                     let first = self.first_scene.lock().expect("prepared scene").take();
-                    first.map_or_else(|| self.assets.prepare(map), Ok)
+                    first.map_or_else(
+                        || {
+                            let resolved = self
+                                .maps
+                                .game_map(
+                                    map.map_guid,
+                                    map.mode_guid,
+                                    &map.mode_name,
+                                    map.free_for_all,
+                                    &map.team_sizes,
+                                )
+                                .unwrap_or(map);
+                            self.assets.prepare(resolved)
+                        },
+                        Ok,
+                    )
                 },
                 |message| session.send(message),
             )?;

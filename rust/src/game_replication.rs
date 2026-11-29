@@ -455,6 +455,7 @@ pub(crate) struct WorldDelivery {
     encounter_phases: BTreeMap<u16, u16>,
     encounter_result_queued: bool,
     encounter_outcome_queued: bool,
+    gate_team_sent: Option<i8>,
     select_open: bool,
     viewer_team: u8,
     assembly_choice: Option<u64>,

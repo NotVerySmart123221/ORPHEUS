@@ -231,24 +231,35 @@ impl HurtPose {
                 let impact_y = origin[1] + direction[1] * head.hit.distance;
                 let head_low_y = head.capsule.ends[0][1].min(head.capsule.ends[1][1]);
                 let head_high_y = head.capsule.ends[0][1].max(head.capsule.ends[1][1]);
-                // Point-sphere heads (e.g. Training Bot `lower == upper`) place
-                // the face/visor below sphere center; allow upper ~75% of the head
-                // sphere to beat a wider torso cylinder while keeping chest shots body.
-                let neck_drop = if (head_high_y - head_low_y).abs() <= 1e-4 {
+                // Point-sphere heads (e.g. Training Bot `lower == upper`) overlap
+                // deeply with the upper torso sphere; keep the neck plane near the
+                // top of the torso and only grant a recessed-head front margin when
+                // the head sphere is meaningfully narrower than the torso.
+                let wide_point_head = (head_high_y - head_low_y).abs() <= 1e-4
+                    && head.capsule.radius >= body.capsule.radius * 0.85;
+                let neck_drop = if wide_point_head {
+                    0.35
+                } else if (head_high_y - head_low_y).abs() <= 1e-4 {
                     0.55
                 } else {
                     0.25
                 };
                 let neck_plane = head_low_y - head.capsule.radius * neck_drop;
-                let front_margin = if impact_y >= neck_plane {
-                    (body.capsule.radius - head.capsule.radius).max(0.0) + 0.12
-                } else {
-                    0.0
-                };
-                if head.hit.distance <= body.hit.distance + front_margin {
-                    head
-                } else {
+                if impact_y < neck_plane {
                     body
+                } else {
+                    let recessed_bonus = if head.capsule.radius < body.capsule.radius * 0.85 {
+                        0.12
+                    } else {
+                        0.0
+                    };
+                    let front_margin =
+                        (body.capsule.radius - head.capsule.radius).max(0.0) + recessed_bonus;
+                    if head.hit.distance <= body.hit.distance + front_margin {
+                        head
+                    } else {
+                        body
+                    }
                 }
             }
             (Some(head), None) => head,
@@ -1002,5 +1013,40 @@ mod tests {
             aim_at(1.91).head,
             "head center shot must register as critical headshot"
         );
+    }
+
+    #[test]
+    fn retail_104319_training_bot_upper_torso_stays_body_while_visor_is_head() {
+        let data = serde_json::json!({
+            "version": 1,
+            "bodies": {
+                "0x0400000000001403": {
+                    "body": {"lower": 1.303, "upper": 1.303, "radius": 0.48},
+                    "head": {"lower": 1.909, "upper": 1.909, "radius": 0.44}
+                }
+            }
+        });
+        let catalog = HurtVolumeCatalog::from_json(&data.to_string()).unwrap();
+        let bot = catalog.pose(
+            0x0400_0000_0000_1403,
+            TargetPose {
+                feet: [0.0, 0.0, 8.0],
+                height: 2.0,
+                radius: 0.48,
+                eye: 1.91,
+            },
+            false,
+        );
+        let chest = bot
+            .contact([0.0, 1.65, 0.0], [0.0, 0.0, 1.0], 20.0, 0.0)
+            .unwrap();
+        assert!(
+            !chest.head,
+            "upper torso at Y=1.65m must stay body, not crit"
+        );
+        let visor = bot
+            .contact([0.0, 1.90, 0.0], [0.0, 0.0, 1.0], 20.0, 0.0)
+            .unwrap();
+        assert!(visor.head, "visor at Y=1.90m must crit");
     }
 }

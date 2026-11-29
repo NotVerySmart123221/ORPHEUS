@@ -108,8 +108,16 @@ function Pick-GameExecutableDialog {
     return $Resolved
 }
 
+function Test-FileOlderThan {
+    param([string]$TargetPath, [string]$SourcePath)
+    if (-not (Test-Path -LiteralPath $TargetPath -PathType Leaf)) { return $true }
+    if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) { return $false }
+    return (Get-Item -LiteralPath $TargetPath).LastWriteTimeUtc -lt (Get-Item -LiteralPath $SourcePath).LastWriteTimeUtc
+}
+
 function Resolve-OrBuildRelayDll {
     param([string]$ExplicitRelay)
+    $RelayCpp = Join-Path $RepoRoot "relay\owwfd_relay.cpp"
     if (-not [string]::IsNullOrWhiteSpace($ExplicitRelay)) {
         if (-not (Test-Path -LiteralPath $ExplicitRelay -PathType Leaf)) {
             throw "Relay DLL not found: $ExplicitRelay"
@@ -123,22 +131,25 @@ function Resolve-OrBuildRelayDll {
         return (Resolve-Path -LiteralPath $env:ORPHEUS_RELAY_DLL).Path
     }
     $RepoRelay = Join-Path $RepoRoot "relay\owwfd_relay.dll"
-    if (Test-Path -LiteralPath $RepoRelay -PathType Leaf) {
+    if ((Test-Path -LiteralPath $RepoRelay -PathType Leaf) -and (-not (Test-FileOlderThan $RepoRelay $RelayCpp))) {
         return (Resolve-Path -LiteralPath $RepoRelay).Path
     }
     if (Test-Path -LiteralPath $RelayPathFile -PathType Leaf) {
         $Saved = (Get-Content -LiteralPath $RelayPathFile -Raw).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($Saved) -and (Test-Path -LiteralPath $Saved -PathType Leaf)) {
+        if (-not [string]::IsNullOrWhiteSpace($Saved) -and (Test-Path -LiteralPath $Saved -PathType Leaf) -and (-not (Test-FileOlderThan $Saved $RelayCpp))) {
             return (Resolve-Path -LiteralPath $Saved).Path
         }
     }
     $LocalRelay = Join-Path $OrpheusAppDir "owwfd_relay.dll"
-    if (Test-Path -LiteralPath $LocalRelay -PathType Leaf) {
+    if ((Test-Path -LiteralPath $LocalRelay -PathType Leaf) -and (-not (Test-FileOlderThan $LocalRelay $RelayCpp))) {
         return (Resolve-Path -LiteralPath $LocalRelay).Path
     }
 
-    Write-Host "[relay] owwfd_relay.dll not found; compiling from relay\owwfd_relay.cpp..." -ForegroundColor Yellow
-    $RelayCpp = Join-Path $RepoRoot "relay\owwfd_relay.cpp"
+    if (Test-Path -LiteralPath $LocalRelay -PathType Leaf) {
+        Write-Host "[relay] owwfd_relay.dll is older than relay\owwfd_relay.cpp; recompiling..." -ForegroundColor Yellow
+    } else {
+        Write-Host "[relay] owwfd_relay.dll not found; compiling from relay\owwfd_relay.cpp..." -ForegroundColor Yellow
+    }
     if (-not (Test-Path -LiteralPath $RelayCpp -PathType Leaf)) {
         throw "Cannot find relay source at $RelayCpp"
     }
@@ -417,7 +428,20 @@ try {
     }
 
     $ServerExe = Join-Path $RepoRoot "target\release\orpheus_server.exe"
-    if ((-not $NoBuild) -and (-not (Test-Path -LiteralPath $ServerExe))) {
+    $NeedsServerBuild = -not (Test-Path -LiteralPath $ServerExe)
+    if ((-not $NoBuild) -and (-not $NeedsServerBuild)) {
+        $ServerStamp = (Get-Item -LiteralPath $ServerExe).LastWriteTimeUtc
+        $NewerSource = Get-ChildItem -Path @(
+            (Join-Path $RepoRoot "rust\src"),
+            (Join-Path $RepoRoot "rust\crates"),
+            (Join-Path $RepoRoot "Cargo.toml"),
+            (Join-Path $RepoRoot "Cargo.lock")
+        ) -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $ServerStamp } | Select-Object -First 1
+        if ($NewerSource) {
+            $NeedsServerBuild = $true
+        }
+    }
+    if ((-not $NoBuild) -and $NeedsServerBuild) {
         Write-Host "[2/5] Building release orpheus_server (inspector + lua-mods)..." -ForegroundColor Yellow
         & cargo build --locked --release --features "inspector,lua-mods" --bin orpheus_server
         if ($LASTEXITCODE -ne 0) {
@@ -616,7 +640,7 @@ try {
                 Write-Warning "orpheus_server exited unexpectedly with code $($ServerProc.ExitCode)."
                 break
             }
-            if ([Console]::KeyAvailable) {
+            if ((-not [Console]::IsInputRedirected) -and [Console]::KeyAvailable) {
                 $Line = [Console]::ReadLine()
                 if ($null -ne $Line -and $Line.Trim() -eq "reload") {
                     $ServerProc.StandardInput.WriteLine("reload")

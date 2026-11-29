@@ -357,6 +357,18 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             if !self.machine.held_buttons.contains(&edge.button) {
                 self.machine.held_buttons.push(edge.button);
             }
+            if let Some((_, ts)) = self
+                .machine
+                .button_press_ms
+                .iter_mut()
+                .find(|(b, _)| *b == edge.button)
+            {
+                *ts = self.machine.now_ms;
+            } else {
+                self.machine
+                    .button_press_ms
+                    .push((edge.button, self.machine.now_ms));
+            }
         } else {
             self.machine
                 .held_buttons
@@ -409,7 +421,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         if edge.pressed {
             let mut recheck = Vec::new();
             for condition in &self.graph(id).nodes {
-                if condition.class != "STU_7DEB522D" || !configured(condition, "m_00994FF0") {
+                if condition.class != "STU_7DEB522D"
+                    || (!configured(condition, "m_00994FF0")
+                        && !configured(condition, "m_87F97379"))
+                {
                     continue;
                 }
                 if self.logical_button_id(id, condition, None) != Some(edge.button) {

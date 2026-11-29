@@ -760,7 +760,42 @@ impl Component {
         }
         self.machine.queue_settled_damage_entries(
             &self.graphs,
-            instance,
+            Some(instance),
+            None,
+            message,
+            parameters,
+            HostHealthContext {
+                target_facts: Some(target_facts),
+                ..HostHealthContext::default()
+            },
+        )
+    }
+
+    /// Broadcast a settled-damage message with room-authenticated target facts
+    /// to all active instances on this body (optionally excluding an inhibited
+    /// ultimate-charge graph instance so passive listeners like Doomfist `0x0DDD`
+    /// still receive settled damage).
+    pub fn queue_settled_damage_broadcast(
+        &mut self,
+        exclude: Option<u16>,
+        message: u64,
+        parameters: Variables,
+        target_facts: Arc<HealthTargetFacts>,
+    ) -> Result<usize, InitFault> {
+        if self.halted {
+            return Err(InitFault::Halted);
+        }
+        if !script_expr::valid_entity(target_facts.target)
+            || !parameters.values().any(
+                |value| matches!(value, Value::Entity(entity) if *entity == target_facts.target),
+            )
+        {
+            return Ok(0);
+        }
+        self.machine.queue_settled_damage_entries(
+            &self.graphs,
+            None,
+            exclude,
             message,
             parameters,
             HostHealthContext {

@@ -40,7 +40,8 @@ mod projection;
 mod tests;
 
 pub(crate) use encode::{
-    binding_delta, encounter_countdown_delta, encounter_message_delta, mode_action_delta,
+    binding_delta, encounter_countdown_delta, encounter_message_delta, encounter_states_delta,
+    mode_action_delta,
 };
 #[cfg(test)]
 pub(crate) use projection::uncertain_polled_switch;

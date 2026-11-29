@@ -21,7 +21,8 @@ use crate::{
     script_init::{self, InitFault, Site, World},
     script_snapshot_wire::{
         COUNTDOWN_STATES, COUNTDOWN_VAR, CountdownFrame, ProjectedSnapshot, SceneProjection,
-        SnapshotEncoder, encounter_countdown_delta, encounter_message_delta, mode_action_delta,
+        SnapshotEncoder, encounter_countdown_delta, encounter_message_delta,
+        encounter_states_delta, mode_action_delta,
     },
     script_wire::{Value, Variables},
     world::{Component as WireComponent, ComponentValue, GAME_MODE_ENTITY},
@@ -354,6 +355,24 @@ impl World for EncounterWorld<'_> {
             self.bodies.queue_enemy_result(parameters);
             return true;
         }
+        // Defeat / gate-breach broadcast (`0x06AE`, e.g. from `0x0CDD:1`): deliver to
+        // both the Castle Gate (`0x0CA7` hides the destroyed gate via `STU_33A46033`)
+        // and Team 0 defenders (`0x0CA5`).
+        if site.entity == GAME_MODE_ENTITY && message == 0x0240_0000_0000_06ae {
+            self.bodies
+                .queue_scene_message(crate::script_enemy::SceneMessage {
+                    target: self.gate.entity,
+                    message,
+                    parameters: parameters.clone(),
+                });
+            let _ = self.bodies.queue_defender_message(DefenderMessage {
+                target: None,
+                source: site.entity,
+                message,
+                parameters: parameters.clone(),
+            });
+            return true;
+        }
         site.entity == GAME_MODE_ENTITY
             && parameters.is_empty()
             && DefenderMessage::authored(site, message)
@@ -503,7 +522,21 @@ impl World for EncounterWorld<'_> {
             return None;
         }
         Some(if player_query {
-            vec![player_entity(0)]
+            let mut players: Vec<u32> = self
+                .bodies
+                .players_by_wire
+                .iter()
+                .filter_map(|(&wire, &entity)| {
+                    let state = self.bodies.world.get::<super::PlayerBodyState>(entity)?;
+                    (state.team == 0 && state.alive()).then_some(wire)
+                })
+                .collect();
+            if players.is_empty() {
+                vec![player_entity(0)]
+            } else {
+                players.sort_unstable();
+                players
+            }
         } else {
             self.bodies
                 .bodies()
@@ -1081,7 +1114,7 @@ impl RoomSimulation {
     pub(crate) fn encounter_phase_wire(
         &self,
         delivered: &std::collections::BTreeMap<u16, u16>,
-    ) -> io::Result<Option<(u16, u16, BitWriter)>> {
+    ) -> io::Result<Option<(std::collections::BTreeMap<u16, u16>, BitWriter)>> {
         let Some(encounter) = self.encounter_component() else {
             return Ok(None);
         };
@@ -1097,37 +1130,130 @@ impl RoomSimulation {
             .graphs
             .graph(instance.graph)
             .ok_or_else(|| invalid("missing Junkenstein encounter graph"))?;
-        // These are authored persistent sends, not the notification graph's
-        // server-side receivers. The client-only HUD listens to the sends.
-        for (&raw, state) in &instance.states {
-            if !state.active
-                || !matches!(
-                    state.kind,
-                    script_init::StateKind::PersistentSend(
-                        0x0240_0000_0000_0694 | 0x0240_0000_0000_06a8
-                    )
-                )
-                || delivered.get(&raw) == Some(&state.activation)
+        // Replicate both activations AND deactivations for all networked
+        // `PersistentSend` states on `0x0C8C` (except `POST_MATCH_PHASE`, which
+        // `encounter_post_match_wire` sends with winner/score variables). Sending
+        // deactivations prevents transient states like pre-match `0x06AF` (`raw=25`
+        // HUD hide) and `0x0692` (`raw=4` assembly) from latching ON for the whole match.
+        let mut transitions = Vec::new();
+        let mut next_delivered = delivered.clone();
+        let mut entity_vars = Variables::new();
+        let mut instance_vars = Variables::new();
+        let remote_positions = graph.remote_positions();
+        let is_eligible_node = |raw: u16| -> Option<&crate::script_graph::Node> {
+            let node = graph.state(usize::from(raw))?;
+            if node.class != "STU_38EE1100"
+                || !node.is_networked()
+                || !remote_positions.contains(&node.pos)
+                || !codecs
+                    .codec(&node.class)
+                    .is_some_and(|codec| codec.projected())
             {
+                return None;
+            }
+            Some(node)
+        };
+        for (&raw, state) in &instance.states {
+            let script_init::StateKind::PersistentSend(message) = state.kind else {
+                continue;
+            };
+            if message == POST_MATCH_PHASE {
                 continue;
             }
-            let payload = encounter_message_delta(
-                graph,
-                codecs,
-                (ENCOUNTER_INSTANCE, None),
-                raw,
-                &Variables::new(),
-                Variables::new(),
-            )
-            .map_err(invalid)?;
-            return Ok(Some((raw, state.activation, payload)));
+            let Some(node) = is_eligible_node(raw) else {
+                continue;
+            };
+            if state.active {
+                if delivered.get(&raw) != Some(&state.activation) {
+                    transitions.push((raw, true));
+                    next_delivered.insert(raw, state.activation);
+                    for sync in node
+                        .field("m_8BF03679")
+                        .or_else(|| node.field("m_BF5B22B7"))
+                        .and_then(|v| v.as_array())
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(guid) = sync
+                            .get("m_0D09D2D9")
+                            .and_then(crate::script_graph::asset_guid)
+                        {
+                            let var_id = (guid & 0xffff) as u32;
+                            let is_instance =
+                                sync.get("m_56341592").and_then(|v| v.as_u64()) == Some(1);
+                            if is_instance {
+                                if let Some(val) = instance.variables.get(&var_id) {
+                                    instance_vars.insert(var_id, val.clone());
+                                }
+                            } else if let Some(val) = snapshot.variables.get(&var_id) {
+                                entity_vars.insert(var_id, val.clone());
+                            }
+                        }
+                    }
+                }
+            } else if next_delivered.remove(&raw).is_some() {
+                transitions.push((raw, false));
+            }
         }
-        Ok(None)
+        for &raw in delivered.keys() {
+            if !instance.states.contains_key(&raw) && is_eligible_node(raw).is_some() {
+                next_delivered.remove(&raw);
+                transitions.push((raw, false));
+            }
+        }
+        if transitions.is_empty() {
+            return Ok(None);
+        }
+        let payload = encounter_states_delta(
+            graph,
+            codecs,
+            (ENCOUNTER_INSTANCE, None),
+            &transitions,
+            &entity_vars,
+            instance_vars,
+        )
+        .map_err(invalid)?;
+        Ok(Some((next_delivered, payload)))
     }
 
     pub(crate) fn encounter_active(&self) -> bool {
         self.encounter_component()
             .is_some_and(|encounter| encounter.result_action.is_none())
+    }
+
+    pub(crate) fn encounter_ended(&self) -> bool {
+        self.encounter_component()
+            .is_some_and(|encounter| encounter.result_action.is_some())
+    }
+
+    pub(crate) fn gate_team_entity(&self) -> Option<(u32, i8)> {
+        let gate = self.gate_component()?;
+        let team = gate.runtime.as_ref()?.state.team?;
+        Some((gate.definition.entity, team))
+    }
+
+    /// Resolve a Team 0 player spawn pose data-driven from `0x0C8C` var `8364`
+    /// (`0x0D60000000000310`) via `SpawnAnchors`.
+    pub(crate) fn junkenstein_spawn_for_slot(&self, slot: usize) -> Option<([f64; 3], f64)> {
+        let gate = self.gate_component()?;
+        let tag = self
+            .encounter_component()
+            .and_then(|encounter| encounter.script.snapshot())
+            .and_then(|snapshot| snapshot.variables.get(&8364))
+            .and_then(|value| match value {
+                Value::Asset(guid) if *guid != 0 => Some(*guid),
+                _ => None,
+            })
+            .unwrap_or(0x0d60_0000_0000_0310);
+        let targets = gate.anchors.targets(tag)?;
+        if targets.is_empty() {
+            return None;
+        }
+        let anchor_id = targets[slot % targets.len()];
+        let position = gate.anchors.position(anchor_id)?;
+        let forward = gate.anchors.forward(anchor_id).unwrap_or([0.0, 0.0, -1.0]);
+        let yaw = forward[0].atan2(forward[2]).to_degrees();
+        Some((position, yaw))
     }
 
     pub(crate) fn encounter_match_result(&self) -> Option<WireComponent> {
@@ -1526,6 +1652,7 @@ impl RoomSimulation {
                 .variables
                 .clone(),
         );
+        let was_ended = encounter.result_action.is_some();
         let mut world = EncounterWorld {
             graphs: &encounter.graphs,
             mode: encounter.mode,
@@ -1549,8 +1676,21 @@ impl RoomSimulation {
             difficulty: encounter.difficulty,
         };
         encounter.script.advance_frame(frame, &mut world)?;
-        // E10: publish mode variables, boss pause, and derived ECS projections.
+        // E10: publish mode variables, boss pause, match winner, and derived ECS projections.
         let mode = encounter.script.snapshot().ok_or(InitFault::Halted)?;
+        let newly_ended_winner = (!was_ended && encounter.result_action.is_some()).then(|| {
+            mode.instances
+                .get(&ENCOUNTER_INSTANCE)
+                .and_then(|instance| instance.variables.get(&7525))
+                .and_then(|value| match value {
+                    Value::Integer(winner) => u8::try_from(*winner).ok(),
+                    _ => None,
+                })
+                .unwrap_or(1)
+        });
+        if let Some(winner) = newly_ended_winner {
+            self.pending_match_winner = Some(winner);
+        }
         self.set_mode_variables(Arc::new(mode.variables.clone()));
         let boss_pause = mode.boss_pause_active();
         self.set_mode_boss_pause(boss_pause);

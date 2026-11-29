@@ -19,6 +19,8 @@ struct Impact {
     slam_damage: Option<f64>,
     first_velocity: Option<[f64; 2]>,
     target_scale: Option<f64>,
+    caster_max_total_health: f64,
+    caster_shields_created_stat: f64,
 }
 
 #[test]
@@ -38,6 +40,16 @@ fn prepared_doomfist_rocket_punch_hits_a_room_bot() {
         impact.max_forward_displacement > 0.2,
         "target moved {} m along punch",
         impact.max_forward_displacement
+    );
+    assert!(
+        impact.caster_max_total_health > 250.0,
+        "Doomfist passive (The Best Defense) should grant temporary shields on Rocket Punch hit, peak health={}",
+        impact.caster_max_total_health
+    );
+    assert!(
+        impact.caster_shields_created_stat >= 30.0,
+        "Doomfist Shields Created stat (0x0520) should be recorded via STU_CEBDAF17, got {}",
+        impact.caster_shields_created_stat
     );
 }
 
@@ -276,6 +288,9 @@ fn exercise(trial: Trial) -> Impact {
             }
         }
         let caster_pos = player.mover.pose().position;
+        impact.caster_max_total_health = impact
+            .caster_max_total_health
+            .max(player.vitals().map_or(0.0, |vitals| vitals.total()));
         if graph == 0x0dd8 && impact.target_scale.is_none() {
             if let Some(scale) = runtime.encoder().graphs.mode_ruleset_value(
                 crate::game_content::PRACTICE_RANGE_MODE,
@@ -331,9 +346,18 @@ fn exercise(trial: Trial) -> Impact {
         }
     }
     impact.health_after = scene.simulation().body_healths().unwrap()[&target];
+    impact.caster_shields_created_stat = scene
+        .simulation_mut()
+        .scoreboard_mut()
+        .player(OWNER)
+        .map(|board| board.stats.value(0x0860_0000_0000_0520))
+        .unwrap_or(0.0);
     eprintln!(
-        "radial/up velocity {:?}, scale {:?}",
-        impact.first_velocity, impact.target_scale
+        "radial/up velocity {:?}, scale {:?}, caster_peak_hp={:.1}, shields_created_stat={:.1}",
+        impact.first_velocity,
+        impact.target_scale,
+        impact.caster_max_total_health,
+        impact.caster_shields_created_stat
     );
     eprintln!(
         "graph {graph:04X} hits {:?}, hp {} -> {}, rise {:.3} m, forward {:.3} m",

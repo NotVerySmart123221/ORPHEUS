@@ -516,6 +516,47 @@ impl SceneAssets {
                 settings.decel_ground_base,
             )
         });
+        let practice_target_setup = map.hero_target_spawn.and_then(|spawn| {
+            const TRACER: u64 = 0x02E0_0000_0000_0003;
+            let mut heroes: Vec<_> = self
+                .heroes
+                .heroes()
+                .map(|hero| {
+                    (
+                        hero.guid,
+                        hero.body,
+                        hero.name.clone(),
+                        self.pools.body_pools(hero.guid),
+                    )
+                })
+                .collect();
+            heroes.sort_by_key(|(guid, ..)| (*guid != TRACER, *guid));
+            let (hero, body, name, pools) = heroes.first()?.clone();
+            let entity = bots
+                .iter()
+                .map(|bot| bot.entity)
+                .max()
+                .unwrap_or(crate::game_bots::BOT_ENTITY.saturating_sub(1))
+                .saturating_add(1);
+            let settings = self.movers.for_body(Some(body));
+            let walk = crate::game_bots::BotWalk::from_mover(
+                settings.run_forward,
+                settings.accel_ground,
+                settings.decel_ground_base,
+            );
+            bots.push(crate::game_bots::Bot::practice_target(
+                entity,
+                hero,
+                body,
+                name,
+                pools.total(),
+                spawn.position,
+                spawn.yaw,
+                walk,
+                0,
+            ));
+            Some((entity, spawn.position, spawn.yaw, heroes))
+        });
         let scripted_bots = bots
             .iter()
             .filter(|bot| self.graphs.entity_body(bot.spawn.body).is_some())
@@ -601,6 +642,9 @@ impl SceneAssets {
         );
         let junkenstein_anchors = Arc::new(junkenstein_anchors);
         let mut simulation = RoomSimulation::new(bots).map_err(io::Error::other)?;
+        if let Some((entity, position, yaw, heroes)) = practice_target_setup {
+            simulation.set_practice_target_bot(entity, position, yaw, heroes);
+        }
         simulation.set_free_for_all(map.free_for_all);
         simulation.load_bot_target_tags(&self.graphs);
         simulation.set_combat_voice(Arc::clone(&self.combat_voice));

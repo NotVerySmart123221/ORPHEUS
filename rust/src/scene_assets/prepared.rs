@@ -206,6 +206,7 @@ impl PreparedScene {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn player_spawn_mover(&self, body: u64, team: u8) -> io::Result<Mover> {
         let slot = self.custom_slot.map_or(0, |slot| slot as usize);
         self.player_spawn_mover_for_slot(body, team, slot)
@@ -217,9 +218,13 @@ impl PreparedScene {
         team: u8,
         slot: usize,
     ) -> io::Result<Mover> {
-        let (position, yaw) = self
-            .map
-            .spawn_for_stage(
+        let (position, yaw) = if team == 0 {
+            self.simulation.junkenstein_spawn_for_slot(slot)
+        } else {
+            None
+        }
+        .or_else(|| {
+            self.map.spawn_for_stage(
                 team,
                 slot,
                 self.payload_round()
@@ -228,7 +233,8 @@ impl PreparedScene {
                     .or_else(|| self.control_round().map(|round| round.stage()))
                     .unwrap_or(0),
             )
-            .ok_or_else(|| invalid("no spawn for the selected hero"))?;
+        })
+        .ok_or_else(|| invalid("no spawn for the selected hero"))?;
         let yaw = (yaw * 65536.0 / 360.0).round_ties_even() as i32;
         self.player_spawn_mover_at(body, team, position, yaw)
     }
@@ -390,6 +396,24 @@ impl PreparedScene {
 
     pub(crate) fn has_objective_presenter(&self) -> bool {
         self.objective_presentation().is_some()
+    }
+
+    pub(crate) fn practice_barriers(&self) -> &[crate::room_primitives::BarrierEntry] {
+        &self.map.practice_barriers
+    }
+
+    pub(crate) fn practice_health_packs(&self) -> &[u32] {
+        &self.map.practice_health_packs
+    }
+
+    pub(crate) fn practice_presentation(
+        &self,
+    ) -> Option<(&GraphStore, &crate::script_codecs::CodecTable)> {
+        self.simulation.script_graphs_and_codecs()
+    }
+
+    pub(crate) fn player_in_spawn_room(&self, body: u32) -> bool {
+        self.simulation.player_in_spawn_room(body)
     }
 
     pub(crate) fn objective_presentation(
@@ -591,7 +615,7 @@ impl PreparedScene {
     pub(crate) fn encounter_phase_wire(
         &self,
         delivered: &std::collections::BTreeMap<u16, u16>,
-    ) -> io::Result<Option<(u16, u16, BitWriter)>> {
+    ) -> io::Result<Option<(std::collections::BTreeMap<u16, u16>, BitWriter)>> {
         self.simulation.encounter_phase_wire(delivered)
     }
 

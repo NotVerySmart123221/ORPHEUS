@@ -187,22 +187,29 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         )
         use(rk_dir / "resource_keys_174.json")
 
+    map_0688 = None
     map_06c9 = None
     if need_geo or need_junkenstein_files:
         map_project = ROOT / "scripts/tools/map_entities/MapEntities.csproj"
+        map_schema = variant([map_project, *map_project.parent.glob("*.cs")])
+        if need_geo:
+            def export_map_0688(out):
+                helper = sdk_tool(map_project, scratch, tool.parent)
+                subprocess.run([*helper, str(game), "0688", str(out)], check=True)
+            map_0688 = checkpoint(raw / f"map-0688-{map_schema}", export_map_0688)
         def export_map_06c9(out):
             helper = sdk_tool(map_project, scratch, tool.parent)
             subprocess.run([*helper, str(game), "06C9", str(out)], check=True)
-        map_schema = variant([map_project, *map_project.parent.glob("*.cs")])
         map_06c9 = checkpoint(raw / f"map-06C9-{map_schema}", export_map_06c9)
 
     if need_geo:
         def geometry(out):
             helper = sdk_tool(ROOT / "scripts/tools/casc_records/CascRecords.csproj", scratch, tool.parent)
             write_maps_and_geometry(
-                game, VERSION, selected, helper, xml, data / "extracted_maps.json", map_06c9, out
+                game, VERSION, selected, helper, xml, data / "extracted_maps.json", map_06c9, out,
+                map_0688_dir=map_0688,
             )
-        geo = checkpoint(raw / "practice-and-junkenstein-maps-v2", geometry)
+        geo = checkpoint(raw / "practice-and-junkenstein-maps-v3", geometry)
         for name in geo_names:
             use(geo / name)
 
@@ -219,8 +226,55 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
                        "0688", "06C9", "--game", str(game)]
             for flags in ([], ["--ray-geometry"]):
                 subprocess.run(command + flags, env=env, check=True)
+            sys.path.insert(0, str(reference / "src"))
+            from ow174.game import collision as col_mod, props as props_mod
+            from ow174.game.casc import Storage as CascStorage
+            import struct as _struct
+            os.environ["ORPHEUS_RUNTIME_DIR"] = str(workspace)
+            pdata = json.loads((workspace / "data/collision_props_174.json").read_text(encoding="utf-8"))
+            storage = CascStorage(game)
+            for col_file in (workspace / "collision").glob("*.col"):
+                is_ray = col_file.name.endswith(".rays.col")
+                category = col_mod.ALL_CATEGORIES if is_ray else col_mod.MOVER
+                map_hex = col_file.name.split(".")[0]
+                map_guid = 0x0800000000000000 | int(map_hex, 16)
+                blob = col_file.read_bytes()
+                header = col_mod.unpack(blob)[0]
+                payload_offset = 16 + _struct.unpack_from("<I", blob, 12)[0]
+                placement_rec = pdata["maps"].get(f"0x{map_guid:016X}")
+                if placement_rec is None:
+                    continue
+                placed = props_mod.placements(storage.read_record(placement_rec))
+                seen_models: dict[str, int] = {}
+                breakable_map: dict[str, list[int]] = {}
+                for def_guid, _, _, _, _ in placed:
+                    mkey = pdata["defs"].get(f"0x{def_guid:016X}")
+                    if mkey is None or mkey in seen_models:
+                        continue
+                    mbytes = storage.read_record(pdata["models"][mkey])
+                    shapes = props_mod.model_shapes(mbytes, category)
+                    if not shapes:
+                        continue
+                    midx = len(seen_models)
+                    seen_models[mkey] = midx
+                    slots = []
+                    slot = 0
+                    for stu, wrapper, shape, holder, _ in props_mod._model_shape_descriptors(mbytes):
+                        if not props_mod.static_part(stu, wrapper, holder):
+                            continue
+                        if props_mod._shape_geometry(stu, shape, holder, category) is None:
+                            continue
+                        if props_mod._byte(stu, stu.fields[wrapper], props_mod.MOTION, 0) == 2:
+                            slots.append(slot)
+                        slot += 1
+                    if slots:
+                        breakable_map[str(midx)] = slots
+                if breakable_map:
+                    header["breakable_model_shapes"] = breakable_map
+                    text = json.dumps(header, sort_keys=True).encode()
+                    col_file.write_bytes(col_mod.MAGIC + _struct.pack("<II", col_mod.VERSION, len(text)) + text + blob[payload_offset:])
             (workspace / "collision").rename(out)
-        local = checkpoint(raw / f"collision-v3-{variant(inputs.values())}", collision)
+        local = checkpoint(raw / f"collision-v4-{variant(inputs.values())}", collision)
         for file in caches:
             if not file.is_file():
                 link_input(local / file.name, file)
@@ -357,7 +411,8 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         enums = extract_game_graphs.EnumTables(owlib / "TankLib/STU/Types")
         added = set()
         if not statuses:
-            roots = read_status_roots(data / STATUS_SCRIPTS)
+            practice_roots = {0x0D62, 0x01CE, 0x0216, 0x0217, 0x0046, 0x265F, 0x298B, 0x26F8}
+            roots = sorted(set(read_status_roots(data / STATUS_SCRIPTS)) | practice_roots)
             known = {row["index"] for row in graph["graphs"]}
             edges = {}
             rows = import_graph_dependencies(roots, xml / "01B", enums, extract_game_graphs, known, edges)

@@ -366,7 +366,7 @@ fn shared_flashbang_velocity_action_contract() {
         (relocated, 0.0, 1.5, 1, true, true),
         (relocated, 1.0, 3.0, 1, true, false),
         (relocated, 0.0, -1.0, 1, true, false),
-        (relocated, 0.0, 3.0, 0, true, false),
+        (relocated, 0.0, 3.0, 0, true, true),
         (relocated, 0.0, 3.0, 1, false, false),
     ] {
         let mut graph = fixture["graph"].clone();
@@ -441,21 +441,11 @@ fn shared_flashbang_velocity_action_contract() {
         )
         .unwrap();
         let snapshot = component.snapshot().unwrap();
-        if selector == 0 {
-            assert!(matches!(
-                snapshot.diagnostics.as_slice(),
-                [diagnostic]
-                    if diagnostic.site == site
-                        && diagnostic.issue
-                            == script_init::Issue::UnsupportedAction("STU_FF3471E9".into())
-            ));
-        } else {
-            assert!(
-                snapshot.initialization_complete(),
-                "{:?}",
-                snapshot.diagnostics
-            );
-        }
+        assert!(
+            snapshot.initialization_complete(),
+            "{:?}",
+            snapshot.diagnostics
+        );
         assert_eq!(
             snapshot.variables.get(&900),
             accepted.then_some(&Value::Bool(true))
@@ -463,7 +453,18 @@ fn shared_flashbang_velocity_action_contract() {
         assert_eq!(
             world.control_records.velocity_changes,
             if accepted {
-                vec![(active_frame, VelocityChange::HorizontalCap(high))]
+                vec![(
+                    active_frame,
+                    if selector == 0 {
+                        VelocityChange::ClampAxisSpeed {
+                            axis: crate::script_init::VelocityAxis::All,
+                            min: low,
+                            max: high,
+                        }
+                    } else {
+                        VelocityChange::HorizontalCap(high)
+                    },
+                )]
             } else {
                 vec![]
             }

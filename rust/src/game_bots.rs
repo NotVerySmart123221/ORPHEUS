@@ -428,6 +428,8 @@ pub struct Bot {
     velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
     combat_motion_tick: Option<u32>,
     anchor_return: Option<[f64; 3]>,
+    rejoin_retry_tick: u32,
+    rejoin_failures: u8,
     ally_separation: [f64; 2],
 }
 
@@ -490,6 +492,38 @@ impl Bot {
                 initial_index: 0,
             }),
             BotWalk::default(),
+        );
+        bot.records_from = Some(tick.saturating_add(1));
+        bot
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn practice_target(
+        entity: u32,
+        hero: u64,
+        body: u64,
+        name: String,
+        health: f64,
+        position: [f64; 3],
+        yaw: f64,
+        walk: BotWalk,
+        tick: u32,
+    ) -> Self {
+        let mut bot = Self::new(
+            entity,
+            Arc::new(BotSpawn {
+                hero,
+                body,
+                name,
+                team: 1,
+                health,
+                position,
+                yaw: s16((yaw * 65536.0 / 360.0).round_ties_even()) as i32,
+                placement_graphs: Vec::new(),
+                route: Vec::new(),
+                initial_index: 0,
+            }),
+            walk,
         );
         bot.records_from = Some(tick.saturating_add(1));
         bot
@@ -609,6 +643,8 @@ impl Bot {
             velocity_changes: Vec::new(),
             combat_motion_tick: None,
             anchor_return: None,
+            rejoin_retry_tick: 0,
+            rejoin_failures: 0,
             ally_separation: [0.0; 2],
             spawn,
         }
@@ -1253,6 +1289,8 @@ impl Bot {
         self.walk_route = None;
         self.patrol_rejoin = None;
         self.anchor_return = None;
+        self.rejoin_retry_tick = 0;
+        self.rejoin_failures = 0;
         self.ally_separation = [0.0; 2];
         self.movement_blockers = None;
         self.clear_velocity_changes();
@@ -1368,16 +1406,22 @@ impl Bot {
     }
 
     pub(crate) fn clear_script_velocity_changes(&mut self) {
-        self.velocity_changes
-            .retain(|(_, change)| matches!(change, VelocityChange::Impulse(_)));
+        self.velocity_changes.retain(|(_, change)| {
+            matches!(
+                change,
+                VelocityChange::Impulse(_) | VelocityChange::SetVelocity(_)
+            )
+        });
     }
 
     pub(crate) fn has_combat_motion(&self) -> bool {
         self.combat_motion_tick.is_some()
-            || self
-                .velocity_changes
-                .iter()
-                .any(|(_, change)| matches!(change, VelocityChange::Impulse(_)))
+            || self.velocity_changes.iter().any(|(_, change)| {
+                matches!(
+                    change,
+                    VelocityChange::Impulse(_) | VelocityChange::SetVelocity(_)
+                )
+            })
     }
 
     pub(crate) fn has_collision(&self) -> bool {
@@ -1404,8 +1448,10 @@ impl Bot {
             if due <= tick {
                 let before = velocity;
                 change.apply(&mut velocity);
-                applied_impulse |=
-                    matches!(change, VelocityChange::Impulse(_)) && before != velocity;
+                applied_impulse |= matches!(
+                    change,
+                    VelocityChange::Impulse(_) | VelocityChange::SetVelocity(_)
+                ) && before != velocity;
                 false
             } else {
                 true
@@ -1692,18 +1738,27 @@ impl Bot {
                     return;
                 };
                 if planar_distance(self.position, destination) > ARRIVED {
+                    if tick < self.rejoin_retry_tick {
+                        return;
+                    }
                     if let PathQuery::Found(path) = plan(self.position, destination) {
+                        self.rejoin_failures = 0;
+                        self.rejoin_retry_tick = tick.saturating_add(16);
                         self.waypoints = path.into_iter().skip(1).collect();
                         self.target = Some(self.waypoints.pop_front().unwrap_or(destination));
                         self.start = self.position;
                         self.keys = true;
                         self.turning = 0.0;
-                    } else if self.collision.is_none() {
-                        self.waypoints.clear();
-                        self.target = Some(destination);
-                        self.start = self.position;
-                        self.keys = true;
-                        self.turning = 0.0;
+                    } else {
+                        self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
+                        self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
+                        if self.collision.is_none() {
+                            self.waypoints.clear();
+                            self.target = Some(destination);
+                            self.start = self.position;
+                            self.keys = true;
+                            self.turning = 0.0;
+                        }
                     }
                 }
             }
@@ -1712,12 +1767,22 @@ impl Bot {
         let Some(destination) = self.patrol_rejoin.take() else {
             return;
         };
+        if tick < self.rejoin_retry_tick {
+            self.patrol_rejoin = Some(destination);
+            return;
+        }
         if let PathQuery::Found(path) = plan(self.position, destination) {
+            self.rejoin_failures = 0;
+            self.rejoin_retry_tick = tick.saturating_add(16);
             self.waypoints = path.into_iter().skip(1).collect();
             self.target = Some(self.waypoints.pop_front().unwrap_or(destination));
             self.start = self.position;
             self.keys = true;
             self.turning = 0.0;
+        } else {
+            self.patrol_rejoin = Some(destination);
+            self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
+            self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
         }
     }
 
@@ -3332,4 +3397,44 @@ fn same_tick_helix_impulses_merge_without_stacking() {
     assert!(bot.step_combat_motion(12, &settings, &mut floor));
     assert!(bot.velocity[0] <= 4.0 + 1.0e-4, "{:?}", bot.velocity);
     assert!(bot.velocity[1] <= 6.0 + 1.0e-4, "{:?}", bot.velocity);
+}
+
+#[test]
+fn combat_motion_applies_status_set_velocity_and_rejoin_backs_off() {
+    let mut bot = tests::walker([0.0, 0.0, 10.0]);
+    let settings = MoverSettings::default();
+    let mut floor = |_, _, top, bottom| (bottom <= 0.0 && 0.0 <= top).then_some(0.0);
+    bot.attach_collision(
+        &settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        0x08,
+        floor,
+    );
+    bot.queue_status_velocity_changes(vec![(12, VelocityChange::SetVelocity([0.0, 1.0, -20.0]))]);
+    assert!(bot.has_combat_motion());
+    bot.clear_script_velocity_changes();
+    assert!(bot.has_combat_motion());
+    assert!(bot.step_combat_motion(12, &settings, &mut floor));
+    assert!(
+        bot.position[2] < 10.0 - 0.1,
+        "SetVelocity knockback should move bot along -Z, got {:?}",
+        bot.position
+    );
+
+    // Failed patrol rejoin must exponentially back off instead of running A* every tick.
+    bot.clear_velocity_changes();
+    bot.velocity = [0.0; 3];
+    let mut queries = 0usize;
+    bot.position = [4.0, 0.0, 10.0];
+    bot.walk_route = None;
+    for tick in 100..165 {
+        bot.rejoin_patrol(tick, |_, _| {
+            queries += 1;
+            PathQuery::NoPath
+        });
+    }
+    assert_eq!(
+        queries, 2,
+        "rejoin_patrol should exponentially back off after NoPath"
+    );
 }

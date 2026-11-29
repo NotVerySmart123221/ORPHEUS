@@ -4233,6 +4233,7 @@ fn spatial_frame_honors_weapon_terrain_category() {
             target,
             RoomScriptTarget {
                 entity: Entity::from_raw(target),
+                hero: 0,
                 model: None,
                 controller: None,
                 candidate_index: Some(0),
@@ -5300,4 +5301,75 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
         retired_after_owner_retire
     );
     assert!(room.room_pets.contains_key(&other_pet));
+}
+
+#[test]
+#[ignore = "requires local 104319 runtime via ORPHEUS_RUNTIME_DIR"]
+fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
+    let runtime = std::env::var_os("ORPHEUS_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .expect("ORPHEUS_RUNTIME_DIR");
+    let assets = crate::scene_assets::SceneAssets::load(&runtime).unwrap();
+    let maps =
+        crate::game_content::MapCatalog::load(runtime.join("data/game_maps_174.json")).unwrap();
+    let map = maps
+        .game_map(
+            crate::game_content::PRACTICE_RANGE_MAP,
+            crate::game_content::PRACTICE_RANGE_MODE,
+            "Practice Range",
+            false,
+            &[1, 0],
+        )
+        .unwrap();
+    assert!(!map.practice_barriers.is_empty());
+    assert_eq!(map.practice_health_packs.len(), 4);
+    assert!(map.hero_target_spawn.is_some());
+
+    let mut scene = assets.prepare(map).unwrap();
+    assert!(scene.test_combat_rays().has_breakables());
+
+    let (graphs, codecs) = scene.practice_presentation().unwrap();
+    let encoder = crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs);
+    for (idx, &placeable) in scene.practice_health_packs().iter().enumerate() {
+        let mega = idx % 2 == 0;
+        let snap =
+            crate::pvp_mode::presentation::health_pack(graphs, placeable, mega, true, 1.0).unwrap();
+        assert!(encoder.full(&snap).unwrap().bit_len() > 0);
+        let cd = crate::pvp_mode::presentation::health_pack(graphs, placeable, mega, false, 0.4)
+            .unwrap();
+        assert!(encoder.full(&cd).unwrap().bit_len() > 0);
+    }
+    let console = crate::pvp_mode::presentation::practice_target_console(graphs, 267).unwrap();
+    assert!(encoder.full(&console).unwrap().bit_len() > 0);
+    let pedestal = crate::pvp_mode::presentation::practice_target_pedestal(graphs, 586).unwrap();
+    assert!(encoder.full(&pedestal).unwrap().bit_len() > 0);
+    for entry in scene.practice_barriers() {
+        let snap = if entry.kind == crate::room_primitives::BarrierKind::Door {
+            crate::pvp_mode::presentation::door(
+                graphs,
+                entry,
+                &crate::room_primitives::DoorState {
+                    pose: crate::room_primitives::DoorPose::Open,
+                    states: std::collections::BTreeSet::new(),
+                    starts_at: 0.0,
+                    ends_at: 0.0,
+                    timed: false,
+                    debris_played: false,
+                },
+                0.0,
+            )
+            .unwrap()
+        } else {
+            crate::pvp_mode::presentation::room_visual(graphs, entry, 0).unwrap()
+        };
+        assert!(encoder.full(&snap).unwrap().bit_len() > 0);
+    }
+
+    let sim = scene.simulation_mut();
+    let target_pos = sim.practice_target_bot.as_ref().unwrap().position;
+    let initial_entity = sim.practice_target_bot.as_ref().unwrap().entity;
+    sim.try_cycle_practice_target_bot(target_pos, 100);
+    let next_entity = sim.practice_target_bot.as_ref().unwrap().entity;
+    assert_ne!(initial_entity, next_entity);
+    assert!(!sim.take_created().is_empty());
 }

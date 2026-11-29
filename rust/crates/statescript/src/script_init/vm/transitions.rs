@@ -236,7 +236,39 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                             .expect("recall history state");
                         self.tick_recall_history(key, node)?;
                     }
-                    Some(StateKind::BallRoll { .. }) => {}
+                    Some(StateKind::BallRoll { fireball }) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("ball roll state");
+                        let site = self.site(id, node);
+                        let min_speed = self
+                            .evaluate(id, node, field(&node.fields, "m_2A9D4545"), None)
+                            .and_then(|v| {
+                                let f = script_expr::to_float(&v);
+                                (f.is_finite() && f > 0.0).then_some(f)
+                            })
+                            .unwrap_or(5.0);
+                        let touching = self
+                            .world
+                            .movement_sample(site)
+                            .is_some_and(|sample| (sample.flags & 0x20) != 0);
+                        let speed = match self.world.entity_velocity(site.entity) {
+                            script_expr::VelocityQuery::Present(v) => v[0].hypot(v[2]),
+                            _ => 0.0,
+                        };
+                        let wall_hit = touching && speed >= min_speed;
+                        if wall_hit && !fireball {
+                            if let Some(state) = self.state_mut(key) {
+                                state.kind = StateKind::BallRoll { fireball: true };
+                            }
+                            self.follow(id, node, "m_3AF0D54C", Some(key), 0)?;
+                        } else if !touching && fireball {
+                            if let Some(state) = self.state_mut(key) {
+                                state.kind = StateKind::BallRoll { fireball: false };
+                            }
+                        }
+                    }
                     Some(StateKind::HitTracker { .. }) => {
                         let node = self
                             .graph(id)

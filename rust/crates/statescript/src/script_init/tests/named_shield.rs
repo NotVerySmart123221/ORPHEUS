@@ -162,8 +162,8 @@ fn named_owner_shield_uses_the_pool_lifecycle_and_self_query() {
             .find(|(_, instance)| instance.graph == SHIELD)
             .unwrap();
         assert!(instance.states[&0].active);
-        assert!(!instance.variables.contains_key(&40));
-        assert!(!instance.variables.contains_key(&41));
+        assert_eq!(instance.variables.get(&40), Some(&Value::Float(amount)));
+        assert_eq!(instance.variables.get(&41), Some(&Value::Float(amount)));
         assert_eq!(
             component.evaluate_state_config(id, 0, &query, &mut world),
             Ok(expected("current_after_grant"))
