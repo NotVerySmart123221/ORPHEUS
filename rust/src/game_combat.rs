@@ -57,6 +57,8 @@ pub enum CombatError {
     MissingBot { wire: u32, entity: Entity },
     #[error("bot index {wire:08X} references body with wire ID {actual:08X}")]
     BotIdentity { wire: u32, actual: u32 },
+    #[error("deployed mine: {0}")]
+    MineFault(String),
     #[error("player {wire:08X} references missing ECS body {entity:?}")]
     MissingPlayerBody { wire: u32, entity: Entity },
     #[error("player index {wire:08X} references body with wire ID {actual:08X}")]
@@ -230,6 +232,9 @@ pub(crate) struct PosedProjectile {
     pub target_policy: crate::game_hitscan::HitTargetPolicy,
     pub piercing: bool,
     pub impact_spawn: Option<crate::game_projectiles::ImpactSpawn>,
+    /// A contract-carrying projectile-to-actor handoff (see [`impact_mine`]):
+    /// the thrown model never becomes an entity; the room deploys the actor.
+    pub mine: Option<impact_mine::ActorSpawn>,
     pub post_bounce_fuse: Option<f64>,
     pub sticky_delay: Option<f64>,
     pub direct_effect: Option<u64>,
@@ -346,6 +351,8 @@ mod environment;
 mod ground_wave;
 mod health;
 mod health_events;
+pub(crate) mod impact_mine;
+pub(crate) mod mine_room;
 #[cfg(feature = "lua-mods")]
 mod mod_bridge;
 mod movement;
@@ -381,6 +388,8 @@ pub(crate) struct AdmittedFlight {
     pub launch_frame: u32,
     pub flight: ProjectileFlight,
     pub impact_spawn: Option<crate::game_projectiles::ImpactSpawn>,
+    /// The impact handoff's authored contract, parsed at volley build.
+    pub mine: Option<impact_mine::ActorSpawn>,
     pub presentation: Option<Arc<ObservedShot>>,
 }
 
@@ -397,6 +406,8 @@ pub(crate) enum FlightOutcome {
         impact: bool,
     },
     Failed(ProjectileToken),
+    /// World-contact deployment and the actor that replaces this flight.
+    Handoff(ProjectileToken, u32),
 }
 
 struct FlightBatch {
@@ -1134,6 +1145,7 @@ pub(crate) struct RoomSimulation {
     server_projectile_wires: HashMap<Entity, u32>,
     enemy_projectiles: Vec<Entity>,
     projectile_reports: observed_projectiles::RoomProjectileReports,
+    mines: mine_room::MineRoom,
     witch_staff_links: IndexMap<u32, (u32, u16)>,
     room_pets: IndexMap<u32, deployables::RoomPet>,
     room_deployables: IndexMap<u32, deployables::RoomDeployable>,
@@ -1821,6 +1833,7 @@ impl RoomSimulation {
             server_projectile_wires: HashMap::new(),
             enemy_projectiles: Vec::new(),
             projectile_reports: Default::default(),
+            mines: Default::default(),
             witch_staff_links: IndexMap::new(),
             room_pets: IndexMap::new(),
             room_deployables: IndexMap::new(),
@@ -4282,12 +4295,16 @@ impl RoomSimulation {
         let mut candidates: Vec<(u32, crate::game_hitscan::HurtPose)> =
             Vec::with_capacity(all_weapon_targets.len());
         for entity in order {
-            let (policy, piercing) = self
-                .world
-                .get::<AdmittedFlight>(entity)
-                .map_or((Default::default(), false), |active| {
-                    (active.flight.target_policy(), active.flight.is_piercing())
-                });
+            let (policy, piercing, mine_handoff) = self.world.get::<AdmittedFlight>(entity).map_or(
+                (Default::default(), false, false),
+                |active| {
+                    (
+                        active.flight.target_policy(),
+                        active.flight.is_piercing(),
+                        active.mine.is_some(),
+                    )
+                },
+            );
             candidates.clear();
             for target in &all_weapon_targets {
                 if !visible(target.wire)
@@ -4302,7 +4319,10 @@ impl RoomSimulation {
                 } else {
                     policy.affects_enemies
                 };
-                if allowed {
+                // A thrown mine ignores actors: the reference lane ray-casts
+                // the solid world only, and its shot never detonates on a
+                // contact the client cannot have predicted.
+                if allowed && !mine_handoff {
                     candidates.push((target.wire, target.pose.clone()));
                 }
             }
@@ -4324,6 +4344,7 @@ impl RoomSimulation {
                 None
             };
             let check_barriers = !piercing
+                && !mine_handoff
                 && policy.affects_enemies
                 && (!self.room_pets.is_empty() || !self.room_deployables.is_empty());
             let mut hit_barrier: Option<(u32, bool, f64)> = None;
@@ -4333,6 +4354,7 @@ impl RoomSimulation {
                 stun,
                 hit_effect,
                 impact_spawn,
+                mine,
                 blast_radius,
                 direct_effect,
                 blast_effect,
@@ -4394,6 +4416,7 @@ impl RoomSimulation {
                     active.stun,
                     active.hit_effect,
                     active.impact_spawn,
+                    active.mine,
                     blast_radius,
                     direct_effect,
                     blast_effect,
@@ -4479,18 +4502,42 @@ impl RoomSimulation {
                     completed_point = Some(end.point);
                     if end.impact || (end.expired && impact_spawn.is_some()) {
                         if let Some(spawn) = impact_spawn {
-                            let yaw = self
-                                .player_body(owner)
-                                .map(|state| state.mover.pose().yaw)
-                                .unwrap_or(0);
-                            self.spawn_impact_deployable(
-                                owner.entity,
-                                context.team,
-                                spawn,
-                                end.point,
-                                yaw,
-                                context.tick,
-                            );
+                            if let Some(actor) = mine {
+                                // The thrown model sticks to the first world
+                                // contact (a surface normal is required) and
+                                // expires silently; the room deploys the
+                                // contract's actor with the accepted movement
+                                // create instead of a catalog deployable.
+                                if let (false, Some(normal)) = (end.expired, end.normal) {
+                                    let actor_entity = self.mines.deploy(
+                                        &actor,
+                                        mine_room::MineDeployer {
+                                            owner: owner.entity,
+                                            body: owner.entity,
+                                            team: context.team,
+                                            skin: crate::world::SkinTheme::default(),
+                                        },
+                                        end.point,
+                                        normal,
+                                        context.tick,
+                                    )?;
+                                    outcomes.push(FlightOutcome::Handoff(token, actor_entity));
+                                    self.report_projectile_handoff(entity, actor_entity);
+                                }
+                            } else {
+                                let yaw = self
+                                    .player_body(owner)
+                                    .map(|state| state.mover.pose().yaw)
+                                    .unwrap_or(0);
+                                self.spawn_impact_deployable(
+                                    owner.entity,
+                                    context.team,
+                                    spawn,
+                                    end.point,
+                                    yaw,
+                                    context.tick,
+                                );
+                            }
                         }
                         if end.impact && blast_radius > 0.0 {
                             queries.break_in_sphere(end.point, blast_radius);
@@ -4825,6 +4872,109 @@ impl RoomSimulation {
         Ok((outcomes, hits))
     }
 
+    /// One deployed-mine scan pass for the tick: owner guards, arming,
+    /// the trigger volume and the poison accumulator. Returns the settled
+    /// ModifyHealth hits for the caller to deliver like every other hit.
+    pub(crate) fn step_mines(
+        &mut self,
+        tick: u32,
+        now: Duration,
+        queries: &BotQueries<'_>,
+    ) -> Result<Vec<BotHit>, CombatError> {
+        let weapon = self.weapon_targets(queries, tick)?;
+        let free_for_all = queries.free_for_all();
+        // Owner liveness is keyed by the wire the deployer recorded: the
+        // body entity. A replaced body leaves this index, which retires the
+        // actor and follows its poison out.
+        let mut owners = BTreeMap::new();
+        for handle in self.players_by_owner.values() {
+            if let Some(state) = self.world.get::<PlayerBodyState>(handle.entity) {
+                owners.insert(state.id.entity, (state.id.entity, state.team));
+            }
+        }
+        let targets = |team: u8| {
+            weapon
+                .iter()
+                .filter(|target| free_for_all || target.team != team)
+                .map(|target| (target.wire, target.pose.clone()))
+                .collect()
+        };
+        let wall = |origin, direction, reach, radius| {
+            queries
+                .projectile_wall(origin, direction, reach, radius as f32)
+                .ok()
+                .flatten()
+                .map(|hit| hit.distance)
+        };
+        let live = |owner: u32| owners.get(&owner).copied();
+        let settlements = self.mines.step(tick, &targets, &wall, &live)?;
+        let mut hits = Vec::new();
+        for settlement in settlements {
+            let context = ShotContext {
+                team: settlement.team,
+                quanta: 0,
+                tick,
+                now,
+            };
+            let impact = Impact {
+                tags: settlement.tags,
+                entity: settlement.target,
+                distance: settlement.distance,
+                damage: settlement.amount,
+                critical: false,
+                loadout: settlement.loadout,
+                impulse: None,
+                geometry: None,
+            };
+            if self.players_by_wire.contains_key(&settlement.target) {
+                if let Some(hit) =
+                    self.apply_player_impact(settlement.source, tick, context, &impact)?
+                {
+                    hits.push(hit);
+                }
+            } else if let Some(hit) =
+                self.apply_bot_impact(settlement.source, tick, context, &impact)?
+            {
+                hits.push(hit);
+            }
+        }
+        Ok(hits)
+    }
+
+    /// Deployed actors the delivery pass reconciles against each viewer.
+    pub(crate) fn live_mines(&self) -> Vec<mine_room::DeployedMine> {
+        self.mines.live()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_deploy_mine(&mut self, body: BodyId, position: [f64; 3], tick: u32) {
+        let team = self.player_body(body).unwrap().team;
+        let contract = impact_mine::MineContract {
+            arm: 0.0,
+            duration: 0.032,
+            total: 2.0,
+            ..impact_mine::tests::RELOCATED
+        };
+        self.mines
+            .deploy(
+                &impact_mine::ActorSpawn {
+                    definition: contract.deploy_definition,
+                    script: contract.deploy_script,
+                    contract,
+                },
+                mine_room::MineDeployer {
+                    owner: body.entity,
+                    body: body.entity,
+                    team,
+                    skin: Default::default(),
+                },
+                position,
+                [0.0, 1.0, 0.0],
+                tick,
+            )
+            .unwrap();
+    }
+
     pub(crate) fn retire_projectiles(&mut self, connection: u32) {
         if let Some(batch) = self.projectiles.remove(&connection) {
             for entity in batch.order {
@@ -4839,6 +4989,7 @@ impl RoomSimulation {
     }
 
     pub(crate) fn clear_projectiles(&mut self) {
+        self.mines = Default::default();
         let entities: Vec<_> = self
             .projectiles
             .drain()

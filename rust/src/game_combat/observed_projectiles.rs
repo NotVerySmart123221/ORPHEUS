@@ -55,6 +55,10 @@ pub(super) struct StockShotBatch {
 
 #[derive(Clone)]
 pub(crate) enum ObservedProjectileEvent {
+    Handoff {
+        id: u64,
+        actor: u32,
+    },
     Launched {
         id: u64,
         presentation: Arc<ObservedShot>,
@@ -82,6 +86,16 @@ pub(super) struct RoomProjectileReports {
 }
 
 impl RoomSimulation {
+    pub(super) fn report_projectile_handoff(&mut self, flight: Entity, actor: u32) {
+        if let Some(link) = self.world.get::<ObservedFlight>(flight) {
+            self.projectile_reports
+                .events
+                .push(ObservedProjectileEvent::Handoff {
+                    id: link.batch,
+                    actor,
+                });
+        }
+    }
     pub(super) fn spawn_admitted_launches(
         &mut self,
         launches: Vec<super::AdmittedFlight>,

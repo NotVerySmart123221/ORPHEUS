@@ -187,6 +187,10 @@ impl Default for ObservedProjectiles {
 }
 
 impl ObservedProjectiles {
+    pub(super) fn contains(&self, id: u64) -> bool {
+        self.views.contains_key(&id)
+    }
+
     pub(super) fn current(&self, id: u64, step: ProjectileDelivery) -> bool {
         self.views
             .get(&id)
@@ -222,6 +226,7 @@ impl ObservedProjectiles {
 
     fn apply(&mut self, event: &ObservedProjectileEvent) {
         match event {
+            ObservedProjectileEvent::Handoff { .. } => {}
             ObservedProjectileEvent::Launched {
                 id,
                 presentation,
@@ -321,6 +326,13 @@ impl WorldDelivery {
         if self.world_started() {
             let local_body = self.body.map(|b| b.id.entity);
             for event in events {
+                if let ObservedProjectileEvent::Handoff { id, actor } = *event {
+                    if let Some(view) = self.observed_projectiles.views.get(&id) {
+                        if let [wire] = view.entities.as_slice() {
+                            self.mine_observer_handoffs.insert(actor, (id, *wire));
+                        }
+                    }
+                }
                 if let ObservedProjectileEvent::Launched { presentation, .. } = event {
                     if presentation.skip_owner
                         && local_body == Some(presentation.volley.event.entity)

@@ -2510,6 +2510,7 @@ fn admitted_owner_projectile_preserves_gravity_and_expiry_blast() {
             target_policy: Default::default(),
             piercing: false,
             impact_spawn: None,
+            mine: None,
             post_bounce_fuse: None,
             sticky_delay: None,
             direct_effect: None,
@@ -2606,6 +2607,7 @@ fn room_flight_outcomes_release_only_the_current_owner_alias() {
                 target_policy: Default::default(),
                 piercing: false,
                 impact_spawn: None,
+                mine: None,
                 post_bounce_fuse: None,
                 sticky_delay: None,
                 direct_effect: None,
@@ -3604,6 +3606,7 @@ fn fixture_projectile_flight(
         target_policy: Default::default(),
         piercing: false,
         impact_spawn: None,
+        mine: None,
         post_bounce_fuse: None,
         sticky_delay: None,
         direct_effect: None,
@@ -3619,6 +3622,7 @@ fn fixture_projectile_flight(
         stun: None,
         hit_effect: None,
         impact_spawn: None,
+        mine: None,
         presentation: None,
     }
 }

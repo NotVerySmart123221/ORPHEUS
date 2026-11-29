@@ -6,6 +6,16 @@ The [pinned Python → Rust parity matrix](https://github.com/leafall903/ORPHEUS
 
 ---
 
+Original-client acceptance on `309406165445a7805687fe98ae975e22eeaddfd7`
+confirmed ordinary Venom Mine throws on walls, stairs, ceilings and floors
+in 104319 Practice Range. The follow-up for late-viewer identities, source
+feedback and target-filter admission is headless only; it has not been
+accepted on the original client. Prepared tests cover owner and observer
+creates, flight retirement, replacement, cooldown and poison. Enemy direct
+and splash damage to deployed mines are not implemented, a dedicated mine
+HUD is unconfirmed, and poison settlement is verified offline only. Mounted
+Practice Range bots require enriched mode variables.
+
 ## Public CI & Workspace Coverage (No Game Data Required)
 
 | Lane / Suite | Scope Verified in CI (`.github/workflows/public-checks.yml`) |

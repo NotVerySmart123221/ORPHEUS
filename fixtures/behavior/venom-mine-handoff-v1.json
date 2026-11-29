@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "case_id": "venom-mine-handoff-v1",
+  "summary": "Renumbered synthetic Venom Mine handoff: the deployed actor graph (script 0x0102, definition 0x0400000000000900) carries the arming wait, the health pool and the two scans; the damage lives in the graph the detonation scan's PlayScript plays (one hop, script 0x0201). Every identity from the reference contract is relocated (variable ids 11/12/13/215/21845/99/100, loadout and tag resources, the creator parameter class) and only the authored node shapes and value relations survive, including the amount expression's byte shape (float constant, duration variable, amplification variable, config-var fragment with its default). The impact handoff must parse the same contract from these foreign identities.",
+  "actor": {
+    "definition": "0x0400000000000900",
+    "script": "0x0102"
+  },
+  "damage_script": "0x0580000000000201",
+  "actor_nodes": [
+    {
+      "pos": 0, "class": "STUStatescriptStateWait", "uid": 0, "rid": 0,
+      "remote": -1, "state": 0, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_timeout": {"$": "STUConfigVarFloat", "m_value": 1.008}
+      }
+    },
+    {
+      "pos": 1, "class": "STUStatescriptStateTrackTargets", "uid": 8, "rid": 1,
+      "remote": -1, "state": 1, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_radius": {"$": "STUConfigVarInt", "m_value": 3},
+        "m_1B89EA79": {"$": "STUConfigVarDynamic", "m_identifier": 11, "m_60DB8F99": 0},
+        "m_8A2905A0": null,
+        "m_filter": {"$": "STUConfigVarFilter", "m_84065FD1": 64, "m_1E14CCA8": 1, "m_4EA686DB": 20, "m_66747E7D": 2, "m_93FA1642": null}
+      }
+    },
+    {
+      "pos": 2, "class": "STUStatescriptStateTrackTargets", "uid": 16, "rid": 2,
+      "remote": -1, "state": 2, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_radius": {"$": "STUConfigVarInt", "m_value": 4},
+        "m_1B89EA79": null,
+        "m_8A2905A0": {"$": "STUConfigVarDynamic", "m_identifier": 12, "m_60DB8F99": 0},
+        "m_filter": {"$": "STUConfigVarFilter", "m_84065FD1": 64, "m_1E14CCA8": 1, "m_4EA686DB": 20, "m_66747E7D": 2, "m_93FA1642": null}
+      }
+    },
+    {
+      "pos": 3, "class": "STUStatescriptStateHealthPool", "uid": 24, "rid": 3,
+      "remote": -1, "state": 3, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_amount": {"$": "STUConfigVarInt", "m_value": 1}
+      }
+    },
+    {
+      "pos": 4, "class": "STU_3387AB5D", "uid": 32, "rid": 4,
+      "remote": -1, "state": null, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_condition": {
+          "$": "STU_919FD47C",
+          "m_configVars": null,
+          "m_expression": {
+            "m_opcodes": [8, 0, 6, 0, 36, 0],
+            "m_dynamicVars": [
+              {"$": "STUConfigVarDynamic", "m_identifier": 11, "m_60DB8F99": 0}
+            ],
+            "m_D99EF254": [0]
+          }
+        }
+      }
+    },
+    {
+      "pos": 5, "class": "STUStatescriptActionPlayScript", "uid": 40, "rid": 5,
+      "remote": -1, "state": null, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_targets": {"$": "STUConfigVarDynamic", "m_identifier": 12, "m_60DB8F99": 0},
+        "m_script": {
+          "$": "STU_105E1BCC",
+          "m_resourceKey": null,
+          "m_EE729DCB": 0,
+          "m_graph": "0x0580000000000201"
+        },
+        "m_params": [
+          {
+            "$": "STU_814D595E",
+            "m_B5051BCE": "0x0A4000000000002A",
+            "m_value": {"$": "STUConfigVarDynamic", "m_identifier": 13, "m_60DB8F99": 0}
+          }
+        ]
+      }
+    }
+  ],
+  "damage_nodes": [
+    {
+      "pos": 0, "class": "STUStatescriptActionSetVar", "uid": 0, "rid": 0,
+      "remote": -1, "state": null, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 215, "m_60DB8F99": 0},
+        "m_value": {"$": "STUConfigVarInt", "m_value": 5}
+      }
+    },
+    {
+      "pos": 1, "class": "STUStatescriptStateWait", "uid": 8, "rid": 1,
+      "remote": -1, "state": 0, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_timeout": {
+          "$": "STU_919FD47C",
+          "m_configVars": null,
+          "m_expression": {
+            "m_opcodes": [8, 0, 6, 0, 23, 0],
+            "m_dynamicVars": [
+              {"$": "STUConfigVarDynamic", "m_identifier": 215, "m_60DB8F99": 0}
+            ],
+            "m_D99EF254": [0.1]
+          }
+        }
+      }
+    },
+    {
+      "pos": 2, "class": "STUStatescriptStateModifyHealth", "uid": 16, "rid": 2,
+      "remote": -1, "state": 1, "state_behavior": null, "action_behavior": null,
+      "host_event_entry": null, "client_only": false, "server_only": false,
+      "fields": {
+        "m_modifyHealth": {
+          "m_amount": {
+            "$": "STU_919FD47C",
+            "m_configVars": [
+              {
+                "$": "STU_91EFD5B1",
+                "m_EE729DCB": 0,
+                "m_value": {
+                  "$": "STU_919FD47C",
+                  "m_configVars": null,
+                  "m_EE729DCB": 0,
+                  "m_expression": {
+                    "m_D99EF254": null,
+                    "m_opcodes": [8, 0, 7, 1, 15, 0],
+                    "m_dynamicVars": [
+                      {"$": "STUConfigVarDynamic", "m_identifier": 99, "m_60DB8F99": 0},
+                      {"$": "STUConfigVarDynamic", "m_identifier": 100, "m_60DB8F99": 0}
+                    ]
+                  }
+                },
+                "m_default": {"$": "STUConfigVarInt", "m_value": 1}
+              }
+            ],
+            "m_expression": {
+              "m_opcodes": [6, 0, 8, 0, 25, 8, 1, 26, 14, 0, 25, 0],
+              "m_dynamicVars": [
+                {"$": "STUConfigVarDynamic", "m_identifier": 215, "m_60DB8F99": 0},
+                {"$": "STUConfigVarDynamic", "m_identifier": 21845, "m_60DB8F99": 1}
+              ],
+              "m_D99EF254": [15]
+            }
+          },
+          "m_loadout": {
+            "$": "STUConfigVarLoadout",
+            "m_resourceKey": null,
+            "m_loadout": "0x0B90000000000023"
+          },
+          "m_148F3152": [
+            {
+              "$": "STUStatescriptModifyHealthTag",
+              "m_EE3055BD": {
+                "$": "STUConfigVarIdentifier",
+                "m_resourceKey": null,
+                "m_identifier": "0x0D8000000000022E"
+              }
+            },
+            {
+              "$": "STUStatescriptModifyHealthTag",
+              "m_EE3055BD": {
+                "$": "STUConfigVarIdentifier",
+                "m_resourceKey": null,
+                "m_identifier": "0x0D80000000001628"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expected": {
+    "health": 1.0,
+    "arm": 1.008,
+    "trigger_radius": 3.0,
+    "poison_radius": 4.0,
+    "total": 75.0,
+    "duration": 5.0,
+    "tags": ["0x0D8000000000022E", "0x0D80000000001628"],
+    "loadout": "0x0B90000000000023"
+  },
+  "rejects": [
+    {
+      "name": "duplicate detonation scan",
+      "change": "duplicate-detonation",
+      "error": "actor graph does not resolve detonation scan uniquely"
+    },
+    {
+      "name": "expression arming timeout is not an accepted literal",
+      "change": "expression-arming",
+      "error": "actor graph has no arming wait node"
+    },
+    {
+      "name": "detonation play script without a wired instigator",
+      "change": "unwired-instigator",
+      "error": "detonation play script instigator parameter cannot be resolved from literals"
+    }
+  ]
+}

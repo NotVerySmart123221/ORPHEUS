@@ -1180,6 +1180,7 @@ impl State {
                     if let Some(world) = &mut room.world {
                         world.scene.step_bots(room_tick, &world.patrol)?;
                     }
+                    room.advance_mines(room_tick, room_now)?;
                     Ok(())
                 })?;
             }

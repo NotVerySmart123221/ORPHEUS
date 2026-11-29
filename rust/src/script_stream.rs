@@ -141,6 +141,16 @@ impl Stream {
         self.data_last
     }
 
+    /// Place the stream cursors as if one full data chunk of this frame had
+    /// been delivered. Test lanes use it to reach the state a live
+    /// connection has right after its admission chunk.
+    #[cfg(test)]
+    pub(crate) fn set_latest_data_for_test(&mut self, frame: u32) {
+        self.last = frame;
+        self.data_last = frame;
+        self.cmfd = frame;
+    }
+
     pub fn data_in_flight(&self) -> bool {
         self.delivered < self.data_last
     }

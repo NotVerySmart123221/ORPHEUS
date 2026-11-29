@@ -218,6 +218,35 @@ impl RoomDebugControl {
 }
 
 impl Room {
+    pub(super) fn advance_mines(
+        &mut self,
+        tick: u32,
+        now: Duration,
+    ) -> Result<(), crate::game_combat::CombatError> {
+        let Some(world) = &mut self.world else {
+            return Ok(());
+        };
+        let (simulation, queries) = world.scene.bot_simulation();
+        for hit in simulation.step_mines(tick, now, &queries)? {
+            let source = simulation.player_handle_for_wire(hit.damage.source);
+            simulation.deliver_applied_damage_by_wire(hit.damage.clone());
+            if let Some(peer) = source.and_then(|source| {
+                self.members.values_mut().find_map(|member| {
+                    self.players
+                        .get(member.slot)
+                        .filter(|player| !player.gone)?;
+                    member
+                        .peer
+                        .as_mut()
+                        .filter(|peer| peer.world.active_body_id() == Some(source))
+                })
+            }) {
+                peer.bot_hit(hit);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn member_loaded(&self, connection: u32) -> bool {
         self.members
             .get(&connection)
@@ -1076,6 +1105,13 @@ impl Room {
             {
                 peer.world.observe_projectiles(&projectile_reports);
             }
+        }
+        for peer in self
+            .members
+            .values_mut()
+            .filter_map(|member| member.peer.as_mut())
+        {
+            peer.world.sync_mines(world.scene.simulation())?;
         }
         for cue in player_cues {
             let peer = self.members.values_mut().find_map(|member| {

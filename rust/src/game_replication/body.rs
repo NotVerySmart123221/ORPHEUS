@@ -316,7 +316,12 @@ impl BodyScript {
                 ));
                 return;
             };
-            projectiles.admit(projectile.shot, def, bound)
+            projectiles.admit_with_report_policy(
+                projectile.shot,
+                def,
+                bound,
+                projectile.mine.is_some(),
+            )
         } else {
             self.server_projectile_seq = self.server_projectile_seq.wrapping_add(1);
             Some(ProjectileToken::server_only(self.server_projectile_seq))
@@ -324,10 +329,12 @@ impl BodyScript {
         if let Some(token) = token {
             #[cfg(feature = "inspector")]
             crate::owner_trace::playtest(format_args!(
-                "projectile event=launched token={token:?} predicted={} shot={:?} definition={:016x} origin={:?} aim={:?} radius={radius}",
+                "projectile event=launched token={token:?} predicted={} shot={:?} definition={:016x} deployed={:?} observer_volley={} origin={:?} aim={:?} radius={radius}",
                 projectile.predicted,
                 projectile.shot,
                 definition.unwrap_or(0),
+                projectile.mine.map(|actor| actor.definition),
+                projectile.presentation.is_some(),
                 projectile.origin,
                 projectile.direction
             ));
@@ -336,6 +343,7 @@ impl BodyScript {
                 launch_frame: projectile.shot.frame,
                 flight,
                 stun: projectile.stun,
+                mine: projectile.mine,
                 hit_effect: projectile
                     .stun
                     .and_then(|_| LEGACY_PROJECTILE_CONTROL.flight_site(&projectile.shot)),

@@ -482,6 +482,10 @@ pub(crate) struct WorldDelivery {
     last_sent_remote_movement: Option<u32>,
     gate: Option<u32>,
     next_biotic_view: u32,
+    /// Deployed Venom Mine actors this connection has been shown.
+    mine_seen: HashMap<u32, u32>,
+    mine_owner_handoffs: HashMap<u32, (ProjectileToken, u32)>,
+    mine_observer_handoffs: HashMap<u32, (u64, u32)>,
 }
 
 struct ObjectiveView {
