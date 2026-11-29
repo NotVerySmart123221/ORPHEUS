@@ -8,8 +8,8 @@
 //! replicates on the movement-create shape the reference lane uses: the
 //! landing position rides the movement block and the create carries no
 //! components — health comes from the definition's own components and the
-//! team tag follows as a comp-26 update (memory #245(6), and the biotic
-//! field's own accepted create pattern). The actor arms after the contract's
+//! team tag follows as a comp-26 update, as for biotic fields.
+//! The actor arms after the contract's
 //! authored wait and scans for hostile actors inside the trigger radius on a
 //! clear line. A trigger removes the actor and replaces the poison of every
 //! hostile within the detonation radius that has a clear line from the mine:
@@ -31,9 +31,9 @@ use crate::game_hitscan::HurtPose;
 use crate::script_runtime::FRAME_MS;
 use crate::world::SkinTheme;
 
-/// The deployed-mine identity block the accepted lane serves ids from: the
-/// pool that follows the biotic field entities.
-const DEPLOYED_FIRST: u32 = 0xa010_0000;
+/// Server actor range immediately after the pet and deployable ranges.
+/// Predicted leases occupy the separate `0xa...`/`0xb...` namespace.
+const DEPLOYED_FIRST: u32 = 0xc018_0000;
 const DEPLOYED_SPAN: u32 = 0x0004_0000;
 /// Accepted impact-spawn standoff, measured along the outward normal.
 const SURFACE_OFFSET: f64 = 0.02;
@@ -235,7 +235,7 @@ impl MineRoom {
             self.retire(entity);
         }
         self.poison
-            .retain(|drop| live(drop.owner).is_some_and(|(body, _)| body == drop.body));
+            .retain(|drop| live(drop.owner) == Some((drop.body, drop.team)));
         let detonated: Vec<Mine> = self
             .mines
             .iter()
@@ -701,5 +701,16 @@ mod tests {
         assert_eq!(room.live()[0].entity, DEPLOYED_FIRST + 1);
         assert_eq!(room.live()[0].definition, CONTRACT.deploy_definition);
         assert_eq!(room.live()[0].team, 0);
+    }
+
+    #[test]
+    fn standalone_actor_wires_are_outside_all_predicted_leases() {
+        let mut room = MineRoom::default();
+        deploy(&mut room, 7, 0, [0.0; 3], 100);
+        let wire = room.live()[0].entity;
+        assert_eq!(wire >> 29, 6, "standalone actors use the server namespace");
+        assert_eq!((DEPLOYED_FIRST + DEPLOYED_SPAN - 1) >> 29, wire >> 29);
+        let leases = crate::game_projectiles::ProjectileLeases::new(0, 0, [1]).unwrap();
+        assert_ne!(Some(wire), leases.entity(1, 0, 0));
     }
 }

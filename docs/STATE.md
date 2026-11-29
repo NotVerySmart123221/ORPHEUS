@@ -6,13 +6,15 @@ The [pinned Python → Rust parity matrix](https://github.com/leafall903/ORPHEUS
 
 ---
 
-The 104319 Practice Range stand passed ordinary Venom Mine throws on walls,
-stairs, ceilings and floors. Prepared tests check owner and observer create
-angles, flight retirement, replacement, cooldown and poison. Live acceptance
-used a build with the experimental owner terminal position; the scoped change
-keeps the previous owner terminal format. Enemy damage to deployed mines and
-a dedicated mine HUD presentation remain unverified. Poison settlement is
-verified offline; mounted Practice Range bots need enriched mode variables.
+Original-client acceptance on `309406165445a7805687fe98ae975e22eeaddfd7`
+confirmed ordinary Venom Mine throws on walls, stairs, ceilings and floors
+in 104319 Practice Range. The follow-up for late-viewer identities, source
+feedback and target-filter admission is headless only; it has not been
+accepted on the original client. Prepared tests cover owner and observer
+creates, flight retirement, replacement, cooldown and poison. Enemy direct
+and splash damage to deployed mines are not implemented, a dedicated mine
+HUD is unconfirmed, and poison settlement is verified offline only. Mounted
+Practice Range bots require enriched mode variables.
 
 ## Public CI & Workspace Coverage (No Game Data Required)
 

@@ -38,7 +38,7 @@ use serde_json::Value as Json;
 
 use crate::{
     game_hitscan::DamageTags,
-    script_expr::{Context, Scope, Value, Variable, evaluate},
+    script_expr::{Context, Scope, Value, Variable, dynamic, evaluate},
     script_graph::{Graph, GraphStore, Node},
 };
 
@@ -300,6 +300,44 @@ fn dynamic_target(config: Option<&Json>) -> Option<u32> {
     u32::try_from(config.get("m_identifier")?.as_u64()?).ok()
 }
 
+fn scan_variable(config: Option<&Json>) -> Option<Variable> {
+    dynamic(config?).ok().flatten()
+}
+
+/// Admit only the hostile actor scan implemented by the room. The trigger's
+/// optional authored predicate excludes the current candidate in its ignore
+/// list; other candidate predicates cannot be evaluated by the room scan.
+fn scan_filter(node: &Node, trigger: bool) -> bool {
+    let Some(filter) = node.field("m_filter").and_then(Json::as_object) else {
+        return false;
+    };
+    let get = |name| filter.get(name).unwrap_or(&Json::Null);
+    get("$") == "STUConfigVarFilter"
+        && get("m_84065FD1") == 64
+        && get("m_1E14CCA8") == 1
+        && get("m_4EA686DB") == 20
+        && get("m_66747E7D") == 2
+        && filter.iter().all(|(key, value)| match key.as_str() {
+            "$" | "m_84065FD1" | "m_1E14CCA8" | "m_4EA686DB" | "m_66747E7D" => true,
+            "m_27CF71D5" | "m_89831602" | "m_EE729DCB" => value.is_null() || value == 0,
+            "m_condition" if trigger && !value.is_null() => {
+                let expr = &value["m_expression"];
+                value["$"] == "STU_919FD47C"
+                    && value["m_configVars"].is_null()
+                    && expr["m_D99EF254"].is_null()
+                    && expr["m_fragments"].is_null()
+                    && expr["m_opcodes"] == serde_json::json!([13, 0, 7, 1, 15, 30, 0])
+                    && expr["m_dynamicVars"].as_array().is_some_and(|vars| {
+                        vars.len() == 2
+                            && vars.iter().all(|var| {
+                                scan_variable(Some(var)).is_some_and(|v| v.scope == Scope::Instance)
+                            })
+                    })
+            }
+            _ => value.is_null(),
+        })
+}
+
 fn track_radius(node: &Node) -> Result<f64, MineContractError> {
     node.field("m_radius")
         .and_then(plain_number)
@@ -316,7 +354,7 @@ fn trigger_track(
         if node.class != "STUStatescriptStateTrackTargets" {
             continue;
         }
-        let Some(result) = dynamic_target(node.field("m_1B89EA79")) else {
+        let Some(result) = scan_variable(node.field("m_1B89EA79")) else {
             continue;
         };
         let gated = graph.nodes.iter().any(|check| {
@@ -326,6 +364,9 @@ fn trigger_track(
                     .is_some_and(|condition| gates_non_empty(condition, result))
         });
         if gated {
+            if result.scope != Scope::Instance || !scan_filter(node, true) {
+                return Err(MineContractError::Malformed("trigger scan filter or scope"));
+            }
             matches.push((node.pos, track_radius(node)?));
         }
     }
@@ -346,16 +387,21 @@ fn is_switch(node: &Node) -> bool {
 /// The condition is an emptiness gate when it references exactly the tracked
 /// result variable: either a plain dynamic fetch (truthiness) or an expression
 /// over that one variable (the reference graphs test `nonempty(result)`).
-fn gates_non_empty(condition: &Json, result: u32) -> bool {
+fn gates_non_empty(condition: &Json, result: Variable) -> bool {
     if condition["$"] == "STUConfigVarDynamic" {
-        return dynamic_target(Some(condition)) == Some(result);
+        return scan_variable(Some(condition)) == Some(result);
     }
     if condition["$"] != "STU_919FD47C" {
         return false;
     }
-    let mut referenced = Vec::new();
-    referenced_variables(condition, &mut referenced);
-    referenced == vec![result]
+    let expr = &condition["m_expression"];
+    condition["m_configVars"].is_null()
+        && expr["m_fragments"].is_null()
+        && expr["m_D99EF254"] == serde_json::json!([0])
+        && expr["m_opcodes"] == serde_json::json!([8, 0, 6, 0, 36, 0])
+        && expr["m_dynamicVars"]
+            .as_array()
+            .is_some_and(|vars| vars.len() == 1 && scan_variable(vars.first()) == Some(result))
 }
 
 /// A discovered detonation scan: radius plus the graph it plays on contact.
@@ -374,15 +420,20 @@ fn detonation_scan(graph: &Graph) -> Result<Detonation, MineContractError> {
         if node.class != "STUStatescriptStateTrackTargets" {
             continue;
         }
-        let Some(result) = dynamic_target(node.field("m_8A2905A0")) else {
+        let Some(result) = scan_variable(node.field("m_8A2905A0")) else {
             continue;
         };
         let mut scripts = Vec::new();
         for consumer in &graph.nodes {
             if consumer.class != "STUStatescriptActionPlayScript"
-                || dynamic_target(consumer.field("m_targets")) != Some(result)
+                || scan_variable(consumer.field("m_targets")) != Some(result)
             {
                 continue;
+            }
+            if result.scope != Scope::Instance || !scan_filter(node, false) {
+                return Err(MineContractError::Malformed(
+                    "detonation scan filter or scope",
+                ));
             }
             let script = consumer
                 .field("m_script")
@@ -649,6 +700,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rejects_other_target_policies_and_mismatched_scopes() {
+        for scan in [1, 2] {
+            let mut nodes = fixture_nodes();
+            nodes[scan]["fields"]["m_filter"]["m_1E14CCA8"] = json!(0);
+            assert!(parse(nodes).is_err(), "scan {scan} changed its team policy");
+        }
+        let mut nodes = fixture_nodes();
+        nodes[4]["fields"]["m_condition"]["m_expression"]["m_dynamicVars"][0]["m_60DB8F99"] =
+            json!(1);
+        assert!(parse(nodes).is_err());
+        let mut nodes = fixture_nodes();
+        nodes[5]["fields"]["m_targets"]["m_60DB8F99"] = json!(1);
+        assert!(parse(nodes).is_err());
+    }
+
+    #[test]
     fn rejects_ambiguous_and_unresolved_contracts() {
         // A second detonation consumer makes the scan discovery ambiguous.
         let mut duplicated = fixture_nodes();
@@ -659,6 +726,7 @@ pub(crate) mod tests {
             "client_only": false, "server_only": false,
             "fields": {
                 "m_radius": {"$": "STUConfigVarInt", "m_value": 6},
+                "m_filter": fixture_nodes()[2]["fields"]["m_filter"],
                 "m_1B89EA79": null,
                 "m_8A2905A0": {"$": "STUConfigVarDynamic", "m_identifier": 12,
                                "m_60DB8F99": 0}

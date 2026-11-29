@@ -3601,6 +3601,18 @@ fn prepared_venom_mine_deploys_past_the_bot_and_detonates_through_the_production
     }
     let landing = position.expect("world contact deploys");
     assert!(landing[2] > 1.5);
+    let mut late = WorldDelivery::new(OWNER + 2);
+    late.started = Some(lane.now);
+    late.created.insert(OWNER + 2);
+    late.set_controller_data(lane.now);
+    late.sync_mines(lane.scene.simulation()).unwrap();
+    let mut late_updates = Vec::new();
+    MineLane::deliver(&mut late, &mut late_updates, lane.now);
+    let late_wire = late_updates.iter().find_map(|update| {
+        matches!(&update.operation, Some(Operation::Create(create)) if create.definition == lane.taken[0].definition)
+            .then_some(update.entity)
+    }).expect("late viewer receives a standalone mine without flight history");
+    assert_eq!(late_wire >> 29, 6, "not in any predicted lease namespace");
     assert_eq!(
         lane.scene.simulation().live_mines()[0].normal,
         [0.0, 0.0, -1.0],

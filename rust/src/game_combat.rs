@@ -4800,6 +4800,35 @@ impl RoomSimulation {
         self.mines.live()
     }
 
+    #[cfg(test)]
+    pub(crate) fn fixture_deploy_mine(&mut self, body: BodyId, position: [f64; 3], tick: u32) {
+        let team = self.player_body(body).unwrap().team;
+        let contract = impact_mine::MineContract {
+            arm: 0.0,
+            duration: 0.032,
+            total: 2.0,
+            ..impact_mine::tests::RELOCATED
+        };
+        self.mines
+            .deploy(
+                &impact_mine::ActorSpawn {
+                    definition: contract.deploy_definition,
+                    script: contract.deploy_script,
+                    contract,
+                },
+                mine_room::MineDeployer {
+                    owner: body.entity,
+                    body: body.entity,
+                    team,
+                    skin: Default::default(),
+                },
+                position,
+                [0.0, 1.0, 0.0],
+                tick,
+            )
+            .unwrap();
+    }
+
     pub(crate) fn retire_projectiles(&mut self, connection: u32) {
         if let Some(batch) = self.projectiles.remove(&connection) {
             for entity in batch.order {
