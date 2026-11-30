@@ -20,7 +20,7 @@ internal static class Program
     {
         if (args.Length != 4)
         {
-            Console.Error.WriteLine("Usage: MapEntities <DataTool dir> <install> <map hex e.g. 06C9> <output dir>");
+            Console.Error.WriteLine("Usage: MapEntities <DataTool dir> <install> <map hex|@map list> <output dir>");
             return 2;
         }
         try
@@ -31,8 +31,7 @@ internal static class Program
                 var path = Path.Combine(assemblies, name.Name + ".dll");
                 return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
             };
-            uint mapIndex = uint.Parse(args[2], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
-            Export(Path.GetFullPath(args[1]), mapIndex, Path.GetFullPath(args[3]));
+            Run(Path.GetFullPath(args[1]), args[2], Path.GetFullPath(args[3]));
             return 0;
         }
         catch (Exception error)
@@ -53,7 +52,10 @@ internal static class Program
         return trimmed;
     }
 
-    private static void Export(string install, uint mapIndex, string outputDir)
+    private static uint Index(string value) =>
+        uint.Parse(value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+
+    private static void Run(string install, string selector, string outputDir)
     {
         if (Path.Exists(outputDir))
             throw new IOException($"Choose a new output directory: {outputDir}");
@@ -74,21 +76,48 @@ internal static class Program
         if (Tool.BuildVersion != TargetBuild)
             throw new InvalidDataException($"Expected build {TargetBuild}, found {Tool.BuildVersion}.");
 
-        STUMapHeader? header = null;
-        ulong headerKey = 0;
-        foreach (var key in Tool.TrackedFiles[0x9F].Order())
+        var batch = selector.StartsWith('@');
+        var maps = new SortedDictionary<uint, uint?>();
+        if (batch)
         {
-            var h = STUHelper.GetInstance<STUMapHeader>(key);
-            if (h != null && (teResourceGUID.Index(h.m_map) & 0xFFFFFFFFUL) == mapIndex)
+            foreach (var line in File.ReadLines(selector[1..]))
             {
-                header = h;
-                headerKey = key;
-                break;
+                var record = line.Split(':');
+                if (record.Length != 2)
+                    throw new InvalidDataException($"Expected map and header indexes: {line}");
+                maps.Add(Index(record[0]), Index(record[1]));
             }
         }
-        if (header == null)
-            throw new InvalidDataException($"No 09F map header found for map 0x{mapIndex:X4}.");
+        else
+        {
+            maps.Add(Index(selector), null);
+        }
+        if (maps.Count == 0)
+            throw new InvalidDataException("No map headers requested.");
 
+        var headers = new Dictionary<uint, (ulong Key, STUMapHeader Header)>();
+        foreach (var key in Tool.TrackedFiles[0x9F].Order())
+        {
+            var header = STUHelper.GetInstance<STUMapHeader>(key);
+            if (header == null) continue;
+            var mapIndex = (uint)teResourceGUID.Index(header.m_map);
+            if (maps.TryGetValue(mapIndex, out var requested) &&
+                (requested == null || requested == (uint)teResourceGUID.Index(key)))
+                headers.TryAdd(mapIndex, (key, header));
+        }
+        var chunks = Tool.TrackedFiles[0xBC].Order().ToLookup(key => (uint)teResourceGUID.Index(key));
+        foreach (var mapIndex in maps.Keys)
+        {
+            if (!headers.TryGetValue(mapIndex, out var entry))
+                throw new InvalidDataException($"No requested 09F map header found for map 0x{mapIndex:X4}.");
+            var directory = batch ? Path.Combine(outputDir, $"{mapIndex:X4}") : outputDir;
+            Export(mapIndex, entry.Key, entry.Header, chunks[mapIndex], directory, batch);
+        }
+    }
+
+    private static void Export(
+        uint mapIndex, ulong headerKey, STUMapHeader header, IEnumerable<ulong> chunks, string outputDir, bool batch)
+    {
         var pdata = DataTool.SaveLogic.Map.GetPlaceableData(header, TankLib.Enums.teMAP_PLACEABLE_TYPE.ENTITY)
             ?? throw new InvalidDataException($"Map 0x{mapIndex:X4} has no ENTITY placeable data.");
 
@@ -97,17 +126,27 @@ internal static class Program
         Directory.CreateDirectory(rawDir);
         Directory.CreateDirectory(entsDir);
 
+        var selectors = new HashSet<ulong>();
         int chunkCount = 0;
-        foreach (var key in Tool.TrackedFiles[0xBC].Order())
+        foreach (var key in chunks)
         {
-            if ((teResourceGUID.Index(key) & 0xFFFFFFFFUL) != mapIndex) continue;
+            // The wire's flat entity indexes start after LIGHT and AREA.
+            var selector = (key >> 32) & 0xFF;
+            if (batch && selector is not (9 or 10 or 11)) continue;
             using var stream = IO.OpenFile(key);
-            if (stream == null) continue;
+            if (stream == null)
+            {
+                if (batch) throw new InvalidDataException($"Could not read map placement chunk 0x{key:X16}.");
+                continue;
+            }
             var chunkPath = Path.Combine(rawDir, teResourceGUID.AsString(key));
             using var file = File.Open(chunkPath, FileMode.CreateNew, FileAccess.Write);
             stream.CopyTo(file);
+            selectors.Add(selector);
             chunkCount++;
         }
+        if (batch && selectors.Count != 3)
+            throw new InvalidDataException($"Map 0x{mapIndex:X4} needs LIGHT, AREA and ENTITY chunks to number placements.");
         if (chunkCount == 0)
             throw new InvalidDataException($"No 0BC placeable chunks exported for map 0x{mapIndex:X4}.");
 

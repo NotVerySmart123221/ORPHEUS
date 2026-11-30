@@ -15,7 +15,10 @@ import tempfile
 
 from runtime_projectiles import persistent_entity_issue
 from runtime_status import STATUS_SCRIPTS, status_graph_issue
-from runtime_validation import REQUIRED_COLLISION, REQUIRED_JUNKENSTEIN, stock_model_issue, validate_pack
+from runtime_validation import (
+    CLIENT_MAPS, MAP_PLACEMENTS, REQUIRED_COLLISION, REQUIRED_JUNKENSTEIN, missing_map_placements,
+    stock_model_issue, validate_pack,
+)
 from runtime_voice import VOICE_CATALOGS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +69,7 @@ def native(binary, *args):
 def check(pack, *, require_gameplay_data=True):
     validate_pack(pack, require_gameplay_data=require_gameplay_data)
     native("orpheus_server", "--runtime", pack.resolve(), "--check-runtime-graphs")
-    print(f"Verified build {VERSION}, manifest hashes and complete Practice Range + Junkenstein runtime data: {pack}", flush=True)
+    print(f"Verified build {VERSION}, manifest hashes, retail map placements, and runtime data: {pack}", flush=True)
 
 
 def link_input(source, target):
@@ -185,7 +188,11 @@ def build(game, dest, source, cache):
         profiles = source / "mode-rulesets.json"
         supplied_rules = profiles.is_file() and (verified is None or "mode-rulesets.json" in verified)
         generate_rules = not rules and not supplied_rules
+        partial_maps = all((view / name).is_file() for name in (CLIENT_MAPS, MAP_PLACEMENTS)) and bool(
+            missing_map_placements(view / CLIENT_MAPS, view / MAP_PLACEMENTS)
+        )
         if (generate_rules or need_protocol
+                or partial_maps
                 or not (mode and tags and anchors and projectiles and statuses and junkenstein and wheel_assets)
                 or not all((data / n).is_file() for n in GENERATED)
                 or any(not (view / name).is_file() for name in (*REQUIRED_COLLISION, *REQUIRED_JUNKENSTEIN))

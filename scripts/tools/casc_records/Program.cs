@@ -25,7 +25,7 @@ internal static class Program
         {
             Console.Error.WriteLine(
                 "Usage: CascRecords <DataTool dir> <install> <text locale> <speech locale> " +
-                "<--map-chunks|--asset-guids|--guids-file> <value> --out <output.json> [--include-root-models]"
+                "<--map-chunks|--map-chunks-file|--asset-guids|--guids-file> <value> --out <output.json> [--include-root-models]"
             );
             return 2;
         }
@@ -62,6 +62,7 @@ internal static class Program
             switch (args[i])
             {
                 case "--map-chunks":
+                case "--map-chunks-file":
                 case "--asset-guids":
                 case "--guids-file":
                     if (mode != null || i + 1 >= args.Length)
@@ -84,8 +85,8 @@ internal static class Program
 
         if (mode == null || string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(outputPath))
             throw new ArgumentException("A GUID selector and --out path are required.");
-        if (mode == "--map-chunks" && includeRootModels)
-            throw new ArgumentException("--include-root-models cannot be combined with --map-chunks.");
+        if (mode.StartsWith("--map-chunks", StringComparison.Ordinal) && includeRootModels)
+            throw new ArgumentException("--include-root-models cannot be combined with a map chunk selector.");
 
         var requested = ParseRequestedGuids(mode, value);
         Export(install, textLocale, speechLocale, requested, includeRootModels, outputPath);
@@ -93,11 +94,11 @@ internal static class Program
 
     private static SortedSet<ulong> ParseRequestedGuids(string mode, string value)
     {
-        IEnumerable<string> tokens = mode == "--guids-file"
+        IEnumerable<string> tokens = mode is "--guids-file" or "--map-chunks-file"
             ? File.ReadAllLines(value).Select(line => line.Trim()).Where(line => line.Length > 0)
             : value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        var pattern = mode == "--map-chunks" ? ChunkPattern : AssetPattern;
+        var pattern = mode.StartsWith("--map-chunks", StringComparison.Ordinal) ? ChunkPattern : AssetPattern;
         var pending = new SortedSet<ulong>();
         foreach (var token in tokens)
         {

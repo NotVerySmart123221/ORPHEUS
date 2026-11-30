@@ -220,6 +220,7 @@ jobs:
           scripts.tests.test_runtime_state_metadata
           scripts.tests.test_model_hardpoints
           scripts.tests.test_runtime_entrypoint
+          scripts.tests.test_runtime_map_records
           scripts.tests.test_runtime_projectiles
           scripts.tests.test_runtime_rulesets
           scripts.tests.test_runtime_status

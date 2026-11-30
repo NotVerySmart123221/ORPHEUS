@@ -11,7 +11,9 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime_validation import (
+    CLIENT_MAPS,
     GRAPH,
+    MAP_PLACEMENTS,
     PRACTICE_MODE,
     REQUIRED_COLLISION,
     REQUIRED_ENRICHED,
@@ -51,6 +53,11 @@ class RuntimeValidationTest(unittest.TestCase):
         }
         self.extra = self.root / "extra.bin"
         self.extra.write_bytes(b"fixture")
+        (self.root / CLIENT_MAPS).write_text(
+            '{"test":{"MapGUID":"000000000123.002","GameModes":[{"GUID":"000000000015.0C5"}]}}',
+            encoding="utf-8",
+        )
+        (self.root / MAP_PLACEMENTS).write_text('{"0x0800000000000123":{"placeables":[32]}}', encoding="utf-8")
         for name in REQUIRED_COLLISION:
             p = self.root / name
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -95,6 +102,12 @@ class RuntimeValidationTest(unittest.TestCase):
             validate_pack(self.root)
         self.extra.unlink()
         with self.assertRaises(ValueError):
+            validate_pack(self.root)
+
+    def test_rejects_checksummed_catalog_missing_an_authored_map(self):
+        (self.root / MAP_PLACEMENTS).write_text("{}", encoding="utf-8")
+        self.write_graphs(self.graphs)
+        with self.assertRaisesRegex(ValueError, "Missing authored map placements for 0x0800000000000123"):
             validate_pack(self.root)
 
     def test_supplement_manifest_is_independent_of_gameplay_metadata(self):

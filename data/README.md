@@ -2,7 +2,7 @@
 
 Public Rust tests use synthetic fixtures. The native server and its prepared-runtime tests use a private build **1.74.0.0.104319** pack generated locally from your own Overwatch 1.74 installation — **no separately downloaded protocol tables, descriptors, templates, or signing keys are required**.
 
-## Build a Practice Range pack (Zero External Inputs)
+## Build a runtime pack from a local installation
 
 Run a single command from the repository root on Windows. Supply the directory containing the retail `.build.info` and `data/casc/data`:
 
@@ -15,7 +15,7 @@ For extraction, install **Git**, **Python 3.12+**, **Rust (`>= 1.85.0`) + MSVC B
 
 | Default Windows directory | Purpose |
 | --- | --- |
-| `%LOCALAPPDATA%\ORPHEUS\inputs-104319` | Optional local overrides or additional maps/voice catalogs (not required for a fresh Practice Range build) |
+| `%LOCALAPPDATA%\ORPHEUS\inputs-104319` | Optional local overrides or additional maps and voice catalogs |
 | `%LOCALAPPDATA%\ORPHEUS\build-cache` | Public extraction tools and reusable per-stage build cache |
 | `%LOCALAPPDATA%\ORPHEUS\runtime-104319` | Finished pack, published atomically after verification |
 
@@ -29,8 +29,9 @@ When `--inputs` is empty or absent, `scripts/runtime.py build` automatically pro
 2. **CASC Resource Keys (`data/resource_keys_174.json`)**: extracted from local `090` (`STUResourceKey`) assets (`scripts/runtime_resource_keys.py`).
 3. **Catalogs, Collision, Graphs, Rulesets, Stock Models & Enriched Gameplay Data**: hero/item/map catalogs, Practice Range movement & ray collision caches (`collision/0688.col`, `collision/0688.rays.col`), StateScript graphs with persistent projectile definitions and `0C5`/`003`/`01B` metadata, Practice Range `0C6` rulesets, 32 stock hero reference skeletons & hardpoints (`scripts/tools/model_anchors/README.md`), localized voice catalogs (`data/player_voice_174.json`, `data/voice_effects_174.json`), and full enriched gameplay catalogs (`data/combat_hurt_volumes.json`, `data/combat_voice_174.json`, `data/emote_aliases_174.json`, `data/emote_blend_trees_174.json`, `data/emote_durations_174.json`, `data/emote_scalar_tracks_174.json`, `data/greeting_durations_174.json`, `data/map_environment_174.json` via `scripts/tools/enriched_catalog/README.md`).
 4. **Clean-Room Protocol Tables & Signing Key**: Battle.net RPC descriptors (`bnet/descriptors.pb`), 104319 StateScript wire codecs (`data/statescript_codecs_174.json`), schema-conformant lobby message templates (`data/retail_templates.json`), and a fresh local 64-byte `data/lobby_state_blob.key`.
+5. **Map placements and collision**. The builder reads every retail map header with authored modes and exports the corresponding placement indexes, mode filters, and spawn data. Escort, Hybrid, Assault, and Control maps also contain objectives, rooms, and applicable payload rails and moving collision shapes. The builder generates movement and ray caches from the local installation. Mode rule defaults come from the local ruleset assets.
 
-Any matching file you place in `--inputs` overrides the corresponding auto-generated output. Keep exports, game files and the finished pack private.
+Matching files in `--inputs` supply local overrides. A map catalog missing retail variants is rebuilt from the installation. Keep exports, game files and the finished pack private.
 
 An older pack with only hardpoint positions still works with `python scripts/runtime.py check <pack>`. A bone lookup in that pack returns unknown. To add the skeletons, build into a new directory using the older pack as input.
 
@@ -40,7 +41,7 @@ python scripts/runtime.py build "C:\Games\Overwatch" --inputs "D:\private\old-pa
 
 Verification checks the stock graph loader and reports unresolved graph references. The tested 104319 installation and previous prepared packs both lack `0F9C` (it is absent from retail 104319 CASC). A shared script (`0x01C7`) references it from a message handler; the runtime starts cleanly without this graph.
 
-On a supported server platform, use `python scripts/runtime.py check` for the default pack or `python scripts/runtime.py check <pack>` for a custom output with Python and the native Rust server or its build toolchain. This verifies the manifest hashes and the Practice Range graph data, then runs native preflight (`--check-runtime-graphs`). Add `--complete` to require the same stock models, projectile definitions, localized voice catalogs, status scripts, and collision caches as a fresh build, or `--files-only` to skip the native build and preflight. A missing item returns a nonzero exit code with its name. It does not start the game. Set `ORPHEUS_RUNTIME_DIR` to the verified pack for prepared-runtime tests. On Windows you can then launch with the [setup script](../scripts/setup_and_play.ps1) or [launcher](../scripts/PLAY_ORPHEUS.cmd).
+On a supported server platform, use `python scripts/runtime.py check` for the default pack or `python scripts/runtime.py check <pack>` for a custom output. This verifies the manifest hashes, map placement coverage, and required gameplay data, then runs native preflight (`--check-runtime-graphs`). Add `--files-only` to skip the native preflight. A missing item returns a nonzero exit code with its name. Set `ORPHEUS_RUNTIME_DIR` to the verified pack for prepared-runtime tests. On Windows you can then launch with the [setup script](../scripts/setup_and_play.ps1) or [launcher](../scripts/PLAY_ORPHEUS.cmd).
 
 ---
 

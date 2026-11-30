@@ -71,6 +71,8 @@ Type `reload` + Enter in the server console at any time to hot-reload your Lua m
 
 All you need is your own local **Overwatch 1 (build 1.74.0.0.104319)** installation on Windows. ORPHEUS builds a single self-contained, verified runtime pack (Practice Range `0688`, Junkenstein's Revenge `06C9`, all 32 heroes, 1:1 skeletal multi-capsule hurtboxes, emotes/greetings, localized voice lines, 65 retail status/aura scripts, and map environments) automatically — **no external protocol tables, packet captures, private keys, or optional zip packs are required**.
 
+The builder also exports placements, mode filters, spawn points, and collision caches for every retail map variant with authored modes. Escort, Hybrid, Assault, and Control also get their objective and spawn-room data.
+
 ### Prerequisites
 
 Install the following once (everything works in built-in **Windows PowerShell 5.1**; PowerShell 7 is not required):
@@ -97,7 +99,7 @@ python scripts/runtime.py build "C:\Games\Overwatch"
 
 - Output pack: `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (cached extraction artifacts live under `%LOCALAPPDATA%\ORPHEUS\build-cache` so future rebuilds are fast; never commit game files or generated packs).
 - To re-verify an existing pack at any time: `python scripts/runtime.py check --complete` (or `--files-only` to skip compiling Rust).
-- To rebuild cleanly after pulling updates, delete `%LOCALAPPDATA%\ORPHEUS\runtime-104319` and re-run Step 2.
+- To rebuild from the client after pulling updates, pass `--output <new-directory>`, then start the launcher with `-RuntimeDir <new-directory>`.
 - Custom paths / extra maps: pass `--inputs <dir>` or `--output <dir>`.
 
 ### Step 3 — Launch the server & Overwatch 1.74 client
