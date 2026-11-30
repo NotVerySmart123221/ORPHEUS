@@ -321,10 +321,12 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
                 assert!(!retried_all_creates);
                 assert!(creates.insert(record.entity));
             }
-            if let Some(_body) = record.possessed_body {
-                assert_eq!(
-                    record.entity, CONTROLLER,
-                    "ambient Practice Range bots must not possess PLAYER_DEFINITION controllers"
+            if let Some(body) = record.possessed_body {
+                assert!(
+                    record.entity == CONTROLLER || (BOT_ENTITY..BOT_ENTITY + 15).contains(&body),
+                    "unexpected controller possession for entity {:08x} body {:08x}",
+                    record.entity,
+                    body
                 );
             }
             if record.movement {
@@ -386,7 +388,7 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
                 }
             }
         }
-        if !retried_all_creates && creates.len() == 21 && lost.iter().all(|id| creates.contains(id))
+        if !retried_all_creates && creates.len() == 36 && lost.iter().all(|id| creates.contains(id))
         {
             retried_all_creates = true;
             // Receive one more datagram before acknowledging these creates.

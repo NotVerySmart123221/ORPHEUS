@@ -23,6 +23,13 @@ const HIT_PRESENTATION_MESSAGE: u64 = 0x0240_0000_0000_0012;
 const ELIMINATION_PRESENTATION_MESSAGE: u64 = 0x0240_0000_0000_0093;
 
 pub const MAX_INIT_WORK: usize = 100_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceTargetMode {
+    pub min_y: f64,
+    pub stay_under_roof: bool,
+    pub max_climb_height: f64,
+}
 const MAX_PLUG_DEPTH: usize = 64;
 const MAX_EVENTS_PER_UPDATE: usize = 1000;
 const MAX_PENDING_EVENTS: usize = 16_384;

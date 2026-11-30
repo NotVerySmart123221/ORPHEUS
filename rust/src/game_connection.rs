@@ -10,7 +10,7 @@ use crate::match_handoff::Handoff;
 
 pub const HANDOFF_TIME: Duration = Duration::from_secs(60);
 pub const SILENCE_TIME: Duration = Duration::from_secs(10);
-pub const LEAVE_GRACE: Duration = Duration::from_secs(3);
+pub const LEAVE_GRACE: Duration = Duration::from_secs(1);
 pub const MAX_CONNECTION_ID: u32 = 0x0fff_ffff;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -524,14 +524,21 @@ mod tests {
         game.receive(&datagram(&client, 0, SYN, &[]), address, secs(1))
             .unwrap();
         assert!(game.begin_leaving(CONN, secs(2)));
-        assert!(!game.begin_leaving(CONN, secs(3)));
+        assert!(!game.begin_leaving(CONN, secs(2) + Duration::from_millis(500)));
         let received = game
-            .receive(&datagram(&client, 1, ACK, &[2]), address, secs(4))
+            .receive(
+                &datagram(&client, 1, ACK, &[2]),
+                address,
+                secs(2) + Duration::from_millis(500),
+            )
             .unwrap();
         assert_eq!(received.ack, Some((7, 13)));
         assert_eq!(received.payload, None);
-        assert!(game.expire(secs(4), false).is_empty());
-        assert_eq!(game.expire(secs(5), false)[0].reason, Timeout::LeaveGrace);
+        assert!(game.expire(secs(2), false).is_empty());
+        assert_eq!(
+            game.expire(secs(2) + LEAVE_GRACE, false)[0].reason,
+            Timeout::LeaveGrace
+        );
     }
 
     #[test]

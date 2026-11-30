@@ -43,16 +43,25 @@ def _export_records(
     return RecordCatalog.load(catalog_path, collision_chunks=map_chunks).records
 
 
-def _practice_room_placeables(game_maps, header: dict, raw: Path, ents: Path) -> list[dict]:
+def _practice_room_placeables(
+    game_maps, header: dict, raw: Path, ents: Path
+) -> tuple[list[dict], list[int], dict | None]:
     base, entities = game_maps.read_map(raw, header["map"])
     stus = game_maps.instance_data(ents, header["index"])
     out = []
+    scene_placeables = []
+    console = None
     for number, (entity, data) in enumerate(zip(entities, stus, strict=True)):
         if entity["client_id"] != 0:
             continue
         graphs = game_maps.graph_vars(data)
         definition = entity["definition"] & 0xFFFFFFFF
         flat = base + number
+        if definition == 0x0516:
+            scene_placeables.append(flat)
+        elif definition == 0x3963 and console is None:
+            pos = entity.get("position") or [0.0, 0.0, 0.0]
+            console = {"placeable": flat, "position": [float(v) for v in pos]}
         if definition in (0x1307, 0x130C, 0x1225):
             out.append(
                 {
@@ -68,7 +77,7 @@ def _practice_room_placeables(game_maps, header: dict, raw: Path, ents: Path) ->
             out.append({"placeable": flat, "kind": "barrier", "rooms": [[0, 0]]})
         elif game_maps.SPAWN_DOOR_GRAPH in graphs:
             out.append({"placeable": flat, "kind": "door", "rooms": [[0, 0]]})
-    return out
+    return out, scene_placeables, console
 
 
 def write_maps_and_geometry(
@@ -119,11 +128,15 @@ def write_maps_and_geometry(
             )
             if not p_entry.get("spawns"):
                 p_entry["spawns"] = combined_maps[f"0x{PRACTICE_RANGE.map_guid:016X}"]["spawns"]
-            room_placeables = _practice_room_placeables(
+            room_placeables, scene_placeables, target_console = _practice_room_placeables(
                 game_maps, p_header, map_0688_dir / "raw", map_0688_dir / "ents"
             )
             if room_placeables:
                 p_entry["practice_room_placeables"] = room_placeables
+            if scene_placeables:
+                p_entry["practice_scene_placeables"] = scene_placeables
+            if target_console is not None:
+                p_entry["hero_target_console"] = target_console
             combined_maps[f"0x{PRACTICE_RANGE.map_guid:016X}"] = p_entry
     j_header = next(
         (h for h in game_maps.headers(xml) if h.get("map") == (JUNKENSTEIN_MAP & 0xFFFFFFFF)),

@@ -1447,7 +1447,8 @@ impl Bot {
             return true;
         }
         let mut velocity = self.velocity;
-        let continuing = self.combat_motion_tick.is_some() && velocity != [0.0; 3];
+        let continuing = self.combat_motion_tick.is_some()
+            && (velocity != [0.0; 3] || (self.movement_flags & IN_AIR) != 0);
         let mut applied_impulse = false;
         self.velocity_changes.retain(|&(due, change)| {
             if due <= tick {
@@ -1733,18 +1734,23 @@ impl Bot {
         &mut self,
         tick: u32,
         plan: impl FnOnce([f64; 3], [f64; 3]) -> PathQuery,
-    ) {
+    ) -> bool {
         if self.has_combat_motion() || self.is_stunned(tick) {
-            return;
+            return false;
         }
         if !self.patrol_active() {
             if !self.dead && self.spawn.placement_graphs.is_empty() && self.target.is_none() {
                 let Some(destination) = self.anchor_return else {
-                    return;
+                    return false;
                 };
                 if planar_distance(self.position, destination) > ARRIVED {
                     if tick < self.rejoin_retry_tick {
-                        return;
+                        return false;
+                    }
+                    if self.collision.is_some() && (destination[1] - self.position[1]).abs() > 0.6 {
+                        self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
+                        self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
+                        return false;
                     }
                     if let PathQuery::Found(path) = plan(self.position, destination) {
                         self.rejoin_failures = 0;
@@ -1765,16 +1771,17 @@ impl Bot {
                             self.turning = 0.0;
                         }
                     }
+                    return true;
                 }
             }
-            return;
+            return false;
         }
         let Some(destination) = self.patrol_rejoin.take() else {
-            return;
+            return false;
         };
         if tick < self.rejoin_retry_tick {
             self.patrol_rejoin = Some(destination);
-            return;
+            return false;
         }
         if let PathQuery::Found(path) = plan(self.position, destination) {
             self.rejoin_failures = 0;
@@ -1789,6 +1796,7 @@ impl Bot {
             self.rejoin_failures = self.rejoin_failures.saturating_add(1).min(5);
             self.rejoin_retry_tick = tick.saturating_add(30u32 << self.rejoin_failures);
         }
+        true
     }
 
     /// Freeze the room's actor-contact admission for this update tick.

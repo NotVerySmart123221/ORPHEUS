@@ -295,6 +295,8 @@ pub struct Mover {
     posture: Posture,
     modifiers: ModifierTimeline,
     cinematic_aim: Option<[i32; 2]>,
+    pitch_lock: Option<i32>,
+    surface_target_mode: Option<crate::script_init::SurfaceTargetMode>,
     authored_facing: Option<[i32; 2]>,
     tether: Option<crate::script_init::TetherConstraint>,
     move_request: Option<([f64; 3], f64)>,
@@ -345,6 +347,8 @@ impl Mover {
             posture: Posture::new(&base),
             modifiers: ModifierTimeline::default(),
             cinematic_aim: None,
+            pitch_lock: None,
+            surface_target_mode: None,
             authored_facing: None,
             tether: None,
             move_request: None,
@@ -552,6 +556,17 @@ impl Mover {
 
     pub(crate) fn set_cinematic_aim(&mut self, aim: Option<[i32; 2]>) {
         self.cinematic_aim = aim;
+    }
+
+    pub(crate) fn set_pitch_lock(&mut self, pitch: Option<i32>) {
+        self.pitch_lock = pitch;
+    }
+
+    pub(crate) fn set_surface_target_mode(
+        &mut self,
+        mode: Option<crate::script_init::SurfaceTargetMode>,
+    ) {
+        self.surface_target_mode = mode;
     }
 
     pub(crate) fn set_authored_facing(&mut self, facing: Option<[i32; 2]>) {
@@ -824,6 +839,8 @@ impl Mover {
             last_stepped = Some(command);
             if let Some(aim) = self.cinematic_aim.or(self.authored_facing) {
                 [command.yaw, command.pitch] = aim;
+            } else if let Some(pitch) = self.pitch_lock {
+                command.pitch = pitch;
             }
             self.step_pose(rays, command, dt, blockers)?;
             self.corrected_input = corrected_input;
@@ -1088,6 +1105,26 @@ impl Mover {
             allow_arrival_settle,
             standing_on_actor,
         )?;
+        if let Some(mode) = self.surface_target_mode {
+            let [px, cur_y, pz] = self.pose.position;
+            let mut ceiling_y = cur_y + mode.max_climb_height;
+            if mode.stay_under_roof {
+                if let Ok(Some(roof)) = rays.cast_ray(
+                    [px, cur_y + 0.5, pz],
+                    [0.0, 1.0, 0.0],
+                    mode.max_climb_height + 2.0,
+                    self.category,
+                ) {
+                    ceiling_y = ceiling_y.min((cur_y + 0.5 + roof.distance - 0.5).max(cur_y));
+                }
+            }
+            let min_y = mode.min_y.max(cur_y - 30.0);
+            if let Some(floor_hit) = rays.ground(px, pz, ceiling_y, min_y, self.category) {
+                self.pose.position[1] = snap(floor_hit.y);
+                self.body = self.body.fresh_at(self.pose.position.map(|v| v as f32));
+            }
+            self.pose.velocity[1] = 0.0;
+        }
         // Reference parity: the owner's correction window opens on a pose
         // whose dt-valid drive actually moved the feet, not on every predicted
         // tether swing tick (client predicts `0x14E4` tether locally; forcing

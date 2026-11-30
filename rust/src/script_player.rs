@@ -345,6 +345,8 @@ impl PlayerBodyFactory {
             sighting_source: None,
             death_source: None,
             cinematic_aim: Default::default(),
+            pitch_lock: Default::default(),
+            surface_target_mode: Default::default(),
             facing_claims: Default::default(),
             deadeye_scene: DeadeyeScene::default(),
             velocity_changes: Vec::new(),

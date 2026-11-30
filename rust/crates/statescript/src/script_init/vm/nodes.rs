@@ -338,7 +338,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_AFBB59E9"
                 if self
                     .world
-                    .admits_generic_player_runtime(self.site(id, node)) =>
+                    .admits_generic_player_runtime(self.site(id, node))
+                    || self.world.admits_velocity_ops(self.site(id, node)) =>
             {
                 let site = self.site(id, node);
                 // `m_C285CBB2` is the impulse recipient (target); `m_0F99C09F` is the instigator.
@@ -3534,6 +3535,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             if node.class == "STU_54FEB21C"
                 && timed_graph_duration.is_none()
                 && (node.links("m_onFinishedPlug").next().is_some()
+                    || node.links("m_onEndPlug").next().is_some()
                     || field(&node.fields, "m_0B1AA8CA").is_null())
             {
                 self.post(id, Event::Finish(key.raw))?;
@@ -4512,15 +4514,65 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .filter(|len| len.is_finite() && *len > 0.0)
             .unwrap_or(0.0);
 
+        let radius = self
+            .evaluate(id, node, field(&node.fields, "m_castRadius"), caller)
+            .and_then(pool_number)
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .unwrap_or(0.0);
+
         let hit = match (origin, direction) {
-            (Some(origin), Some(direction)) if length > 0.0 => self
-                .world
-                .ability_ground_ray(site, self.machine.frame, origin, direction, length)
-                .or_else(|| {
+            (Some(origin), Some(direction)) if length > 0.0 => {
+                let cast_one = |start: [f64; 3]| {
                     self.world
-                        .spatial_ray_cast(site, self.machine.frame, origin, direction, length)
-                })
-                .flatten(),
+                        .ability_ground_ray(site, self.machine.frame, start, direction, length)
+                        .or_else(|| {
+                            self.world.spatial_ray_cast(
+                                site,
+                                self.machine.frame,
+                                start,
+                                direction,
+                                length,
+                            )
+                        })
+                        .flatten()
+                };
+                let mut best = cast_one(origin);
+                if radius > 0.0 {
+                    let up = if direction[1].abs() < 0.99 {
+                        [0.0, 1.0, 0.0]
+                    } else {
+                        [1.0, 0.0, 0.0]
+                    };
+                    let rx = direction[1] * up[2] - direction[2] * up[1];
+                    let ry = direction[2] * up[0] - direction[0] * up[2];
+                    let rz = direction[0] * up[1] - direction[1] * up[0];
+                    let rlen = rx.hypot(ry).hypot(rz).max(1e-6);
+                    let right = [rx / rlen * radius, ry / rlen * radius, rz / rlen * radius];
+                    let fx = right[1] * direction[2] - right[2] * direction[1];
+                    let fy = right[2] * direction[0] - right[0] * direction[2];
+                    let fz = right[0] * direction[1] - right[1] * direction[0];
+                    let flen = fx.hypot(fy).hypot(fz).max(1e-6);
+                    let fwd = [fx / flen * radius, fy / flen * radius, fz / flen * radius];
+                    for offset in [
+                        right,
+                        [-right[0], -right[1], -right[2]],
+                        fwd,
+                        [-fwd[0], -fwd[1], -fwd[2]],
+                    ] {
+                        let start = [
+                            origin[0] + offset[0],
+                            origin[1] + offset[1],
+                            origin[2] + offset[2],
+                        ];
+                        if let Some(cand) = cast_one(start) {
+                            if best.as_ref().is_none_or(|cur| cand.distance < cur.distance) {
+                                best = Some(cand);
+                            }
+                        }
+                    }
+                }
+                best
+            }
             _ => None,
         };
 

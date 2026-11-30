@@ -417,8 +417,29 @@ fn prepared_wrecking_ball_fireball_swings_into_enemy_for_damage_and_knockback() 
         .player_spawn_mover_at(hero.body, viewer.team, start_pos, grapple_yaw)
         .unwrap();
     scene.simulation_mut().player_body_mut(id).unwrap().mover = plaza_mover;
-    // Move the training bot out of the way until Fireball activates.
-    scene.simulation_mut().body_mut(bot).unwrap().position = [bx, by, bz - 10.0];
+    // Move the training bot out of the way (on solid ground) until Fireball activates.
+    let parked_pos = [
+        [bx, bz - 10.0],
+        [bx + 8.0, bz],
+        [bx - 8.0, bz],
+        [bx, bz - 4.0],
+    ]
+    .into_iter()
+    .find_map(|[px, pz]| {
+        scene
+            .test_combat_rays()
+            .cast_ray(
+                [px, by + 2.0, pz],
+                [0.0, -1.0, 0.0],
+                4.0,
+                crate::scene_assets::MOVER_CATEGORY,
+            )
+            .ok()
+            .flatten()
+            .map(|hit| [px, by + 2.0 - hit.distance, pz])
+    })
+    .unwrap_or([bx, by, bz - 4.0]);
+    scene.simulation_mut().body_mut(bot).unwrap().position = parked_pos;
 
     for step in 0..RELEASE + 40 {
         tick += 1;

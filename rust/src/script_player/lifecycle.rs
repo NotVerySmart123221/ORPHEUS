@@ -295,6 +295,20 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.world.cinematic_aim.last().map(|(_, aim)| *aim)
     }
 
+    fn pitch_lock(&self) -> Option<i32> {
+        if self.world.vitals.death().is_some() {
+            return None;
+        }
+        self.world.pitch_lock.last().map(|(_, &pitch)| pitch)
+    }
+
+    fn surface_target_mode(&self) -> Option<crate::script_init::SurfaceTargetMode> {
+        if self.world.vitals.death().is_some() {
+            return None;
+        }
+        self.world.surface_target_mode.last().map(|(_, &mode)| mode)
+    }
+
     fn authored_facing(&self) -> Option<[i32; 2]> {
         if self.world.vitals.death().is_some() {
             return None;

@@ -753,6 +753,7 @@ impl PreparedScene {
         let world = self.contacts.as_ref();
         let queries = BotQueries::new(map.free_for_all, movers, &self.ground, world)
             .with_breakables(&self.breakables);
+        let mut rejoin_budget = 1usize;
         self.simulation.for_each_body_mut(|bot| {
             let combat_motion = bot.has_combat_motion();
             if let Some(contacts) = contacts
@@ -763,17 +764,20 @@ impl PreparedScene {
             }
             let category = mover_category(map, bot.spawn.team);
             let mut ground = ground_height(floor, category);
+            if let Some(world) = world.filter(|_| !bot.has_collision()) {
+                let settings = movers.for_body(Some(bot.spawn.body));
+                bot.attach_collision(settings, Arc::clone(world), category, &mut ground);
+                bot.set_breakables(Arc::clone(&self.breakables));
+            }
             if combat_motion {
                 let settings = movers.for_body(Some(bot.spawn.body));
-                if let Some(world) = world.filter(|_| !bot.has_collision()) {
-                    bot.attach_collision(settings, Arc::clone(world), category, &mut ground);
-                    bot.set_breakables(Arc::clone(&self.breakables));
-                }
                 if bot.step_combat_motion(tick, settings, &mut ground) {
                     return;
                 }
             }
-            queries.rejoin_patrol(bot, tick, category);
+            if rejoin_budget > 0 && queries.rejoin_patrol(bot, tick, category) {
+                rejoin_budget -= 1;
+            }
             if let Err(error) = bot.step(tick, patrol, ground) {
                 eprintln!(
                     "Patrol for bot {:08x} stopped at frame {tick}: {error}",

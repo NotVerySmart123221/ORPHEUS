@@ -8,7 +8,7 @@ use crate::{game_content::GameMap, game_messages::Message, room_primitives::SPEC
 
 pub const RETAIL_QUANTA: u32 = 16_000;
 pub const TOURNAMENT_QUANTA: u32 = 7_000;
-pub const PARTICIPANTS: usize = 16;
+pub const PARTICIPANTS: usize = 24;
 pub(crate) const FREE_FOR_ALL_TEAM: u8 = 4;
 
 /// Membership of the admitted player roster, independent of spawned bodies.

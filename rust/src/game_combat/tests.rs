@@ -5440,14 +5440,29 @@ fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
     let encoder = crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs);
     for (idx, &placeable) in scene.practice_health_packs().iter().enumerate() {
         let mega = idx % 2 == 0;
-        let snap =
-            crate::pvp_mode::presentation::health_pack(graphs, placeable, mega, true, 1.0).unwrap();
+        let ready = crate::game_combat::HealthPackVisual {
+            mega,
+            ready: true,
+            picker: 0,
+            generation: 1,
+            cooldown_secs: if mega { 15.0 } else { 10.0 },
+            remaining_ms: 0,
+        };
+        let snap = crate::pvp_mode::presentation::health_pack(graphs, placeable, ready).unwrap();
         assert!(encoder.full(&snap).unwrap().bit_len() > 0);
-        let cd = crate::pvp_mode::presentation::health_pack(graphs, placeable, mega, false, 0.4)
-            .unwrap();
+        let cd_vis = crate::game_combat::HealthPackVisual {
+            mega,
+            ready: false,
+            picker: 0xa000_0100,
+            generation: 1,
+            cooldown_secs: if mega { 15.0 } else { 10.0 },
+            remaining_ms: if mega { 15000 } else { 10000 },
+        };
+        let cd = crate::pvp_mode::presentation::health_pack(graphs, placeable, cd_vis).unwrap();
         assert!(encoder.full(&cd).unwrap().bit_len() > 0);
     }
-    let console = crate::pvp_mode::presentation::practice_target_console(graphs, 267).unwrap();
+    let console =
+        crate::pvp_mode::presentation::practice_target_console(graphs, 267, None, 0).unwrap();
     assert!(encoder.full(&console).unwrap().bit_len() > 0);
     let pedestal = crate::pvp_mode::presentation::practice_target_pedestal(graphs, 586).unwrap();
     assert!(encoder.full(&pedestal).unwrap().bit_len() > 0);

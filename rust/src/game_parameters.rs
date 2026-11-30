@@ -13,6 +13,9 @@ pub(crate) const CLIENT_WHEEL_ACTION: u32 = 21608;
 const WHEEL_USE: u64 = 0x0240_0000_0000_1313;
 pub const PICK_HERO: u64 = 0x0240_0000_0000_1361;
 pub const OPEN_OR_CLOSE: u64 = 0x0240_0000_0000_1360;
+pub const PICK_TARGET_HERO: u64 = 0x0240_0000_0000_1213;
+pub const OPEN_TARGET_HERO: u64 = 0x0240_0000_0000_0832;
+pub const CLOSE_TARGET_HERO: u64 = 0x0240_0000_0000_09DE;
 const HERO_ASSET_TYPE: u16 = 0x02e0;
 const WHEEL_ACTION_PREFIX: u64 = 0x0a90_0000_0000_0000;
 const WHEEL_SELECTION: u64 = 0x0240_0000_0000_02a3;
@@ -213,6 +216,14 @@ impl<'a> ClientGameMessage<'a> {
             OPEN_OR_CLOSE => Some(HeroSelectRequest::OpenOrClose(
                 self.parameters.bool_before_entities(),
             )),
+            PICK_TARGET_HERO => Some(HeroSelectRequest::TargetHero {
+                hero: self
+                    .parameters
+                    .find_asset(HERO_ASSET_TYPE, |guid| heroes.get(guid)),
+                confirmed: self.parameters.bool_before_entities().unwrap_or(false),
+            }),
+            OPEN_TARGET_HERO => Some(HeroSelectRequest::OpenTargetHero),
+            CLOSE_TARGET_HERO => Some(HeroSelectRequest::CloseTargetHero),
             _ => None,
         }
     }
@@ -225,6 +236,13 @@ pub enum HeroSelectRequest<'a> {
     ReopenAssembly,
     /// Without a readable bool, the client request toggles the current screen.
     OpenOrClose(Option<bool>),
+    /// Practice Range target-hero console selection (`0x0240_0000_0000_1213`).
+    TargetHero {
+        hero: Option<&'a Hero>,
+        confirmed: bool,
+    },
+    OpenTargetHero,
+    CloseTargetHero,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const IO_POLL: Duration = Duration::from_millis(250);
+const IO_POLL: Duration = Duration::from_millis(50);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) struct PeerStream {

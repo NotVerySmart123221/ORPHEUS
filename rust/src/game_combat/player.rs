@@ -709,6 +709,8 @@ impl RoomSimulation {
         let frame = state.mover.pose().frame.unwrap_or(state.frame);
         state.mover.track_modifiers(frame, &BTreeMap::new());
         state.mover.set_cinematic_aim(None);
+        state.mover.set_pitch_lock(None);
+        state.mover.set_surface_target_mode(None);
         state.mover.set_authored_facing(None);
         state.mover.clear_pending_script_motion();
         if let Some(mut runtime) = state.runtime.take() {
@@ -1422,30 +1424,7 @@ impl RoomSimulation {
                 continue;
             }
             if let Some(pose) = state.history.at(view, state.target_pose()) {
-                let m_pose = state.mover.pose();
-                let speed = m_pose.velocity[0].hypot(m_pose.velocity[2]);
-                let postures = self.ability_rules.postures;
-                let is_ball_roll = (state.body_template == postures.wrecking_ball_body
-                    || pose.radius >= postures.wrecking_ball_roll_min_radius)
-                    && pose.height <= postures.wrecking_ball_roll_max_height
-                    && speed > postures.wrecking_ball_roll_min_speed;
-                let posture = if is_ball_roll {
-                    crate::game_hitscan::HurtPosture::Ball
-                } else if state.body_template == postures.bastion_body
-                    && state.mover.crouched()
-                    && speed < postures.bastion_sentry_max_speed
-                {
-                    crate::game_hitscan::HurtPosture::Sentry
-                } else {
-                    crate::game_hitscan::HurtPosture::Standard
-                };
-                let stance = crate::game_hitscan::SkeletalStance {
-                    yaw: m_pose.yaw,
-                    speed,
-                    crouched: state.mover.crouched(),
-                    head_protected: is_ball_roll,
-                    posture,
-                };
+                let stance = player_stance(state, &self.ability_rules.postures);
                 candidates.push((
                     state.id.entity,
                     queries
@@ -1469,7 +1448,9 @@ impl RoomSimulation {
                 .map(|state| super::WeaponTarget {
                     wire: state.id.entity,
                     team: state.team,
-                    pose: queries.hurt_pose(state.body_template, state.target_pose()),
+                    pose: queries
+                        .hurt_pose(state.body_template, state.target_pose())
+                        .with_stance(player_stance(state, &self.ability_rules.postures)),
                 }),
         );
     }
@@ -1748,4 +1729,34 @@ impl RoomSimulation {
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn player_stance(
+    state: &PlayerBodyState,
+    postures: &crate::hero_ability_rules::PostureBodiesRule,
+) -> crate::game_hitscan::SkeletalStance {
+    let m_pose = state.mover.pose();
+    let speed = m_pose.velocity[0].hypot(m_pose.velocity[2]);
+    let pose = state.target_pose();
+    let is_ball_roll = (state.body_template == postures.wrecking_ball_body
+        || pose.radius >= postures.wrecking_ball_roll_min_radius)
+        && pose.height <= postures.wrecking_ball_roll_max_height
+        && speed > postures.wrecking_ball_roll_min_speed;
+    let posture = if is_ball_roll {
+        crate::game_hitscan::HurtPosture::Ball
+    } else if state.body_template == postures.bastion_body
+        && state.mover.crouched()
+        && speed < postures.bastion_sentry_max_speed
+    {
+        crate::game_hitscan::HurtPosture::Sentry
+    } else {
+        crate::game_hitscan::HurtPosture::Standard
+    };
+    crate::game_hitscan::SkeletalStance {
+        yaw: m_pose.yaw,
+        speed,
+        crouched: state.mover.crouched(),
+        head_protected: is_ball_roll,
+        posture,
+    }
 }

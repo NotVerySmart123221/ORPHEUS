@@ -174,6 +174,8 @@ pub(super) struct BodyWorld {
     pub(super) sighting_source: Option<SightingSource>,
     pub(super) death_source: Option<crate::game_combat::DeathSourceFacts>,
     pub(super) cinematic_aim: indexmap::IndexMap<Site, [i32; 2]>,
+    pub(super) pitch_lock: indexmap::IndexMap<Site, i32>,
+    pub(super) surface_target_mode: indexmap::IndexMap<Site, crate::script_init::SurfaceTargetMode>,
     pub(super) facing_claims: indexmap::IndexMap<Site, crate::script_init::AiFacing>,
     pub(super) deadeye_scene: DeadeyeScene,
     pub(super) velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
@@ -684,6 +686,37 @@ impl World for BodyWorld {
             self.cinematic_aim.insert(site, aim);
         } else {
             self.cinematic_aim.shift_remove(&site);
+        }
+        true
+    }
+
+    fn set_pitch_lock(&mut self, site: Site, degrees: Option<f64>) -> bool {
+        if !self.is_player_site(site) {
+            return false;
+        }
+        if let Some(degrees) = degrees {
+            let Some([_, pitch]) = crate::linked_aim::unparented_lock([0.0, degrees]) else {
+                return false;
+            };
+            self.pitch_lock.insert(site, pitch);
+        } else {
+            self.pitch_lock.shift_remove(&site);
+        }
+        true
+    }
+
+    fn set_surface_target_mode(
+        &mut self,
+        site: Site,
+        mode: Option<crate::script_init::SurfaceTargetMode>,
+    ) -> bool {
+        if !self.is_player_site(site) {
+            return false;
+        }
+        if let Some(mode) = mode {
+            self.surface_target_mode.insert(site, mode);
+        } else {
+            self.surface_target_mode.shift_remove(&site);
         }
         true
     }

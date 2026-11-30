@@ -553,7 +553,7 @@ internal static class Program
         var ent = STUHelper.GetInstance<STUEntityDefinition>(bodyGuid);
         var mc = ent?.m_componentMap?.Values.OfType<STUModelComponent>().FirstOrDefault();
         if (mc == null || (ulong)mc.m_model == 0) return null;
-        ulong blendSet = mc.m_animBlendTreeSet;
+        ulong blendSet = FindBlendTreeSetGuid(ent!, mc);
         var primary = ExtractEngineHurtCapsulesFromModel(bodyGuid, mc.m_model, blendSet, out ulong altModel);
         if (primary != null && primary.Count > 0) return primary;
         if (altModel != 0)
@@ -562,6 +562,63 @@ internal static class Program
             if (alt != null && alt.Count > 0) return alt;
         }
         return primary;
+    }
+
+    private static ulong FindBlendTreeSetGuid(STUEntityDefinition ent, STUModelComponent mc)
+    {
+        ulong direct = mc.m_animBlendTreeSet;
+        if (direct != 0 && teResourceGUID.Type(direct) == 0x21) return direct;
+        if (ent.m_componentMap == null) return direct;
+
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        ulong ScanObject(object? obj, int depth)
+        {
+            if (obj == null || depth > 3 || !visited.Add(obj)) return 0;
+            var t = obj.GetType();
+            foreach (var f in t.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+            {
+                object? v;
+                try { v = f.GetValue(obj); } catch { continue; }
+                if (v == null) continue;
+                if (v is ulong u && u != 0 && teResourceGUID.Type(u) == 0x21) return u;
+                if (v is teResourceGUID g && (ulong)g != 0 && teResourceGUID.Type((ulong)g) == 0x21) return (ulong)g;
+                var vt = v.GetType();
+                if (vt.IsGenericType && vt.Name.StartsWith("teStructuredDataAssetRef"))
+                {
+                    try
+                    {
+                        var guidProp = vt.GetProperty("GUID");
+                        if (guidProp?.GetValue(v) is teResourceGUID rg && (ulong)rg != 0 && teResourceGUID.Type((ulong)rg) == 0x21)
+                            return (ulong)rg;
+                    }
+                    catch { }
+                }
+                if (v is STUInstance)
+                {
+                    ulong sub = ScanObject(v, depth + 1);
+                    if (sub != 0) return sub;
+                }
+                else if (v is System.Collections.IEnumerable seq && v is not string)
+                {
+                    foreach (var elem in seq)
+                    {
+                        if (elem is STUInstance)
+                        {
+                            ulong sub = ScanObject(elem, depth + 1);
+                            if (sub != 0) return sub;
+                        }
+                    }
+                }
+            }
+            return 0;
+        }
+
+        foreach (var comp in ent.m_componentMap.Values)
+        {
+            ulong found = ScanObject(comp, 0);
+            if (found != 0) return found;
+        }
+        return direct;
     }
 
     private static ulong FindIdleAnimationGuid(ulong blendTreeSetGuid)
@@ -584,7 +641,17 @@ internal static class Program
         }
         rootItem ??= set.m_blendTreeItems[0];
         if (rootItem?.m_gameData is not STU_7D00A73D gd) return 0;
-        return FindFirstAnimGuid(gd, FirstAnimNode(gd), 0);
+        ulong found = FindFirstAnimGuid(gd, FirstAnimNode(gd), 0);
+        if (found != 0) return found;
+        if (gd.m_animDatas != null)
+        {
+            foreach (var ad in gd.m_animDatas)
+            {
+                if (ad.m_584DEF6E != 0 && teResourceGUID.Type(ad.m_584DEF6E) == 0x006) return ad.m_584DEF6E;
+                if (ad.m_9FCB2C8A != 0 && teResourceGUID.Type(ad.m_9FCB2C8A) == 0x006) return ad.m_9FCB2C8A;
+            }
+        }
+        return 0;
     }
 
     private static ulong FindFirstAnimGuid(STU_7D00A73D data, STU_9881546F? node, int depth)
@@ -615,6 +682,27 @@ internal static class Program
             byte ci = catNode.m_540E2FC8[^1];
             if (ci < data.m_nodes.Length)
                 return FindFirstAnimGuid(data, data.m_nodes[ci], depth + 1);
+        }
+        foreach (var f in node.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+        {
+            object? fv;
+            try { fv = f.GetValue(node); } catch { continue; }
+            if (fv is STU_7D00A73D nestedData)
+            {
+                ulong sub = FindFirstAnimGuid(nestedData, FirstAnimNode(nestedData), depth + 1);
+                if (sub != 0) return sub;
+            }
+            else if (f.Name == "m_540E2FC8" && fv is byte[] children && data.m_nodes != null)
+            {
+                foreach (byte ci in children)
+                {
+                    if (ci > 0 && ci < data.m_nodes.Length)
+                    {
+                        ulong sub = FindFirstAnimGuid(data, data.m_nodes[ci], depth + 1);
+                        if (sub != 0) return sub;
+                    }
+                }
+            }
         }
         return 0;
     }
@@ -788,10 +876,12 @@ internal static class Program
                 double idleMinY = idleCaps.Min(c => Math.Min(c.A[1], c.B[1]) - c.Radius);
                 if (idleMaxY is >= 0.8 and <= 3.8 && idleMinY >= -0.45)
                 {
-                    if (bodyGuid == 0x0400000000001403UL || bodyGuid == 0x040000000000200BUL || bodyGuid == 0x04000000000003CFUL)
+                    double bindMaxY = bindCaps.Count > 0 ? bindCaps.Max(c => Math.Max(c.A[1], c.B[1]) + c.Radius) : 0;
+                    double bindHeadY = bindCaps.Where(c => c.Critical).Select(c => Math.Max(c.A[1], c.B[1]) + c.Radius).DefaultIfEmpty(0).Max();
+                    double idleHeadY = idleCaps.Where(c => c.Critical).Select(c => Math.Max(c.A[1], c.B[1]) + c.Radius).DefaultIfEmpty(0).Max();
+                    if (Math.Abs(idleMaxY - bindMaxY) > 0.02 || Math.Abs(idleHeadY - bindHeadY) > 0.02 || bodyGuid == 0x0400000000000001UL || bodyGuid == 0x0400000000001403UL || bodyGuid == 0x040000000000200BUL || bodyGuid == 0x04000000000003CFUL)
                     {
-                        double bindMaxY = bindCaps.Count > 0 ? bindCaps.Max(c => Math.Max(c.A[1], c.B[1]) + c.Radius) : 0;
-                        Console.WriteLine($"  applied idle pose {Hex(bodyGuid)}: bindMaxY={bindMaxY:F3} -> idleMaxY={idleMaxY:F3}, idleMinY={idleMinY:F3}");
+                        Console.WriteLine($"  applied idle pose {Hex(bodyGuid)}: bindMaxY={bindMaxY:F3} -> idleMaxY={idleMaxY:F3}, bindHeadY={bindHeadY:F3} -> idleHeadY={idleHeadY:F3}");
                     }
                     return idleCaps;
                 }

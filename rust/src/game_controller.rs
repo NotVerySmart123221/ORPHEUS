@@ -25,6 +25,7 @@ const HIDE_ASSEMBLE: u32 = 8535;
 const OPEN_SELECT: u32 = 2438;
 const SELECT_SHOWN: u32 = 31435;
 const CURRENT_HERO: u32 = 940;
+const TARGET_PICKER_ENTITY: u32 = 25456;
 const PICKED: u32 = 2114;
 const PICKED_HERO: u32 = 13161;
 const OBJECTIVE_TEXT: u32 = 8975;
@@ -43,6 +44,15 @@ struct Hud {
     shared_vars: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct TargetConsoleLayout {
+    layout: Layout,
+    st_picker: usize,
+    st_close: usize,
+    sync_slots: usize,
+    state_slots: usize,
+}
+
 /// Loaded layouts keep filtered owner positions separate from raw parent state IDs.
 #[derive(Clone, Copy, Debug)]
 pub struct Controller {
@@ -52,6 +62,7 @@ pub struct Controller {
     entry: Layout,
     hud: Option<Hud>,
     parent: Option<(Layout, StateSlot)>,
+    target_console: Option<TargetConsoleLayout>,
     allow: usize,
     hero_select: usize,
     start_host: StateSlot,
@@ -68,12 +79,14 @@ pub struct ControllerFrame<'a> {
     pub select_open: bool,
     pub skins: bool,
     pub hide_assemble: bool,
+    pub disallow_select: bool,
     /// Extra presence bits of the root controller, such as notice switches.
     pub presence: Option<&'a BTreeMap<usize, Value>>,
     pub hero: Option<u64>,
     pub confirmed_hero: Option<u64>,
     pub send_selection: bool,
     pub objective: Option<(u64, u8)>,
+    pub target_console: Option<(u32, u64)>,
 }
 
 impl Controller {
@@ -94,6 +107,7 @@ impl Controller {
             entry: layout(723, 0),
             hud: None,
             parent: None,
+            target_console: None,
             allow: 0,
             hero_select: first.wire,
             start_host: second,
@@ -122,6 +136,7 @@ impl Controller {
             entry: empty_layout,
             hud: None,
             parent: None,
+            target_console: None,
             allow: 0,
             hero_select: 0,
             start_host: slot,
@@ -198,6 +213,18 @@ impl Controller {
             .nth(assembling)
             .expect("validated screen slot")
             .0;
+        let target_console = (mode_guid == PRACTICE_RANGE_MODE)
+            .then(|| graphs.graph(0x265F))
+            .flatten()
+            .and_then(|tc| {
+                Some(TargetConsoleLayout {
+                    layout: layout(tc).ok()?,
+                    st_picker: owner_slot(tc, 30).ok()?.wire,
+                    st_close: owner_slot(tc, 33).ok()?.wire,
+                    sync_slots: tc.sync_vars.len(),
+                    state_slots: tc.states.len(),
+                })
+            });
         Ok(Self {
             root: layout(root)?,
             host: layout(host)?,
@@ -205,6 +232,7 @@ impl Controller {
             entry: layout(entry)?,
             hud,
             parent,
+            target_console,
             allow: presence_bit(root, ALLOW_SELECT)?,
             hero_select: owner_slot(root, hero_select)?.wire,
             start_host: owner_slot(root, start_host)?,
@@ -237,7 +265,8 @@ impl Controller {
             self.root,
             self.parent.map(|(_, slot)| (1, slot.index)),
         );
-        root.presence.insert(self.allow, Value::Bool(true));
+        root.presence
+            .insert(self.allow, Value::Bool(!input.disallow_select));
         if let Some(extra) = input.presence {
             root.presence
                 .extend(extra.iter().map(|(&slot, value)| (slot, value.clone())));
@@ -278,8 +307,52 @@ impl Controller {
         instances.extend([root, host, screen]);
         instances.extend(hud);
         instances.push(entry);
+        if let (Some(tc), Some((picker_body, target_hero))) =
+            (self.target_console, input.target_console)
+        {
+            let mut console = Instance::new(entry_id + 1, tc.layout, None);
+            console.states.insert(tc.st_picker, BitWriter::new());
+            console.states.insert(tc.st_close, BitWriter::new());
+            console
+                .variables
+                .insert(TARGET_PICKER_ENTITY, Value::Entity(picker_body));
+            console
+                .variables
+                .insert(CURRENT_HERO, Value::Asset(target_hero));
+            instances.push(console);
+        }
 
         owner_full(command_frame, &instances, &selection_variables(input))
+    }
+
+    pub(crate) fn target_console_delta(
+        &self,
+        command_frame: u32,
+        picker_body: u32,
+        target_hero: u64,
+    ) -> Result<Option<BitWriter>, WireError> {
+        let Some(tc) = self.target_console else {
+            return Ok(None);
+        };
+        let console_id =
+            if self.parent.is_some() { 2 } else { 1 } + if self.hud.is_some() { 5 } else { 4 };
+        let entity_vars = Variables::from([(TARGET_PICKER_ENTITY, Value::Entity(picker_body))]);
+        let instance_vars = Variables::from([
+            (TARGET_PICKER_ENTITY, Value::Entity(picker_body)),
+            (CURRENT_HERO, Value::Asset(target_hero)),
+        ]);
+        owner_variable_delta(
+            command_frame,
+            &entity_vars,
+            Some(InstanceVariableDelta {
+                id: console_id,
+                sync_slots: tc.sync_slots,
+                state_slots: tc.state_slots,
+                sync: None,
+                variables: &instance_vars,
+            }),
+        )
+        .map(Some)
     }
 
     pub(crate) fn selection_delta(

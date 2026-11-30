@@ -256,16 +256,7 @@ pub fn bot_controller_create(controller: u32, slot: u8, team: u8) -> io::Result<
             fields(26, vec![Some(Id(PLAYER_FILTER | team_bit(team)?))]),
             fields(
                 74,
-                vec![
-                    None,
-                    None,
-                    Some(I8(seat)),
-                    None,
-                    None,
-                    None,
-                    Some(U8(1)),
-                    Some(U8(1)),
-                ],
+                vec![None, None, Some(I8(seat)), None, None, None, None, None],
             ),
         ],
     );

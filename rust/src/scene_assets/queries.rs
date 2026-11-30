@@ -79,11 +79,11 @@ impl<'a> BotQueries<'a> {
         }
     }
 
-    pub(crate) fn rejoin_patrol(&self, bot: &mut Bot, tick: u32, category: u16) {
+    pub(crate) fn rejoin_patrol(&self, bot: &mut Bot, tick: u32, category: u16) -> bool {
         let body = bot.spawn.body;
         bot.rejoin_patrol(tick, |start, destination| {
             self.plan_walk(body, category, start, destination)
-        });
+        })
     }
 
     fn plan_walk(
@@ -102,7 +102,11 @@ impl<'a> BotQueries<'a> {
             &agent,
             start,
             destination,
-            &PathOptions::default(),
+            &PathOptions {
+                max_visited: 128,
+                max_grid_radius: 20,
+                ..PathOptions::default()
+            },
         )
     }
 

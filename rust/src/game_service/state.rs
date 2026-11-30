@@ -898,8 +898,11 @@ impl State {
             let room_tick = room.sim_tick(tick);
             room.receive(connection, &received, &schemas, room_tick, now, draining)
         })?;
-        if result.is_none() {
+        let Some(leave_requested) = result else {
             return Ok(());
+        };
+        if leave_requested {
+            self.send_home(connection, now, "client requested leave instance")?;
         }
         if let Some(control) = received.control {
             match control {

@@ -713,7 +713,7 @@ impl Room {
         tick: u32,
         now: Duration,
         draining: bool,
-    ) -> Result<(), RoomError> {
+    ) -> Result<bool, RoomError> {
         if received.admitted {
             self.admit(connection)?;
         }
@@ -729,15 +729,16 @@ impl Room {
                 }
             }
             if received.closed {
-                return Ok(());
+                return Ok(false);
             }
             peer.open |= received.opened;
             if draining {
-                return Ok(());
+                return Ok(false);
             }
             if received.opened {
                 peer.reliable(schemas, room.message(slot, true)?)?;
             }
+            let mut leave_requested = false;
             if let Some(payload) = &received.payload {
                 let Peer {
                     ingress,
@@ -765,6 +766,9 @@ impl Room {
                         }
                         MessageKind::MapLoaded => {
                             loading.mark_loaded(now);
+                        }
+                        MessageKind::LeaveInstance => {
+                            leave_requested = true;
                         }
                         MessageKind::GameMessage if room.world.is_some() => {
                             world.queue_game_message(tick, now, message);
@@ -823,7 +827,7 @@ impl Room {
                     world.queue_commands(tick, &commands);
                 }
             }
-            Ok(())
+            Ok(leave_requested)
         })
     }
 

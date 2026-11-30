@@ -246,6 +246,20 @@ pub(crate) struct PosedProjectile {
 pub(super) struct HealthPackState {
     pub(super) ready_at_tick: u32,
     pub(super) hacked_by: Option<(u8, u32)>,
+    pub(super) last_picker: u32,
+    pub(super) generation: u8,
+    pub(super) was_cooling_down: bool,
+    pub(super) cooldown_ticks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HealthPackVisual {
+    pub(crate) mega: bool,
+    pub(crate) ready: bool,
+    pub(crate) picker: u32,
+    pub(crate) generation: u8,
+    pub(crate) cooldown_secs: f64,
+    pub(crate) remaining_ms: u32,
 }
 
 /// Room-authoritative per-actor combat status effects driven by retail `m_277A4ECA`
@@ -1462,8 +1476,24 @@ impl RoomSimulation {
         });
     }
 
+    pub(crate) fn set_practice_target_hero(&mut self, hero_guid: u64, tick: u32) -> bool {
+        let Some(next_index) = self
+            .practice_target_bot
+            .as_ref()
+            .and_then(|target| target.heroes.iter().position(|(g, ..)| *g == hero_guid))
+        else {
+            return false;
+        };
+        self.swap_practice_target_index(next_index, tick)
+    }
+
+    pub(crate) fn practice_target_hero(&self) -> Option<u64> {
+        let target = self.practice_target_bot.as_ref()?;
+        target.heroes.get(target.index).map(|(g, ..)| *g)
+    }
+
     fn try_cycle_practice_target_bot(&mut self, player_pos: [f64; 3], tick: u32) {
-        let Some(target) = self.practice_target_bot.as_mut() else {
+        let Some(target) = self.practice_target_bot.as_ref() else {
             return;
         };
         if target.heroes.len() <= 1 || tick < target.cooldown_until_tick {
@@ -1475,27 +1505,42 @@ impl RoomSimulation {
         if dist > 7.5 {
             return;
         }
-        let old_wire = target.entity;
         let next_index = (target.index + 1) % target.heroes.len();
+        self.swap_practice_target_index(next_index, tick);
+    }
+
+    fn swap_practice_target_index(&mut self, next_index: usize, tick: u32) -> bool {
+        let Some(target) = self.practice_target_bot.as_mut() else {
+            return false;
+        };
+        if next_index >= target.heroes.len() {
+            return false;
+        }
+        let old_wire = target.entity;
         let (hero, body, name, pools) = target.heroes[next_index].clone();
         let position = target.position;
         let yaw = target.yaw;
         let new_wire = self.next_bot;
         if !(BOT_ENTITY..0xd000_0000).contains(&new_wire) || self.by_wire.contains_key(&new_wire) {
-            return;
+            return false;
         }
         self.next_bot = new_wire.saturating_add(1);
         target.index = next_index;
         target.entity = new_wire;
         target.cooldown_until_tick = tick.saturating_add(31);
 
-        if let Some(ecs_entity) = self.by_wire.shift_remove(&old_wire) {
+        let preserved_slot = self.by_wire.shift_remove(&old_wire).and_then(|ecs_entity| {
+            let slot = self
+                .world
+                .get::<BotState>(ecs_entity)
+                .and_then(|s| s.bot.slot);
             self.world.despawn(ecs_entity);
             self.actor_statuses.remove(&old_wire);
             Arc::make_mut(&mut self.retired_entity_ids).insert(old_wire);
             self.retired_enemies.push(old_wire);
-        }
-        let bot = Bot::practice_target(
+            slot
+        });
+        let mut bot = Bot::practice_target(
             new_wire,
             hero,
             body,
@@ -1506,6 +1551,7 @@ impl RoomSimulation {
             Default::default(),
             tick,
         );
+        bot.slot = preserved_slot;
         let vitals = pools.vitals();
         if let Ok(update) = bot_create(&bot, Some(&vitals)) {
             let state = BotState {
@@ -1521,7 +1567,9 @@ impl RoomSimulation {
             let entity = self.world.spawn(state).id();
             self.by_wire.insert(new_wire, entity);
             self.created.push(update);
+            return true;
         }
+        false
     }
 
     pub(crate) fn script_graphs_and_codecs(
@@ -1586,18 +1634,6 @@ impl RoomSimulation {
         if map.free_for_all {
             return;
         }
-        let mut open = [0usize; 2];
-        for (team, slot) in open.iter_mut().enumerate() {
-            let cap = usize::from(map.team_sizes.get(team).copied().unwrap_or(0));
-            let humans = self
-                .team_member_counts
-                .and_then(|counts| counts.count(team as u8))
-                .unwrap_or(0) as usize;
-            *slot = cap.saturating_sub(humans);
-        }
-        if self.team_member_counts.is_none() && player_count > 0 {
-            open[0] = open[0].saturating_sub(player_count);
-        }
         let first = map
             .team_sizes
             .iter()
@@ -1615,12 +1651,6 @@ impl RoomSimulation {
             if state.enemy.is_some() {
                 continue;
             }
-            let team = usize::from(state.bot.spawn.team);
-            if open.get(team).copied().unwrap_or(0) == 0 {
-                state.bot.slot = None;
-                continue;
-            }
-            open[team] -= 1;
             let seat = first.saturating_add(offset);
             offset += 1;
             state.bot.slot = (seat < crate::game_instance::PARTICIPANTS)

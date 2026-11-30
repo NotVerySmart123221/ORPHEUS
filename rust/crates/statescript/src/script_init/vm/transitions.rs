@@ -1775,6 +1775,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     !cfg.is_null() && field(cfg, "m_value").as_i64() != Some(0)
                 });
             let locks_aim = field(&node.fields, "m_93CDFD2F").as_u64() == Some(1);
+            let pitch_only_lock = !locks_aim
+                && !is_cone_clamp
+                && field(&node.fields, "m_A53161C8").is_null()
+                && !field(&node.fields, "m_AB37A892").is_null();
             let accepted = if captured_aim_lock_shape(node) {
                 let mut degrees = [0.0; 2];
                 for (out, name) in degrees.iter_mut().zip(["m_A53161C8", "m_AB37A892"]) {
@@ -1796,6 +1800,19 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     };
                 }
                 self.world.set_captured_aim_lock(site, Some(degrees))
+            } else if pitch_only_lock && self.world.admits_generic_player_runtime(site) {
+                let deg = match self.evaluate_at_with_initial(
+                    site,
+                    field(&node.fields, "m_AB37A892"),
+                    None,
+                    Value::Float(0.0),
+                ) {
+                    Some(Value::Integer(v)) => v as f64,
+                    Some(Value::Float(v)) if v.is_finite() => v,
+                    _ => 0.0,
+                };
+                self.world.set_pitch_lock(site, Some(deg));
+                true
             } else if (!locks_aim || is_cone_clamp)
                 && self.world.admits_generic_player_runtime(site)
             {
@@ -1831,8 +1848,14 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     !cfg.is_null() && field(cfg, "m_value").as_i64() != Some(0)
                 });
             let locks_aim = field(&node.fields, "m_93CDFD2F").as_u64() == Some(1);
+            let pitch_only_lock = !locks_aim
+                && !is_cone_clamp
+                && field(&node.fields, "m_A53161C8").is_null()
+                && !field(&node.fields, "m_AB37A892").is_null();
             if captured_aim_lock_shape(node) {
                 self.world.set_captured_aim_lock(site, None);
+            } else if pitch_only_lock && self.world.admits_generic_player_runtime(site) {
+                self.world.set_pitch_lock(site, None);
             } else if !((!locks_aim || is_cone_clamp)
                 && self.world.admits_generic_player_runtime(site))
             {
@@ -2045,6 +2068,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     .retain(|entry, _| entry.instance != key.instance || entry.state != key.raw);
             }
             StateKind::KinematicsControl { .. } => {
+                self.world
+                    .set_surface_target_mode(self.site(id, node), None);
                 self.machine
                     .movement_modifiers
                     .retain(|entry, _| entry.instance != key.instance || entry.state != key.raw);

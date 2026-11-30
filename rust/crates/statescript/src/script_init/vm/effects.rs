@@ -4994,22 +4994,31 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 let _ = self.evaluate(id, node, field(&node.fields, "m_4999D53A"), None);
                 let _ = self.evaluate(id, node, field(&node.fields, "m_62F6795F"), None);
                 if node.class == "STU_6154B909" {
-                    // Hold vertical velocity at 0 while Doomfist hovers during Meteor Strike
-                    // sky targeting, without canceling an active upward takeoff leap (`vy > 0`).
-                    let rising = matches!(
-                        self.world.entity_velocity(site.entity),
-                        script_expr::VelocityQuery::Present(v) if v[1] > 0.5
+                    let min_y = self
+                        .evaluate(id, node, field(&node.fields, "m_2A7E6E17"), None)
+                        .and_then(pool_number)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(-1000.0);
+                    let stay_under_roof =
+                        match self.evaluate(id, node, field(&node.fields, "m_4999D53A"), None) {
+                            Some(Value::Bool(b)) => b,
+                            Some(Value::Integer(i)) => i != 0,
+                            Some(Value::Float(f)) => f > 0.5,
+                            _ => true,
+                        };
+                    let max_climb_height = self
+                        .evaluate(id, node, field(&node.fields, "m_62F6795F"), None)
+                        .and_then(pool_number)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(6.0);
+                    let _ = self.world.set_surface_target_mode(
+                        site,
+                        Some(crate::script_init::SurfaceTargetMode {
+                            min_y,
+                            stay_under_roof,
+                            max_climb_height,
+                        }),
                     );
-                    if !rising {
-                        let _ = self.world.apply_velocity_ops(
-                            site,
-                            self.machine.frame,
-                            &[crate::script_init::VelocityOp::SetSpeed {
-                                axis: crate::script_init::VelocityAxis::Vertical,
-                                value: 0.0,
-                            }],
-                        );
-                    }
                     self.register_tick(key, self.machine.now_ms);
                 } else {
                     let target_pt =
@@ -5205,22 +5214,31 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             _ => {
                 if node.class == "STU_6154B909" {
-                    let _ = self.evaluate(id, node, field(&node.fields, "m_4999D53A"), None);
-                    let _ = self.evaluate(id, node, field(&node.fields, "m_62F6795F"), None);
-                    let rising = matches!(
-                        self.world.entity_velocity(site.entity),
-                        script_expr::VelocityQuery::Present(v) if v[1] > 0.5
+                    let min_y = self
+                        .evaluate(id, node, field(&node.fields, "m_2A7E6E17"), None)
+                        .and_then(pool_number)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(-1000.0);
+                    let stay_under_roof =
+                        match self.evaluate(id, node, field(&node.fields, "m_4999D53A"), None) {
+                            Some(Value::Bool(b)) => b,
+                            Some(Value::Integer(i)) => i != 0,
+                            Some(Value::Float(f)) => f > 0.5,
+                            _ => true,
+                        };
+                    let max_climb_height = self
+                        .evaluate(id, node, field(&node.fields, "m_62F6795F"), None)
+                        .and_then(pool_number)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .unwrap_or(6.0);
+                    let _ = self.world.set_surface_target_mode(
+                        site,
+                        Some(crate::script_init::SurfaceTargetMode {
+                            min_y,
+                            stay_under_roof,
+                            max_climb_height,
+                        }),
                     );
-                    if !rising {
-                        let _ = self.world.apply_velocity_ops(
-                            site,
-                            self.machine.frame,
-                            &[crate::script_init::VelocityOp::SetSpeed {
-                                axis: crate::script_init::VelocityAxis::Vertical,
-                                value: 0.0,
-                            }],
-                        );
-                    }
                     return Ok(());
                 }
                 // Seismic Slam / Air arc control: steer forward and finish on ground contact.

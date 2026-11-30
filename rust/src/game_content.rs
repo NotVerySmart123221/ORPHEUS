@@ -177,6 +177,12 @@ pub struct ControlHealingRoom {
     pub boxes: Vec<[f64; 10]>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct TargetConsole {
+    pub placeable: u32,
+    pub position: [f64; 3],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameMap {
     pub name: String,
@@ -195,6 +201,7 @@ pub struct GameMap {
     pub practice_barriers: Vec<BarrierEntry>,
     pub practice_health_packs: Vec<u32>,
     pub hero_target_spawn: Option<Spawn>,
+    pub hero_target_console: Option<TargetConsole>,
 }
 
 impl GameMap {
@@ -224,6 +231,7 @@ impl GameMap {
             practice_barriers: Vec::new(),
             practice_health_packs: Vec::new(),
             hero_target_spawn: None,
+            hero_target_console: None,
         }
     }
 
@@ -359,6 +367,8 @@ impl MapCatalog {
                     control_healing_rooms: raw.control_healing_rooms,
                     control_objective_placeables: raw.control_objective_placeables,
                     practice_room_placeables: raw.practice_room_placeables,
+                    practice_scene_placeables: raw.practice_scene_placeables,
+                    hero_target_console: raw.hero_target_console,
                     health_packs: raw.health_packs,
                 },
             );
@@ -416,6 +426,8 @@ impl MapCatalog {
                         .iter()
                         .map(|room| room.placeable),
                 )
+                .chain(entry.practice_scene_placeables.iter().copied())
+                .chain(entry.hero_target_console.map(|c| c.placeable))
                 .chain([267, 586])
             {
                 if entry.mirrored.contains(&id) && !placeables.contains(&id) {
@@ -468,6 +480,7 @@ impl MapCatalog {
                 practice_barriers,
                 practice_health_packs,
                 hero_target_spawn,
+                hero_target_console: entry.hero_target_console,
             });
         }
         let entry = self.entries.get(&map_guid)?;
@@ -697,6 +710,7 @@ impl MapCatalog {
             practice_barriers: Vec::new(),
             practice_health_packs: Vec::new(),
             hero_target_spawn: None,
+            hero_target_console: None,
         })
     }
 }
@@ -728,6 +742,8 @@ struct MapEntry {
     control_healing_rooms: Vec<ControlHealingRoom>,
     control_objective_placeables: Vec<u32>,
     practice_room_placeables: Vec<RawBarrier>,
+    practice_scene_placeables: Vec<u32>,
+    hero_target_console: Option<TargetConsole>,
     health_packs: Vec<RawPlacement>,
 }
 
@@ -994,6 +1010,10 @@ struct RawMap {
     control_objective_placeables: Vec<u32>,
     #[serde(default)]
     practice_room_placeables: Vec<RawBarrier>,
+    #[serde(default)]
+    practice_scene_placeables: Vec<u32>,
+    #[serde(default)]
+    hero_target_console: Option<TargetConsole>,
     #[serde(default)]
     health_packs: Vec<RawPlacement>,
 }

@@ -200,6 +200,14 @@ pub(crate) trait OwnerBodyRuntime: Send + Sync {
         None
     }
 
+    fn pitch_lock(&self) -> Option<i32> {
+        None
+    }
+
+    fn surface_target_mode(&self) -> Option<crate::script_init::SurfaceTargetMode> {
+        None
+    }
+
     fn authored_facing(&self) -> Option<[i32; 2]> {
         None
     }
@@ -438,6 +446,9 @@ pub(crate) struct WorldDelivery {
     payload_mode_view: Option<ProjectedSnapshot>,
     objective_views: BTreeMap<u32, ObjectiveView>,
     objective_placements: BTreeMap<u32, bool>,
+    health_pack_ready: BTreeMap<u32, bool>,
+    practice_target_picker_open: bool,
+    practice_console_pos: Option<[f64; 3]>,
     payload_pose: Option<crate::world::Movement>,
     payload_cart_phase: Option<MatchPhase>,
     payload_cart_finish_music: bool,

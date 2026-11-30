@@ -16,6 +16,7 @@ const PING_STAMPS: u32 = 0x80;
 pub enum MessageKind {
     Ping,
     MapLoaded,
+    LeaveInstance,
     GameMessage,
     WheelAction,
     CardVote,
@@ -27,6 +28,7 @@ impl From<u32> for MessageKind {
         match id {
             21610 => Self::Ping,
             21601 | 21602 => Self::MapLoaded,
+            21603 => Self::LeaveInstance,
             CLIENT_GAME_MESSAGE => Self::GameMessage,
             CLIENT_WHEEL_ACTION => Self::WheelAction,
             25700 | 25701 => Self::CardVote,
@@ -472,7 +474,7 @@ mod tests {
         assert_eq!(pong(&malformed, 1, 2), Err(InvalidPingField(0x80)));
         assert_eq!(MessageKind::from(21610), MessageKind::Ping);
         assert_eq!(MessageKind::from(21601), MessageKind::MapLoaded);
-        assert_eq!(MessageKind::from(21603), MessageKind::Other);
+        assert_eq!(MessageKind::from(21603), MessageKind::LeaveInstance);
     }
 
     #[test]

@@ -113,6 +113,10 @@ impl RoomSimulation {
             let outcome = runtime.status_script(op);
             if outcome.is_ok() {
                 player.mover.set_cinematic_aim(runtime.cinematic_aim());
+                player.mover.set_pitch_lock(runtime.pitch_lock());
+                player
+                    .mover
+                    .set_surface_target_mode(runtime.surface_target_mode());
                 player.mover.set_authored_facing(runtime.authored_facing());
                 player.mover.set_tether(runtime.active_tether());
                 player.mover.set_ball_roll_speed(runtime.ball_roll_speed());

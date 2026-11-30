@@ -1141,40 +1141,68 @@ pub(crate) fn room_visual(
 pub(crate) fn health_pack(
     graphs: &GraphStore,
     placeable: u32,
-    mega: bool,
-    ready: bool,
-    progress: f64,
+    visual: crate::game_combat::HealthPackVisual,
 ) -> io::Result<ProjectedSnapshot> {
     let child_graph = graph_ref(graphs, 0x0580_0000_0000_0046)?;
-    let cooldown = if mega { 15.0 } else { 10.0 };
-    let progress = if ready { 1.0 } else { progress.clamp(0.0, 1.0) };
-    let states = if ready {
-        vec![plain(1), plain(3)]
-    } else {
-        vec![plain(3)]
-    };
+    let counter = Value::Integer(i64::from(visual.generation.max(1)));
+    let mut states = vec![
+        (1, StatePayload::from([("counter".into(), counter)])),
+        plain(3),
+        plain(8),
+    ];
+    if !visual.ready {
+        states.push((
+            2,
+            StatePayload::from([
+                ("cur".into(), Value::Float(0.0)),
+                ("reached".into(), Value::Bool(false)),
+                (
+                    "remaining".into(),
+                    Value::Integer(i64::from(visual.remaining_ms)),
+                ),
+            ]),
+        ));
+    }
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
     out.mount(
         1,
         child_graph,
         None,
         Variables::from([
-            (0x0180, Value::Float(cooldown)),
-            (0x01D3, Value::Float(progress)),
+            (0x0028, Value::Entity(visual.picker)),
+            (0x0180, Value::Float(visual.cooldown_secs)),
+            (0x01D3, Value::Float(if visual.ready { 1.0 } else { 0.0 })),
+            (
+                0x1D23,
+                Value::Float(if visual.ready {
+                    0.0
+                } else {
+                    visual.cooldown_secs
+                }),
+            ),
         ]),
         states,
     )
     .map_err(invalid)?;
+    if !visual.ready {
+        out.mark_state_inactive(1, 1);
+    }
     Ok(out)
 }
 
 pub(crate) fn practice_target_console(
     graphs: &GraphStore,
     placeable: u32,
+    target_hero: Option<u64>,
+    picker_body: u32,
 ) -> io::Result<ProjectedSnapshot> {
     let graph = graph_ref(graphs, 0x0580_0000_0000_265F)?;
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
-    out.mount(1, graph, None, Variables::new(), [plain(1), plain(22)])
+    let vars = Variables::from([
+        (25456, Value::Entity(picker_body)),
+        (940, Value::Asset(target_hero.unwrap_or(0))),
+    ]);
+    out.mount(1, graph, None, vars, [plain(1), plain(22)])
         .map_err(invalid)?;
     Ok(out)
 }

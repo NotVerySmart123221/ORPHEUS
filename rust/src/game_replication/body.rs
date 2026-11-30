@@ -90,6 +90,66 @@ pub(crate) fn validate_body_baselines(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum PracticeOwnerOverlay {
+    #[default]
+    None,
+    SpawnRoom,
+    TargetConsole {
+        target_hero: Option<u64>,
+        picker_body: u32,
+    },
+}
+
+fn apply_practice_overlay(
+    snapshot: &mut crate::script_snapshot_wire::ProjectedSnapshot,
+    graphs: &orpheus_statescript::script_graph::GraphStore,
+    overlay: PracticeOwnerOverlay,
+) -> io::Result<()> {
+    match overlay {
+        PracticeOwnerOverlay::None => {}
+        PracticeOwnerOverlay::SpawnRoom => {
+            if let Some(graph) = graphs.graph(0x0C8E) {
+                snapshot
+                    .mount(
+                        200,
+                        graph,
+                        None,
+                        crate::script_wire::Variables::new(),
+                        [(64, orpheus_statescript::script_codecs::StatePayload::new())],
+                    )
+                    .map_err(invalid)?;
+            }
+        }
+        PracticeOwnerOverlay::TargetConsole {
+            target_hero,
+            picker_body,
+        } => {
+            if let Some(graph) = graphs.graph(0x265F) {
+                let vars = crate::script_wire::Variables::from([
+                    (25456, crate::script_wire::Value::Entity(picker_body)),
+                    (
+                        940,
+                        crate::script_wire::Value::Asset(target_hero.unwrap_or(0)),
+                    ),
+                ]);
+                let states = if picker_body == 0 {
+                    vec![
+                        (31, orpheus_statescript::script_codecs::StatePayload::new()),
+                        (32, orpheus_statescript::script_codecs::StatePayload::new()),
+                    ]
+                } else {
+                    vec![(31, orpheus_statescript::script_codecs::StatePayload::new())]
+                };
+                snapshot
+                    .mount(201, graph, None, vars, states)
+                    .map_err(invalid)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl BodyScript {
     pub(super) fn new(
         body: Body,
@@ -176,6 +236,8 @@ impl BodyScript {
         if command.frame > *buffers.frame {
             if let Err(error) = runtime.advance(command, mover, step) {
                 mover.set_cinematic_aim(None);
+                mover.set_pitch_lock(None);
+                mover.set_surface_target_mode(None);
                 mover.set_authored_facing(None);
                 return Err(error);
             }
@@ -206,6 +268,8 @@ impl BodyScript {
             }
         }
         mover.set_cinematic_aim(runtime.cinematic_aim());
+        mover.set_pitch_lock(runtime.pitch_lock());
+        mover.set_surface_target_mode(runtime.surface_target_mode());
         mover.set_authored_facing(runtime.authored_facing());
         mover.set_tether(runtime.active_tether());
         mover.set_ball_roll_speed(runtime.ball_roll_speed());
@@ -364,6 +428,7 @@ impl BodyScript {
         &mut self,
         runtime: &dyn OwnerBodyRuntime,
         created: bool,
+        practice_overlay: PracticeOwnerOverlay,
     ) -> io::Result<Option<(Record, Option<u32>)>> {
         if !created {
             return Ok(None);
@@ -373,7 +438,8 @@ impl BodyScript {
             .snapshot()
             .ok_or_else(|| invalid("body VM is unavailable"))?;
         let (chunk, kind) = if self.stream.last() == 0 {
-            let snapshot = encoder.project(snapshot, View::Owner).map_err(invalid)?;
+            let mut snapshot = encoder.project(snapshot, View::Owner).map_err(invalid)?;
+            apply_practice_overlay(&mut snapshot, encoder.graphs(), practice_overlay)?;
             (
                 encoder
                     .queue_full(&mut self.stream, &snapshot)
@@ -395,7 +461,8 @@ impl BodyScript {
                 .stream
                 .base()
                 .expect("owner delta requires the baseline");
-            let snapshot = encoder.project_next(snapshot, base).map_err(invalid)?;
+            let mut snapshot = encoder.project_next(snapshot, base).map_err(invalid)?;
+            apply_practice_overlay(&mut snapshot, encoder.graphs(), practice_overlay)?;
             if same_frame_refresh && &snapshot == self.stream.latest_snapshot().unwrap_or(base) {
                 return Ok(None);
             }

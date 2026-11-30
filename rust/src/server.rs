@@ -656,7 +656,7 @@ impl<'a> LoginLease<'a> {
     fn poll_chat(&mut self, transport: &mut LobbyTransport, now: Instant) -> io::Result<()> {
         let schemas = &self.lobby.schemas;
         if let Some(seat) = self.seat.as_ref().filter(|_| now >= self.next_seat_check) {
-            self.next_seat_check = now + Duration::from_secs(1);
+            self.next_seat_check = now + Duration::from_millis(100);
             if !self.lobby.game.seat_exists(&seat.handoff)? {
                 let old_channel = self.channel();
                 self.set_seat(None);

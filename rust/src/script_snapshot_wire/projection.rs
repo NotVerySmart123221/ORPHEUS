@@ -673,6 +673,9 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             | StateKind::GamePadVibration,
             Some("none"),
         ) if codec.empty() => StatePayload::new(),
+        (StateKind::Shockwave { .. }, Some("shockwave")) => {
+            StatePayload::from([("has_list".into(), Value::Bool(false))])
+        }
         (StateKind::BooleanSwitch(current), Some("switch")) => {
             StatePayload::from([("current".into(), Value::Bool(current))])
         }

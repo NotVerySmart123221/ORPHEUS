@@ -1014,6 +1014,16 @@ pub trait World {
     fn set_captured_aim_lock(&mut self, _site: Site, _degrees: Option<[f64; 2]>) -> bool {
         false
     }
+    fn set_pitch_lock(&mut self, _site: Site, _degrees: Option<f64>) -> bool {
+        false
+    }
+    fn set_surface_target_mode(
+        &mut self,
+        _site: Site,
+        _mode: Option<crate::script_init::SurfaceTargetMode>,
+    ) -> bool {
+        false
+    }
     fn queue_modify_health_with_meta(
         &mut self,
         site: Site,

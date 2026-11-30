@@ -44,7 +44,10 @@ impl RoomSimulation {
         true
     }
 
-    pub(crate) fn health_pack_visual_states(&self, tick: u32) -> Vec<(bool, bool, f64)> {
+    pub(crate) fn health_pack_visual_states(
+        &self,
+        tick: u32,
+    ) -> Vec<crate::game_combat::HealthPackVisual> {
         self.environment
             .health_packs()
             .iter()
@@ -56,14 +59,25 @@ impl RoomSimulation {
                     .copied()
                     .unwrap_or_default();
                 let ready = tick >= state.ready_at_tick;
-                let progress = if ready {
-                    1.0
+                let total_ticks = if state.cooldown_ticks > 0 {
+                    state.cooldown_ticks
                 } else {
-                    let total = pack.respawn_ticks(state.hacked_by.is_some()).max(1) as f64;
-                    let rem = state.ready_at_tick.saturating_sub(tick) as f64;
-                    (1.0 - rem / total).clamp(0.0, 1.0)
+                    pack.respawn_ticks(state.hacked_by.is_some())
                 };
-                (pack.mega, ready, progress)
+                let cooldown_secs = if pack.mega { 15.0 } else { 10.0 };
+                let remaining_ms = if ready {
+                    0
+                } else {
+                    (f64::from(total_ticks) * 16.0).round() as u32
+                };
+                crate::game_combat::HealthPackVisual {
+                    mega: pack.mega,
+                    ready,
+                    picker: if ready { 0 } else { state.last_picker },
+                    generation: state.generation.max(1),
+                    cooldown_secs,
+                    remaining_ms,
+                }
             })
             .collect()
     }
@@ -77,6 +91,12 @@ impl RoomSimulation {
         (37.0..=63.0).contains(&pos[0])
             && (-1.0..=10.0).contains(&pos[1])
             && (27.0..=50.0).contains(&pos[2])
+    }
+
+    pub(crate) fn player_position(&self, wire: u32) -> Option<[f64; 3]> {
+        let &entity = self.players_by_wire.get(&wire)?;
+        let state = self.world.get::<PlayerBodyState>(entity)?;
+        Some(state.mover.pose().position)
     }
 
     pub(crate) fn player_in_spawn_room(&self, wire: u32) -> bool {
@@ -217,6 +237,12 @@ impl RoomSimulation {
                 if state.hacked_by.is_some_and(|(_, until)| tick >= until) {
                     state.hacked_by = None;
                 }
+                if state.was_cooling_down && tick >= state.ready_at_tick {
+                    state.was_cooling_down = false;
+                    state.last_picker = 0;
+                    state.cooldown_ticks = 0;
+                    state.generation = (state.generation.max(1) % 3) + 1;
+                }
             }
             let players: Vec<(u32, u8, [f64; 3], bool)> = self
                 .players_by_wire
@@ -259,9 +285,12 @@ impl RoomSimulation {
                     self.apply_health(wire, HealthEffect::Heal(amount), cause, now, None)?
                 {
                     if outcome.delta > 0.0 {
-                        self.health_pack_states[idx].ready_at_tick =
-                            tick.saturating_add(pack_specs[idx].respawn_ticks(hacked));
-                        self.deliver_applied_heal(wire, wire, outcome.delta);
+                        let respawn_ticks = pack_specs[idx].respawn_ticks(hacked);
+                        let st = &mut self.health_pack_states[idx];
+                        st.ready_at_tick = tick.saturating_add(respawn_ticks);
+                        st.last_picker = wire;
+                        st.was_cooling_down = true;
+                        st.cooldown_ticks = respawn_ticks;
                     }
                 }
             }

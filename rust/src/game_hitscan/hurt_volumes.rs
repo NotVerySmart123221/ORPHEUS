@@ -208,7 +208,11 @@ impl HurtPose {
     ) -> Option<HurtContact> {
         let mut best_body: Option<HurtContact> = None;
         let mut best_head: Option<HurtContact> = None;
+        let mut body_max_r = 0.0_f64;
         self.for_each_capsule(|capsule, head| {
+            if !head {
+                body_max_r = body_max_r.max(capsule.radius);
+            }
             let [a, b] = capsule.ends;
             if let Some(hit) =
                 capsule_entry_hit(origin, direction, reach, a, b, capsule.radius + padding)
@@ -262,7 +266,20 @@ impl HurtPose {
                     }
                 }
             }
-            (Some(head), None) => head,
+            (Some(mut head), None) => {
+                let head_low_y = head.capsule.ends[0][1].min(head.capsule.ends[1][1]);
+                let head_high_y = head.capsule.ends[0][1].max(head.capsule.ends[1][1]);
+                let wide_point_head = (head_high_y - head_low_y).abs() <= 1e-4
+                    && head.capsule.radius >= body_max_r * 0.85;
+                if wide_point_head {
+                    let impact_y = origin[1] + direction[1] * head.hit.distance;
+                    let neck_plane = head_low_y - head.capsule.radius * 0.35;
+                    if impact_y < neck_plane {
+                        head.head = false;
+                    }
+                }
+                head
+            }
             (None, Some(body)) => body,
             (None, None) => return None,
         };

@@ -600,6 +600,14 @@ pub fn find_path(
             if nx.abs() > options.max_grid_radius || nz.abs() > options.max_grid_radius {
                 continue;
             }
+            let est_bucket = address(nx, nz, point[1]).2;
+            if (-1..=1).any(|db| {
+                visits
+                    .get(&(nx, nz, est_bucket + db))
+                    .is_some_and(|old| old.visited)
+            }) {
+                continue;
+            }
             let target_x = start_point[0] + f64::from(nx) * options.grid_step;
             let target_z = start_point[2] + f64::from(nz) * options.grid_step;
             let EdgeQuery::Walkable(neighbor) =
