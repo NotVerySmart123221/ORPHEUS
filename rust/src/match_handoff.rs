@@ -296,6 +296,37 @@ mod tests {
     }
 
     #[test]
+    fn referral_carries_a_concrete_lan_host_in_both_address_slots() {
+        let [_, _, (crc, id, ticket)] = enter_game(
+            Fields::new(),
+            Fields::new(),
+            &handoff(41),
+            "192.168.50.10",
+            3730,
+        )
+        .unwrap();
+        assert_eq!((crc, id), (HANDOFF, HANDOFF_MESSAGE));
+        let Value::Struct(inner) = &ticket[&0x80] else {
+            panic!("the referral keeps its nested address struct");
+        };
+        let Value::Array(bytes) = &inner[&0x2e] else {
+            panic!("the address slot carries the host bytes");
+        };
+        let address = bytes
+            .iter()
+            .map(|value| match value {
+                Value::Unsigned(byte) => u8::try_from(*byte).expect("host byte"),
+                _ => panic!("host bytes are unsigned"),
+            })
+            .collect::<Vec<_>>();
+        let expected = b"192.168.50.10\0";
+        assert_eq!(&address[..expected.len()], expected);
+        assert!(address[expected.len()..].iter().all(|byte| *byte == 0));
+        assert_eq!(inner[&0x2e], inner[&0x6e]);
+        assert_eq!(inner[&0x2c], Value::Unsigned(3730));
+    }
+
+    #[test]
     fn handoff_body_preserves_addresses_match_and_directional_keys() {
         let schemas = Schemas::from_json(
             r#"{"074DAD18":{"20600":[

@@ -425,13 +425,15 @@ impl CustomRooms {
         if changed {
             self.publish(id, vec![self.rooms[&id].lobby.roster()]);
         }
+        let endpoint = lobby.game.local_addr();
+        let host = endpoint.ip().to_string();
         for (&session, handoff) in &self.rooms[&id].game.as_ref().expect("new room game").seats {
             let messages = enter_game(
                 general_channel(),
                 match_channel(match_id),
                 handoff,
-                "127.0.0.1",
-                lobby.game.local_addr().port(),
+                &host,
+                endpoint.port(),
             )?;
             let peer = &self.peers[&session];
             peer.send(RoomEvent::Enter(

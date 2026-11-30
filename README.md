@@ -112,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "
 # Launch with the bundled ABI v2 Workshop Mod + Web 3D Viewer:
 .\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
 
-# Server-only mode (for LAN / headless testing):
+# Server-only mode (loopback):
 .\scripts\PLAY_ORPHEUS.cmd -ServerOnly
 ```
 
@@ -123,6 +123,21 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "
 - Persists your profile, settings, cosmetics, and career stats under `%LOCALAPPDATA%\ORPHEUS\state`.
 
 See the [Runtime data guide](data/README.md) for offline build-cache details and troubleshooting.
+
+### Native server on a private LAN
+
+Run `orpheus_server` directly with `--host <ipv4>` to opt in to a specific
+local RFC 1918 address. Replace `192.168.50.10` with the address assigned to
+your LAN interface. Replace the two example paths with your runtime and state directories:
+
+```powershell
+orpheus_server --runtime 'C:\Path\To\Runtime' --data-dir 'C:\Path\To\State' --host 192.168.50.10
+```
+
+Without `--host`, the server still binds to `127.0.0.1`. Lobby, game UDP, stall
+and RPC use the selected address; match referrals advertise the bound UDP
+endpoint. The inspector stays on loopback. Wildcard and public binds are not
+supported.
 
 ---
 

@@ -4,6 +4,10 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Add `orpheus_server --host <ipv4>` to opt in to a specific private LAN
+  address. The loopback default and loopback-only inspector are unchanged.
+  Match referrals advertise the actual bound UDP endpoint.
+
 ### 2026-11-29
 
 - Restore the native overtime banner and fuse in Assault, Escort, Hybrid, and Control. Apply the authored recent-touch window and shrinking fuse.

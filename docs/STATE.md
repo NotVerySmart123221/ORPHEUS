@@ -16,6 +16,19 @@ and splash damage to deployed mines are not implemented, a dedicated mine
 HUD is unconfirmed, and poison settlement is verified offline only. Mounted
 Practice Range bots require enriched mode variables.
 
+## LAN bind opt-in (`--host`)
+
+`orpheus_server --host <ipv4>` selects one locally assigned private or
+loopback address for lobby, match UDP, and stall/RPC. Game referrals for
+Practice Range, Junkenstein, and custom rooms use the bound UDP endpoint.
+The inspector stays on loopback. Headless checks cover CLI validation,
+default and alternate loopback binds, and synthetic referral fields.
+Manual acceptance on source tree `d21297a9ed565e0f7f0ac50d3de09054a7264e6b`:
+the original 104319 client on a second machine loaded the lobby and entered
+Practice Range over the private LAN. Junkenstein and custom-room referrals,
+the optional second RPC listener, and LAN startup with the inspector enabled
+were not exercised in this acceptance run.
+
 ## Public CI & Workspace Coverage (No Game Data Required)
 
 | Lane / Suite | Scope Verified in CI (`.github/workflows/public-checks.yml`) |
