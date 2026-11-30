@@ -1219,13 +1219,15 @@ impl Mover {
                 cx += step_dx;
                 cy = ny;
                 cz += step_dz;
-            } else if step_dx.abs() > 1e-6
-                && let Some(ny) = try_step(cx, cy, cz, cx + step_dx, cz)
+            } else if let Some(ny) = (step_dx.abs() > 1e-6)
+                .then(|| try_step(cx, cy, cz, cx + step_dx, cz))
+                .flatten()
             {
                 cx += step_dx;
                 cy = ny;
-            } else if step_dz.abs() > 1e-6
-                && let Some(ny) = try_step(cx, cy, cz, cx, cz + step_dz)
+            } else if let Some(ny) = (step_dz.abs() > 1e-6)
+                .then(|| try_step(cx, cy, cz, cx, cz + step_dz))
+                .flatten()
             {
                 cz += step_dz;
                 cy = ny;

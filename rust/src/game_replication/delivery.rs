@@ -2367,11 +2367,15 @@ impl WorldDelivery {
         tick: u32,
     ) -> io::Result<()> {
         if let Some((gate_entity, team)) = scene.simulation().gate_team_entity() {
-            if self.gate_team_sent != Some(team)
-                && self.created.contains(&gate_entity)
-                && let Ok(team_u8) = u8::try_from(team)
-                && let Ok(component) = crate::match_scene::team_filter_component(team_u8, 0)
-            {
+            let component = (self.gate_team_sent != Some(team)
+                && self.created.contains(&gate_entity))
+            .then(|| {
+                u8::try_from(team)
+                    .ok()
+                    .and_then(|team| crate::match_scene::team_filter_component(team, 0).ok())
+            })
+            .flatten();
+            if let Some(component) = component {
                 self.gate_team_sent = Some(team);
                 self.push(Record {
                     update: EntityUpdate {
