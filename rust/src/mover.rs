@@ -3429,7 +3429,7 @@ mod tests {
     }
 
     #[test]
-    fn surface_target_mode_climbs_high_ground_ledge_and_respects_roof() {
+    fn surface_target_mode_climbs_high_ground_ledge() {
         use crate::{
             collision_cache::{Mesh, Triangle},
             collision_index::SceneTriangle,
@@ -3439,7 +3439,7 @@ mod tests {
         };
 
         // Low floor at y=0 (z in [-20, 2]), vertical ledge wall at z=2 (y in [0, 4]),
-        // high platform at y=4 (z in [2, 20]), plus a roof at y=7 (z in [6, 20]).
+        // and high platform at y=4 (z in [2, 20]).
         let verts = vec![
             // Low floor y=0
             [-10.0, 0.0, -20.0],
@@ -3521,6 +3521,79 @@ mod tests {
             (mover.pose().position[1] - 4.0).abs() < 0.05,
             "surface target mode must snap cleanly onto the y=4.0 platform, y={}",
             mover.pose().position[1]
+        );
+    }
+
+    #[test]
+    fn surface_target_mode_uses_roof_to_limit_climb() {
+        use crate::{collision_index::SceneTriangle, script_init::SurfaceTargetMode};
+
+        let quad = |y: f64, start_z: f64, end_z: f64| {
+            let a = [-2.0, y, start_z];
+            let b = [-2.0, y, end_z];
+            let c = [2.0, y, start_z];
+            let d = [2.0, y, end_z];
+            [
+                SceneTriangle {
+                    vertices: [a, b, c],
+                    mask: 0x18,
+                    surface: 0,
+                },
+                SceneTriangle {
+                    vertices: [d, c, b],
+                    mask: 0x18,
+                    surface: 0,
+                },
+            ]
+        };
+        let landing = |roof: bool, stay_under_roof: bool| {
+            let mut triangles = Vec::new();
+            triangles.extend(quad(0.0, -2.0, 2.0));
+            triangles.extend(quad(4.0, 0.2, 2.0));
+            if roof {
+                triangles.extend(quad(2.0, -2.0, 1.0));
+            }
+            let rays = TriangleIndex::new(triangles).unwrap();
+            let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+            let mut mover =
+                Mover::new(MoverSettings::default(), world, [0.2, 0.0, -0.1], 0, 0x18).unwrap();
+            mover.step_surface_target(
+                &rays,
+                [0.0, 0.0, 25.0],
+                0.016,
+                SurfaceTargetMode {
+                    stay_under_roof,
+                    max_climb_height: 12.0,
+                    min_y: -20.0,
+                },
+            );
+            mover.pose().position
+        };
+
+        let constrained = landing(true, true);
+        let unconstrained = landing(true, false);
+        let open_sky = landing(false, true);
+        for (case, position) in [
+            ("under roof", constrained),
+            ("constraint disabled", unconstrained),
+            ("open sky", open_sky),
+        ] {
+            assert!(
+                (position[2] - 0.3).abs() < 0.05,
+                "{case} must advance onto the elevated footprint: {position:?}"
+            );
+        }
+        assert!(
+            constrained[1].abs() < 0.05,
+            "roof must limit the selected surface to the low floor: {constrained:?}"
+        );
+        assert!(
+            (unconstrained[1] - 4.0).abs() < 0.05,
+            "without the roof constraint the elevated surface must be selected: {unconstrained:?}"
+        );
+        assert!(
+            (open_sky[1] - 4.0).abs() < 0.05,
+            "with no roof the enabled constraint must permit climbing: {open_sky:?}"
         );
     }
 
