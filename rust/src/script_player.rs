@@ -82,8 +82,48 @@ pub(crate) struct PlayerBodyFactory {
     /// stream may be prepared under the normal policy (see
     /// `script_expr::Context::strict`).
     strict: bool,
+    continuous_corrections: bool,
     charge_route: charge::ChargeRoute,
     anim_timing: Option<Arc<crate::anim_timing::AnimationTiming>>,
+}
+
+/// Structurally determine whether a hero's mounted root graphs are purely
+/// ground-walking (safe for continuous per-tick `ch3` owner corrections) vs.
+/// containing client-predicted mobility/ability nodes where unsolicited `ch3`
+/// corrections reset client pogo springs and cause rubber-banding.
+fn roots_allow_continuous_corrections(graphs: &GraphStore, roots: &[Root]) -> bool {
+    const BLOCKER_CLASSES: [&str; 9] = [
+        "STU_FF3471E9",
+        "STUStatescriptStateMoveTo",
+        "STU_6154B909",
+        "STU_1E356736",
+        "STU_54A1A6B6",
+        "STU_EF4C12FB",
+        "STU_FBFF5DE7",
+        "STU_4773DA56",
+        "STU_746F8777",
+    ];
+    for root in roots {
+        let Some(graph) = graphs.graph(root.graph) else {
+            continue;
+        };
+        for node in &graph.nodes {
+            if BLOCKER_CLASSES.contains(&node.class.as_str()) {
+                return false;
+            }
+            if node.class == "STU_316CFEF2"
+                && node
+                    .fields
+                    .get("m_9B7A63EA")
+                    .and_then(|value| value.get("$"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("STU_ED2B22BD")
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -191,6 +231,7 @@ impl PlayerBodyFactory {
                 .and_then(|primary| primary.target_tags.clone())
         });
         let charge_route = charge::ChargeRoute::prepare(body, mode, &roots)?;
+        let continuous_corrections = roots_allow_continuous_corrections(&graphs, &roots);
         Ok(Self {
             graphs,
             codecs,
@@ -208,6 +249,7 @@ impl PlayerBodyFactory {
             // reference production policy; harnesses that must fail loud
             // opt in with `with_strict(true)`.
             strict: false,
+            continuous_corrections,
             charge_route,
             anim_timing: None,
         })
@@ -402,6 +444,7 @@ impl PlayerBodyFactory {
             frame: spawn.frame,
             wheel_delivery_frame: spawn.frame,
             charge_binding: self.charge_route.bind(self.mode, self.hero),
+            continuous_corrections: self.continuous_corrections,
             ult_charge_scale: 1.0,
         };
         runtime

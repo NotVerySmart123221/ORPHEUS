@@ -122,8 +122,14 @@ pub(crate) trait OwnerBodyRuntime: Send + Sync {
     fn receive_applied_heal(&mut self, _source: u32, _target: u32, _amount: f64) -> io::Result<()> {
         Ok(())
     }
-    fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange)> {
+    fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange, bool)> {
         Vec::new()
+    }
+    fn continuous_corrections(&self) -> bool {
+        self.movement_modifiers().is_some()
+    }
+    fn requires_server_motion_window(&self) -> bool {
+        false
     }
     fn take_scripted_motion(&mut self) -> Option<(u32, crate::script_init::ScriptedMotion)> {
         None

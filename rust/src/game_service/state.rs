@@ -1445,13 +1445,18 @@ impl State {
                 continue;
             };
             let mut sender = sender;
-            let reliable_only = drain || !send_world;
             let frame_tick = if drain { tick } else { room_tick };
             let sent = guard_room(room, RoomStage::Send, |room| {
                 room.with_peer(connection, |room, peer, _| {
                     if !peer.open {
                         return Ok(());
                     }
+                    // Stream every 16 ms (62.5 Hz) while this peer's body is
+                    // inside a server-driven motion camera window (`STU_4773DA56`
+                    // / `server_only STU_316CFEF2` + bounded tail), eliminating
+                    // 20.8 Hz (`48 ms`) stepping during server-driven dashes.
+                    let reliable_only =
+                        drain || (!send_world && !peer.world.has_server_camera_motion());
                     if !reliable_only {
                         let simulation = room.world.as_ref().map(|world| world.scene.simulation());
                         peer.flush_combat(&schemas, room_now, simulation)?;

@@ -131,7 +131,7 @@ impl RoomSimulation {
                     if !player.mover.is_stunned() {
                         player.mover.set_move_request(runtime.move_request());
                     }
-                    for (frame, change) in velocity_changes {
+                    for (frame, change, _server_only) in velocity_changes {
                         player.mover.queue_status_velocity_change(frame, change);
                     }
                 }

@@ -48,6 +48,7 @@ pub(crate) struct PlayerBodyRuntime {
     pub(super) frame: u32,
     pub(super) wheel_delivery_frame: u32,
     pub(super) charge_binding: Option<super::charge::ChargeBinding>,
+    pub(super) continuous_corrections: bool,
     pub(super) ult_charge_scale: f64,
 }
 
@@ -722,11 +723,19 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         FRAME_MS as u32
     }
 
-    fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange)> {
+    fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange, bool)> {
         if self.world.vitals.death().is_some() {
             self.world.velocity_changes.clear();
         }
         std::mem::take(&mut self.world.velocity_changes)
+    }
+
+    fn continuous_corrections(&self) -> bool {
+        self.continuous_corrections && self.modifiers.is_some()
+    }
+
+    fn requires_server_motion_window(&self) -> bool {
+        self.component.requires_server_motion_window()
     }
 
     fn take_scripted_motion(&mut self) -> Option<(u32, ScriptedMotion)> {

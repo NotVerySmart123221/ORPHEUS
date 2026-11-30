@@ -881,7 +881,7 @@ fn roll_velocity_bridge_preserves_sampled_delta_and_rejects_foreign_owners() {
     );
     assert_eq!(
         runtime.take_velocity_changes(),
-        vec![(11, VelocityChange::Delta([-3.0, 0.0, 11.0]))]
+        vec![(11, VelocityChange::Delta([-3.0, 0.0, 11.0]), false)]
     );
     assert!(runtime.take_velocity_changes().is_empty());
     assert!(!runtime.world.edit_velocity(
@@ -914,7 +914,7 @@ fn roll_velocity_bridge_preserves_sampled_delta_and_rejects_foreign_owners() {
     );
     assert_eq!(
         runtime.take_velocity_changes(),
-        vec![(12, VelocityChange::HorizontalCap(5.5))]
+        vec![(12, VelocityChange::HorizontalCap(5.5), false)]
     );
 }
 
@@ -940,7 +940,7 @@ fn shared_horizontal_cap_queues_on_a_live_player_without_a_roll_profile() {
     assert!(body.world.cap_horizontal_velocity(site, 12, 4.0));
     assert_eq!(
         body.take_velocity_changes(),
-        [(13, VelocityChange::HorizontalCap(4.0))]
+        [(13, VelocityChange::HorizontalCap(4.0), false)]
     );
     assert!(body.take_velocity_changes().is_empty());
     body.world.vitals.damage(
@@ -982,6 +982,7 @@ fn authored_impulse_queues_only_for_its_live_body() {
                 vertical: 1.0,
                 delta,
             },
+            false,
         )]
     );
     assert!(body.take_velocity_changes().is_empty());
@@ -4048,6 +4049,7 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             frame: FIRST_TICK,
             wheel_delivery_frame: FIRST_TICK,
             charge_binding: None,
+            continuous_corrections: false,
             ult_charge_scale: 1.0,
         };
         assert_eq!(

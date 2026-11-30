@@ -441,6 +441,55 @@ impl Component {
         (!self.halted).then_some(&self.machine.snapshot)
     }
 
+    /// Whether any active state drives server-authoritative motion that the
+    /// client does not predict locally (and therefore needs an owner correction
+    /// window and 62.5 Hz streaming while active).
+    ///
+    /// Structural retail criteria (no hero/graph GUID hardcoding):
+    /// 1. Any active `server_only` `STU_316CFEF2` movement modifier state.
+    /// 2. Any active `STU_4773DA56` server-driven direction/dash state.
+    /// 3. Any active `STUStatescriptStateChaseVar` inside a graph that also
+    ///    contains both `STU_4773DA56` and a `server_only` `STU_316CFEF2`
+    ///    (the charge-lead phase immediately preceding a server-driven dash).
+    pub fn requires_server_motion_window(&self) -> bool {
+        let Some(snapshot) = self.snapshot() else {
+            return false;
+        };
+        for instance in snapshot.instances.values() {
+            let Some(graph) = self.graphs.graph(instance.graph) else {
+                continue;
+            };
+            let mut has_server_dash_graph = None;
+            for (&raw, state) in &instance.states {
+                if !state.active {
+                    continue;
+                }
+                let Some(node) = graph.state(usize::from(raw)) else {
+                    continue;
+                };
+                if node.class == "STU_4773DA56"
+                    || (node.server_only && node.class == "STU_316CFEF2")
+                {
+                    return true;
+                }
+                if node.class == "STUStatescriptStateChaseVar" {
+                    let is_server_dash_graph = *has_server_dash_graph.get_or_insert_with(|| {
+                        let has_dir_mod = graph.nodes.iter().any(|n| n.class == "STU_4773DA56");
+                        let has_srv_move_mod = graph
+                            .nodes
+                            .iter()
+                            .any(|n| n.server_only && n.class == "STU_316CFEF2");
+                        has_dir_mod && has_srv_move_mod
+                    });
+                    if is_server_dash_graph {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Inspect the component's random stream without drawing from it.
     pub fn random_checkpoint(&self) -> RandomCheckpoint {
         self.machine.random_checkpoint()

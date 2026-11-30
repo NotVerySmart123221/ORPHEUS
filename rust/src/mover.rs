@@ -234,6 +234,17 @@ impl VelocityChange {
         false
     }
 
+    pub(crate) fn is_scalar_speed_op(self) -> bool {
+        matches!(
+            self,
+            Self::HorizontalCap(_)
+                | Self::SetAxisSpeed { .. }
+                | Self::CapAxisSpeed { .. }
+                | Self::ScaleAxisSpeed { .. }
+                | Self::ClampAxisSpeed { .. }
+        )
+    }
+
     pub(crate) fn valid(self) -> bool {
         match self {
             Self::Delta(delta) | Self::Impulse(delta) | Self::SetVelocity(delta) => {
@@ -304,6 +315,7 @@ pub struct Mover {
     player_stunned: bool,
     stop_for_stun: Option<u32>,
     velocity_changes: Vec<(u32, VelocityChange)>,
+    script_velocity_changes: Vec<(u32, VelocityChange, bool)>,
     scripted_motion: Option<(u32, ScriptedMotion)>,
     scripted_motion_frame: Option<u32>,
     owner_move: Option<(MoveToKey, [f64; 3], f64)>,
@@ -356,6 +368,7 @@ impl Mover {
             player_stunned: false,
             stop_for_stun: None,
             velocity_changes: Vec::new(),
+            script_velocity_changes: Vec::new(),
             scripted_motion: None,
             scripted_motion_frame: None,
             owner_move: None,
@@ -585,18 +598,20 @@ impl Mover {
         Self::push_merged_velocity_change(&mut self.velocity_changes, frame, change);
     }
 
-    /// Apply a same-frame post-step velocity cap (e.g. `STU_748FC65A` emitted on
-    /// ability-exit at the end of frame `F`) directly to the completed frame pose
-    /// so the owner correction for frame `F` matches the client's replay start
-    /// velocity instead of overshooting at pre-cap speed for one RTT.
-    pub(crate) fn apply_post_step_velocity_cap(&mut self, change: VelocityChange) -> bool {
+    /// Stage a StateScript `STU_FF3471E9` velocity action to run in the retail
+    /// post-step velocity-action phase (`RVA C31870`), after friction and
+    /// gravity, with scalar speed channels applied before vector deltas.
+    pub(crate) fn queue_script_velocity_change(
+        &mut self,
+        frame: u32,
+        change: VelocityChange,
+        server_only: bool,
+    ) {
         if !change.valid() {
-            return false;
+            return;
         }
-        let before = self.pose.velocity;
-        let jump_speed = self.effective_base().jump_speed;
-        let _ = change.apply_with_jump(&mut self.pose.velocity, jump_speed);
-        self.pose.velocity != before
+        self.script_velocity_changes
+            .push((frame, change, server_only));
     }
 
     /// Stage a velocity edit produced by a room-triggered status script
@@ -690,6 +705,7 @@ impl Mover {
         self.modifiers.clear_directions();
         self.velocity_changes
             .retain(|(_, change)| matches!(change, VelocityChange::Impulse(_)));
+        self.script_velocity_changes.clear();
         self.scripted_motion = None;
         self.owner_move = None;
         self.move_request = None;
@@ -699,6 +715,7 @@ impl Mover {
     pub(crate) fn clear_pending_motion(&mut self) {
         self.tether = None;
         self.velocity_changes.clear();
+        self.script_velocity_changes.clear();
         self.stop_for_stun = None;
         self.clear_pending_script_motion();
     }
@@ -1081,7 +1098,7 @@ impl Mover {
             |radius, top| self.body.try_resize_against(radius, top, blockers),
         )?;
         let ground = self.posture.ground();
-        let velocity = if let Some(mv) = move_to_velocity {
+        let mut velocity = if let Some(mv) = move_to_velocity {
             mv
         } else {
             let mut velocity = VelocityStep {
@@ -1096,10 +1113,57 @@ impl Mover {
             active.apply_velocity(&mut velocity, settings.jump_speed);
             velocity
         };
+        let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
+        // Retail `RVA C31870`: StateScript `STU_FF3471E9` velocity actions run
+        // after `VelocityStep::advance` (friction, steering, gravity), with
+        // scalar speed channels (`32..35`) applied before world-space vector
+        // deltas so a same-tick exit cap + jump-cancel impulse produces
+        // `cap + impulse` rather than capping the impulse away.
+        let mut due_script_velocity = Vec::new();
+        self.script_velocity_changes.retain(|&entry| {
+            if entry.0 <= command.frame {
+                due_script_velocity.push(entry);
+                false
+            } else {
+                true
+            }
+        });
+        if !due_script_velocity.is_empty() {
+            let before = velocity;
+            let mut any_server_only = false;
+            let mut script_launched = false;
+            for &(_, change, server_only) in &due_script_velocity {
+                if change.is_scalar_speed_op() {
+                    script_launched |= change.apply_with_jump(&mut velocity, settings.jump_speed);
+                    any_server_only |= server_only;
+                }
+            }
+            for &(_, change, server_only) in &due_script_velocity {
+                if !change.is_scalar_speed_op() {
+                    script_launched |= change.apply_with_jump(&mut velocity, settings.jump_speed);
+                    any_server_only |= server_only;
+                }
+            }
+            if !velocity.iter().all(|v| v.is_finite()) {
+                velocity = before;
+            } else if velocity != before {
+                velocity_edited = true;
+                if any_server_only {
+                    scripted_motion_changed = true;
+                }
+                let lift_along_normal = (velocity[0] - before[0]) * normal[0]
+                    + (velocity[1] - before[1]) * normal[1]
+                    + (velocity[2] - before[2]) * normal[2];
+                if ground == Ground::Standing
+                    && (script_launched || (lift_along_normal > 0.004 && velocity[1] > 0.004))
+                {
+                    self.posture.begin_velocity_launch();
+                }
+            }
+        }
         if ground != Ground::Standing && move_to_velocity.is_none() {
             self.posture.apply_fall(settings.gravity_scale, dt);
         }
-        let normal = probe.ground.map_or([0.0, 1.0, 0.0], |hit| hit.normal);
         // A pre-cast jump is history, not a jump request on the terminal pose.
         let allow_arrival_settle = settings.gravity_scale > 0.0
             && active.intent(
@@ -1436,7 +1500,27 @@ impl Mover {
             .take(crate::game_debug::MAX_DEBUG_MOVER_NORMALS)
             .map(|plane| plane.normal.map(f64::from))
             .collect();
-        let capsule_end = movement.position;
+        let mut capsule_end = movement.position;
+        if drive.is_some() && displacement[1] < 0.0 {
+            let [end_x, end_y, end_z] = capsule_end;
+            let foot_y = f64::from(end_y - lift);
+            let start_foot_y = f64::from(start[1] - lift);
+            if foot_y < start_foot_y {
+                let max_slope = settings.max_slope.to_radians().clamp(0.0, 1.5707845).cos();
+                if let Some(hit) = rays.ground(
+                    f64::from(end_x),
+                    f64::from(end_z),
+                    start_foot_y + SCRIPT_STEP,
+                    foot_y - SCRIPT_STEP,
+                    self.category,
+                ) {
+                    if hit.surface & NOT_GROUND == 0 && hit.normal[1] > max_slope && hit.y > foot_y
+                    {
+                        capsule_end[1] = (hit.y + f64::from(lift)) as f32;
+                    }
+                }
+            }
+        }
         let [px, py, pz] = capsule_end;
         let feet = f64::from(py - lift);
         let floor = rays.lowest() - ABYSS;
@@ -1534,11 +1618,9 @@ impl Mover {
                 None
             };
             self.owner_move_result = outcome.map(|outcome| (_frame, key, outcome));
-            // A world target at walkable surface height is a stop point on
-            // normal arrival. Check map support at the target AND the actual
-            // terminal feet; the pre-sweep probe does not establish either.
-            // Do not change posture or remove sideways solver motion.
-            if outcome == Some(MoveOutcome::Arrived)
+            if outcome == Some(MoveOutcome::Blocked) {
+                [x, y, z] = [0.0; 3];
+            } else if outcome == Some(MoveOutcome::Arrived)
                 && allow_arrival_settle
                 && whole > 0.0
                 && [destination, self.pose.position]
@@ -3600,21 +3682,163 @@ mod tests {
     }
 
     #[test]
-    fn post_step_velocity_cap_clamps_horizontal_speed_in_place() {
+    fn script_velocity_runs_after_friction_with_scalar_before_delta_and_server_only_flag() {
+        let floor = vec![
+            crate::collision_index::SceneTriangle {
+                vertices: [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+                mask: 0x18,
+                surface: 0,
+            },
+            crate::collision_index::SceneTriangle {
+                vertices: [[20.0, 0.0, 20.0], [20.0, 0.0, -20.0], [-20.0, 0.0, 20.0]],
+                mask: 0x18,
+                surface: 0,
+            },
+        ];
+        let rays = TriangleIndex::new(floor).unwrap();
         let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
         let mut mover =
             Mover::new(MoverSettings::default(), world, [0.0, 0.0, 0.0], 0, 0x18).unwrap();
+        // Seed high horizontal velocity (e.g. Rocket Punch release) then queue
+        // a jump-cancel impulse BEFORE the exit cap on the same tick.
         mover.pose.velocity = [0.0, 0.0, 45.0];
-        assert!(
-            mover.apply_post_step_velocity_cap(VelocityChange::CapAxisSpeed {
+        mover.queue_script_velocity_change(1, VelocityChange::Impulse([0.0, 5.0, 25.0]), false);
+        mover.queue_script_velocity_change(
+            1,
+            VelocityChange::CapAxisSpeed {
                 axis: VelocityAxis::Horizontal,
                 max: 6.0,
-            })
+            },
+            false,
+        );
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame: 1,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        // Scalar cap (6.0) runs before vector delta (+25.0) and after ground friction.
+        assert!(
+            (mover.pose().velocity[2] - 31.0).abs() < 0.05,
+            "scalar cap must run before vector delta after friction (expected ~31 m/s), got {:?}",
+            mover.pose().velocity
         );
         assert!(
-            (mover.pose().velocity[2] - 6.0).abs() < 1e-6,
-            "horizontal speed must be capped to 6.0 m/s immediately, got {:?}",
+            (mover.pose().velocity[1] - 5.0).abs() < 0.05,
+            "upward delta must launch without gravity subtraction on its due pose, got {:?}",
             mover.pose().velocity
+        );
+        assert_ne!(
+            mover.pose().flags & IN_AIR,
+            0,
+            "upward script velocity action must detach from ground"
+        );
+        // Client-predicted (`server_only = false`) script velocity must NOT open an owner correction window.
+        assert!(
+            !mover.needs_owner_correction_at(1),
+            "srv=0 script velocity must not flag needs_owner_correction_at"
+        );
+
+        // Server-only (`server_only = true`) script velocity MUST flag an owner correction window.
+        mover.queue_script_velocity_change(
+            2,
+            VelocityChange::CapAxisSpeed {
+                axis: VelocityAxis::Horizontal,
+                max: 6.0,
+            },
+            true,
+        );
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame: 2,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        assert!(
+            (mover.pose().velocity[2] - 6.0).abs() < 0.05,
+            "srv=1 cap must clamp velocity to 6.0 m/s, got {:?}",
+            mover.pose().velocity
+        );
+        assert!(
+            mover.needs_owner_correction_at(2),
+            "srv=1 script velocity must flag needs_owner_correction_at"
+        );
+    }
+
+    #[test]
+    fn owner_move_descent_clamps_to_walkable_ground_and_clears_velocity_on_block() {
+        let floor = vec![
+            crate::collision_index::SceneTriangle {
+                vertices: [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+                mask: 0x18,
+                surface: 0,
+            },
+            crate::collision_index::SceneTriangle {
+                vertices: [[20.0, 0.0, 20.0], [20.0, 0.0, -20.0], [-20.0, 0.0, 20.0]],
+                mask: 0x18,
+                surface: 0,
+            },
+        ];
+        let rays = TriangleIndex::new(floor).unwrap();
+        let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+        // Start slightly above floor with an airborne downward MoveTo targeting below the floor.
+        let mut mover =
+            Mover::new(MoverSettings::default(), world, [0.0, 0.2, 0.0], 0, 0x18).unwrap();
+        mover.posture.begin_velocity_launch();
+        let key = MoveToKey {
+            instance: 1,
+            raw: 18,
+            activation: 1,
+            start_ms: 0,
+        };
+        mover.set_owner_move(Some((key, [0.0, -1.0, 0.0], 30.0)));
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame: 1,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        assert!(
+            mover.pose().position[1] >= -0.01,
+            "downward MoveTo must clamp feet to walkable floor instead of tunneling into pogo gap: {:?}",
+            mover.pose().position
+        );
+        // Next tick continues pushing straight down into the floor and gets Blocked with zeroed velocity.
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame: 2,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        assert_eq!(
+            mover.owner_move_result(2),
+            Some((key, MoveOutcome::Blocked)),
+            "pressing downward into clamped floor must report MoveOutcome::Blocked"
+        );
+        assert_eq!(
+            mover.pose().velocity,
+            [0.0, 0.0, 0.0],
+            "blocked MoveTo must clear residual sweep velocity"
         );
     }
 }

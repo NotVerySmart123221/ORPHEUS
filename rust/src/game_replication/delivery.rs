@@ -1114,6 +1114,19 @@ impl WorldDelivery {
             .collect()
     }
 
+    /// Whether this owner body is currently inside a server-driven motion
+    /// camera window (e.g. `STU_4773DA56` dash or `server_only` `STU_316CFEF2`
+    /// movement modifier + its bounded tail) that should stream at 62.5 Hz.
+    pub(crate) fn has_server_camera_motion(&self) -> bool {
+        self.body_script.as_ref().is_some_and(|script| {
+            script.server_camera_window
+                && script
+                    .corrections
+                    .as_ref()
+                    .is_some_and(|history| history.impulse_correction().is_some())
+        })
+    }
+
     pub(crate) fn send_frame<E>(
         &mut self,
         tick: u32,
@@ -1134,6 +1147,7 @@ impl WorldDelivery {
             }
         }
         let script = self.body_script.as_ref();
+        let hero_eligible = script.is_some_and(|script| script.continuous_corrections);
         let script_history = script.and_then(|script| {
             script
                 .corrections
@@ -1154,7 +1168,11 @@ impl WorldDelivery {
         } else {
             owner_history
                 .and_then(|(id, history)| {
-                    history.candidate(tick, self.created.contains(&id.entity))
+                    history.candidate_with_hero(
+                        tick,
+                        self.created.contains(&id.entity),
+                        hero_eligible,
+                    )
                 })
                 .or_else(|| {
                     pending
@@ -3495,8 +3513,15 @@ impl WorldDelivery {
                     frame,
                     ..Command::default()
                 };
-                if let Err(error) = script.advance_step(runtime, mover, &mut buffers, neutral, step)
-                {
+                if let Err(error) = script.advance_step(
+                    runtime,
+                    mover,
+                    &mut buffers,
+                    neutral,
+                    step,
+                    frame_us,
+                    previously_processed,
+                ) {
                     mover.track_modifiers(frame, &BTreeMap::new());
                     mover.clear_pending_script_motion();
                     pending.gap = ScriptGap::default();
@@ -3577,9 +3602,15 @@ impl WorldDelivery {
                     .zip(runtime.as_deref_mut())
                     .filter(|_| fault.is_none())
                 {
-                    if let Err(error) =
-                        script.advance_step(runtime, mover, &mut buffers, command, BodyStep::Posed)
-                    {
+                    if let Err(error) = script.advance_step(
+                        runtime,
+                        mover,
+                        &mut buffers,
+                        command,
+                        BodyStep::Posed,
+                        frame_us,
+                        previously_processed,
+                    ) {
                         mover.track_modifiers(command.frame, &BTreeMap::new());
                         mover.clear_pending_script_motion();
                         fault = Some((command.frame, BodyStep::Posed, error));

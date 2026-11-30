@@ -1566,6 +1566,8 @@ fn authored_facing_refreshes_after_each_pose_and_releases_after_failure() {
                         &mut buffers,
                         command,
                         BodyStep::Posed,
+                        16_000,
+                        None,
                     );
                 },
             )
@@ -2345,6 +2347,8 @@ fn step_player(
                     &mut buffers,
                     command,
                     BodyStep::Posed,
+                    16_000,
+                    None,
                 )
                 .unwrap();
         })

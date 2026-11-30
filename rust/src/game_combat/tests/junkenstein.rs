@@ -848,8 +848,8 @@ pub(super) fn normal_encounter_first_reaper_finishes_intro_and_pursues_live_defe
             mover
                 .step(scene.movement_index(), command, 0.016, |mover, command| {
                     owner.advance(command, mover, BodyStep::Posed).unwrap();
-                    for (frame, change) in owner.take_velocity_changes() {
-                        mover.queue_velocity_change(frame, change);
+                    for (frame, change, server_only) in owner.take_velocity_changes() {
+                        mover.queue_script_velocity_change(frame, change, server_only);
                     }
                     mover.track_modifiers(command.frame, owner.movement_modifiers().unwrap());
                 })

@@ -178,7 +178,7 @@ pub(super) struct BodyWorld {
     pub(super) surface_target_mode: indexmap::IndexMap<Site, crate::script_init::SurfaceTargetMode>,
     pub(super) facing_claims: indexmap::IndexMap<Site, crate::script_init::AiFacing>,
     pub(super) deadeye_scene: DeadeyeScene,
-    pub(super) velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
+    pub(super) velocity_changes: Vec<(u32, crate::mover::VelocityChange, bool)>,
     pub(super) scripted_motion: Option<(u32, ScriptedMotion)>,
     pub(super) collision_category: u16,
     pub(super) mover_settings: crate::mover_settings::MoverSettings,
@@ -375,7 +375,7 @@ impl World for BodyWorld {
             (Value::Float(cap), true) => VelocityChange::HorizontalCap(cap),
             _ => return false,
         };
-        self.queue_velocity_change(frame, change)
+        self.queue_velocity_change(site, frame, change)
     }
 
     fn apply_velocity_ops(
@@ -389,7 +389,7 @@ impl World for BodyWorld {
         }
         let mut applied = false;
         for &op in ops {
-            applied |= self.queue_velocity_change(frame, VelocityChange::from_script_op(op));
+            applied |= self.queue_velocity_change(site, frame, VelocityChange::from_script_op(op));
         }
         applied
     }
@@ -431,7 +431,7 @@ impl World for BodyWorld {
 
     fn cap_horizontal_velocity(&mut self, site: Site, frame: u32, cap: f64) -> bool {
         self.is_player_site(site)
-            && self.queue_velocity_change(frame, VelocityChange::HorizontalCap(cap))
+            && self.queue_velocity_change(site, frame, VelocityChange::HorizontalCap(cap))
     }
 
     fn queue_scripted_motion(
@@ -458,8 +458,11 @@ impl World for BodyWorld {
         delta: [f64; 3],
     ) -> bool {
         self.is_player_site(site)
-            && self
-                .queue_velocity_change(frame, VelocityChange::VerticalImpulse { vertical, delta })
+            && self.queue_velocity_change(
+                site,
+                frame,
+                VelocityChange::VerticalImpulse { vertical, delta },
+            )
     }
 
     fn entity_alive(&self, site: Site, entity: u32) -> bool {
@@ -2961,15 +2964,26 @@ impl BodyWorld {
         }
     }
 
-    fn queue_velocity_change(&mut self, frame: u32, change: VelocityChange) -> bool {
+    fn is_server_only_site(&self, site: Site) -> bool {
+        let Some(pos) = site.node else {
+            return false;
+        };
+        self.graphs
+            .graph(site.graph)
+            .and_then(|graph| graph.node(pos))
+            .is_some_and(|node| node.server_only)
+    }
+
+    fn queue_velocity_change(&mut self, site: Site, frame: u32, change: VelocityChange) -> bool {
         if !change.valid()
             || self.vitals.death().is_some()
             || self.velocity_changes.len() >= MAX_INIT_WORK
         {
             return false;
         }
+        let server_only = self.is_server_only_site(site);
         self.velocity_changes
-            .push((frame.saturating_add(1), change));
+            .push((frame.saturating_add(1), change, server_only));
         true
     }
 

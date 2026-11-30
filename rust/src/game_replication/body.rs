@@ -32,7 +32,8 @@ pub(super) struct BodyScript {
     pub(super) unsent_delta: Option<(u32, DeltaKind)>,
     sent_sprays: VecDeque<SentSpray>,
     pub(super) corrections: Option<CorrectionHistory>,
-    continuous_corrections: bool,
+    pub(super) continuous_corrections: bool,
+    pub(super) server_camera_window: bool,
     processed_at_spawn: Option<u32>,
     pub(super) projectiles: Option<OwnerProjectiles>,
     server_projectile_seq: u64,
@@ -98,7 +99,7 @@ impl BodyScript {
         runtime: &dyn OwnerBodyRuntime,
     ) -> io::Result<Self> {
         startup_snapshot(runtime, body.id.entity)?;
-        let continuous_corrections = runtime.movement_modifiers().is_some();
+        let continuous_corrections = runtime.continuous_corrections();
         let corrections = continuous_corrections.then(|| {
             CorrectionHistory::new(body.id.entity, body.id.generation)
                 .with_processed_at_spawn(processed_at_spawn)
@@ -116,6 +117,7 @@ impl BodyScript {
             sent_sprays: VecDeque::new(),
             corrections,
             continuous_corrections,
+            server_camera_window: false,
             processed_at_spawn,
             projectiles,
             server_projectile_seq: 0,
@@ -156,15 +158,16 @@ impl BodyScript {
 
     pub(super) fn correction_sent(&mut self, correction: &crate::mover_correction::Correction) {
         if let Some(history) = &mut self.corrections {
-            if history.sent(correction)
-                && !self.continuous_corrections
-                && history.impulse_correction().is_none()
-            {
-                self.corrections = None;
+            if history.sent(correction) && history.impulse_correction().is_none() {
+                self.server_camera_window = false;
+                if !self.continuous_corrections {
+                    self.corrections = None;
+                }
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn advance_step(
         &mut self,
         runtime: &mut dyn OwnerBodyRuntime,
@@ -172,6 +175,8 @@ impl BodyScript {
         buffers: &mut StepBuffers<'_>,
         command: Command,
         step: BodyStep,
+        frame_us: u32,
+        previously_processed: Option<u32>,
     ) -> io::Result<()> {
         if command.frame > *buffers.frame {
             if let Err(error) = runtime.advance(command, mover, step) {
@@ -215,7 +220,6 @@ impl BodyScript {
         mover.set_ball_roll_speed(runtime.ball_roll_speed());
         mover.set_mover_override(runtime.mover_override());
         let velocity_changes = runtime.take_velocity_changes();
-        let mut post_step_capped = false;
         if runtime
             .vitals()
             .is_some_and(|vitals| vitals.death().is_some())
@@ -224,19 +228,8 @@ impl BodyScript {
         } else if !mover.is_stunned() {
             mover.set_move_request(runtime.move_request());
             mover.set_ball_roll_speed(runtime.ball_roll_speed());
-            for (frame, change) in velocity_changes {
-                if step == BodyStep::Posed
-                    && frame == command.frame
-                    && matches!(
-                        change,
-                        crate::mover::VelocityChange::HorizontalCap(_)
-                            | crate::mover::VelocityChange::CapAxisSpeed { .. }
-                    )
-                {
-                    post_step_capped |= mover.apply_post_step_velocity_cap(change);
-                } else {
-                    mover.queue_velocity_change(frame, change);
-                }
+            for (frame, change, server_only) in velocity_changes {
+                mover.queue_script_velocity_change(frame, change, server_only);
             }
         }
         if step == BodyStep::UnposedTimer {
@@ -253,16 +246,20 @@ impl BodyScript {
         if let Some(directions) = runtime.direction_modifiers() {
             mover.track_direction_modifiers(command.frame, directions);
         }
+        if frame_us != 0 && runtime.requires_server_motion_window() {
+            let history = self.corrections.get_or_insert_with(|| {
+                CorrectionHistory::new(self.id.entity, self.id.generation)
+                    .with_processed_at_spawn(self.processed_at_spawn.max(previously_processed))
+            });
+            history.server_motion(command.frame, frame_us);
+            self.server_camera_window = true;
+        }
         if let Some(history) = self
             .corrections
             .as_mut()
             .filter(|_| step == BodyStep::Posed)
         {
-            if post_step_capped {
-                history.update_latest(mover.pose());
-            } else {
-                history.record(mover.pose());
-            }
+            history.record(mover.pose());
         }
         for shot in runtime.take_shots((step == BodyStep::Posed).then_some(command), mover) {
             match shot {

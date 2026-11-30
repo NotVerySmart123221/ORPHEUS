@@ -1254,8 +1254,8 @@ fn normal_cassidy_roll_moves_without_stopping_the_owner_vm() {
                         snapshot.diagnostics
                     );
                     owner.encoder().project(snapshot, View::Owner).unwrap();
-                    for (frame, change) in owner.take_velocity_changes() {
-                        mover.queue_velocity_change(frame, change);
+                    for (frame, change, server_only) in owner.take_velocity_changes() {
+                        mover.queue_script_velocity_change(frame, change, server_only);
                     }
                     mover.track_modifiers(command.frame, owner.movement_modifiers().unwrap());
                 })
