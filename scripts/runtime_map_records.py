@@ -1,17 +1,57 @@
-"""Export Practice Range (0688) and Junkenstein (06C9) map geometry keys, props, and map tables without PowerShell 7."""
+"""Export server map placements and collision records from a local 104319 installation."""
 
+from functools import cache
 import json
 from pathlib import Path
+import shutil
 import subprocess
+from xml.etree import ElementTree as ET
 
+from runtime_room_bindings import attach_room_scripts, definition_bindings
 from runtime_voice import user_locale, voice_locales
 
 JUNKENSTEIN_MAP = 0x08000000000006C9
 JUNKENSTEIN_MODES = (0x0230000000000003, 0x023000000000002A)
+PVP_MODES = {0x14: "assault", 0x15: "escort", 0x16: "hybrid", 0x17: "control"}
+PVP_MODE_GUIDS = tuple(0x0230000000000000 | mode for mode in PVP_MODES)
+
+
+def map_headers(game_maps, xml):
+    headers = {
+        0x0800000000000000 | row["map"]: row
+        for row in game_maps.headers(xml)
+        if row.get("map") and row["modes"]
+    }
+    if not headers:
+        raise ValueError("No retail map headers with authored modes")
+    return headers
+
+
+def pvp_headers(game_maps, xml):
+    headers = {
+        guid: row
+        for guid, row in map_headers(game_maps, xml).items()
+        if not PVP_MODES.keys().isdisjoint(row["modes"])
+        and "lobbymaps" not in row.get("path", "").lower().split("\\")
+    }
+    missing = PVP_MODES.keys() - {mode for row in headers.values() for mode in row["modes"]}
+    if missing:
+        raise ValueError("No playable map headers for " + ", ".join(PVP_MODES[mode] for mode in sorted(missing)))
+    return headers
+
+
+def collision_members(map_guids):
+    return tuple(f"collision/{guid & 0xFFFFFFFF:04X}{suffix}"
+                 for guid in sorted(map_guids) for suffix in (".col", ".rays.col"))
 
 
 def _guid_list(guids) -> str:
     return ",".join(f"0x{guid:016X}" for guid in guids)
+
+
+def _guid_file(path, guids) -> str:
+    path.write_text("".join(f"0x{guid:016X}\n" for guid in sorted(guids)), encoding="ascii")
+    return str(path)
 
 
 def _export_records(
@@ -80,6 +120,76 @@ def _practice_room_placeables(
     return out, scene_placeables, console
 
 
+def _objective_placement_graphs(game_maps, definitions, entry, base, entities, instances):
+    placements = {
+        row["placeable"]
+        for field, rows in entry.items()
+        if field == "objectives" or field.endswith(("_room_placeables", "_rail"))
+        for row in rows
+        if row.get("placeable") is not None
+    }
+    roots = set()
+    for placement in placements:
+        offset = placement - base
+        definition = entities[offset]["definition"] & 0xFFFFFFFFFFFF
+        roots.update(definition_bindings(definitions, definition))
+        roots.update(game_maps.graph_vars(instances[offset]))
+    return roots
+
+
+def _pvp_catalog(game_maps, headers, exports, defs, mode_ids, english, xml, model_dir, read_models):
+    @cache
+    def model_ref(definition):
+        path = xml / "003" / f"{definition:012X}.003.xml"
+        if not path.is_file():
+            return None
+        root = ET.parse(path).getroot()
+        return next((game_maps.ref_index(ref.get("GUID"))
+                     for component in root.iter("STUModelComponent")
+                     for ref in component if ref.get(game_maps.NS + "name") == "m_model"
+                     and ref.get("GUID", "").endswith(".00C")), None)
+
+    previews, models = {}, {}
+    for guid, header in headers.items():
+        raw, ents = exports[guid] / "raw", exports[guid] / "ents"
+        preview = game_maps.build_map(header, raw, ents, defs, mode_ids)
+        base, entities = game_maps.read_map(raw, header["map"])
+        previews[guid] = (base, entities)
+        rooms = (row for mode in PVP_MODES.values() for row in preview.get(f"{mode}_room_placeables", ()))
+        carts = (row for row in preview["objectives"] if row["kind"] == "payload")
+        for row in (*rooms, *carts):
+            definition = entities[row["placeable"] - base]["definition"] & 0xFFFFFFFF
+            if (model := model_ref(definition)) is not None:
+                models[definition] = model
+
+    model_dir.mkdir()
+    for model, content in read_models(set(models.values())):
+        (model_dir / f"{model:012X}.00C").write_bytes(content)
+    catalog = {}
+    graph_roots = set()
+    for guid, header in headers.items():
+        raw, ents = exports[guid] / "raw", exports[guid] / "ents"
+        base, entities = previews[guid]
+        entry = game_maps.build_map(header, raw, ents, defs, mode_ids, models=models, model_path=model_dir)
+        modes = [PVP_MODES[mode] for mode in header["modes"] if mode in PVP_MODES]
+        instances = game_maps.instance_data(ents, header["index"])
+        graph_roots.update(_objective_placement_graphs(game_maps, xml / "003", entry, base, entities, instances))
+        for mode in modes:
+            scene = f"{mode}_scene_placeables"
+            entry[scene] = [n for n in entry[scene]
+                            if model_ref(entities[n - base]["definition"] & 0xFFFFFFFF) is not None]
+            if mode in ("escort", "hybrid"):
+                if not entry.get(f"{mode}_rail"):
+                    raise ValueError(f"Map {guid:#018x} has no {mode} payload route")
+                attach_room_scripts(xml / "003", entry.get(f"{mode}_room_placeables", ()),
+                                    base, entities, instances, game_maps.target_tags)
+        catalog[f"0x{guid:016X}"] = {
+            "name": game_maps.map_name(header, english), "state": header["state"], **entry,
+        }
+    shutil.rmtree(model_dir)
+    return catalog, graph_roots
+
+
 def write_maps_and_geometry(
     game: Path,
     version: str,
@@ -90,8 +200,9 @@ def write_maps_and_geometry(
     map_06c9_dir: Path,
     out: Path,
     map_0688_dir: Path | None = None,
+    map_exports: dict[int, Path] | None = None,
 ) -> None:
-    """Write game_maps_174.json, collision_keys_174.json, and collision_props_174.json for 0688 + 06C9."""
+    """Write map, collision key, and prop catalogs for the selected maps."""
     from ow174.game import props
     from ow174.game.casc import Storage
     from ow174.game.collision import chunk_guid
@@ -177,6 +288,36 @@ def write_maps_and_geometry(
             raise ValueError("No defender spawn points (tag 0310) found for Junkenstein (06C9)")
         j_entry["spawns"] = pve_spawns
     combined_maps[f"0x{JUNKENSTEIN_MAP:016X}"] = j_entry
+    locales = voice_locales(game, version, user_locale())
+    storage = Storage(game)
+    if map_exports is not None:
+        headers = pvp_headers(game_maps, xml)
+        model_dir = out / "model-physics"
+        def read_models(models):
+            if not models:
+                return
+            requested = {model: game_maps.guid(model, 0x0C) for model in sorted(models)}
+            records = _export_records(helper, game, locales, model_dir / "records.json", "--asset-guids",
+                                      _guid_list(requested.values()))
+            for model, guid in requested.items():
+                if guid not in records:
+                    raise ValueError(f"Missing map model {guid:#018x} in local export")
+                yield model, storage.read_record(records[guid])
+        objective_maps, graph_roots = _pvp_catalog(
+            game_maps, headers, map_exports, defs, mode_ids, english, xml, model_dir, read_models,
+        )
+        combined_maps.update(objective_maps)
+        (out / "map-graph-roots.json").write_text(json.dumps(sorted(graph_roots)), encoding="utf-8")
+        for guid, header in map_headers(game_maps, xml).items():
+            key = game_maps.hex_guid(guid)
+            if key in combined_maps:
+                continue
+            folder = map_exports[guid]
+            combined_maps[key] = {
+                "name": game_maps.map_name(header, english), "state": header["state"],
+                **game_maps.build_map(header, folder / "raw", folder / "ents", defs, mode_ids),
+            }
+        print(f"Prepared placements for {len(combined_maps)} retail maps with authored modes.", flush=True)
     (out / "game_maps_174.json").write_text(
         json.dumps(combined_maps, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
@@ -184,7 +325,6 @@ def write_maps_and_geometry(
     )
 
     # 2. Export collision chunks (0x11) and entity chunks (0x0B) for all selected maps in one pass.
-    locales = voice_locales(game, version, user_locale())
     chunks = {map_guid: chunk_guid(map_guid) for map_guid in sorted(selected)}
     entity_chunks = {
         map_guid: 0x0DD0000B00000000 | (map_guid & 0xFFFFFFFF)
@@ -196,8 +336,8 @@ def write_maps_and_geometry(
         game,
         locales,
         out / "collision-records.json",
-        "--map-chunks",
-        _guid_list(chunk_guids),
+        "--map-chunks-file",
+        _guid_file(out / "collision-chunk-guids.txt", chunk_guids),
         map_chunks=True,
     )
     if not set(chunks.values()).issubset(chunk_records.keys()):
@@ -212,16 +352,13 @@ def write_maps_and_geometry(
         newline="\n",
     )
 
-    # 3. Collect all movement-blocking prop definitions across Practice Range and Junkenstein.
-    storage = Storage(game)
+    # 3. Collect movement-blocking prop definitions across the selected maps.
     map_placements = {}
     definitions = set()
     for map_guid, ent_guid in entity_chunks.items():
         placement = chunk_records[ent_guid]
         map_placements[f"0x{map_guid:016X}"] = placement
         placed = props.placements(storage.read_record(placement))
-        if not placed:
-            raise ValueError(f"Expected client placements for map 0x{map_guid:016X}")
         if map_guid == PRACTICE_RANGE.map_guid and any(identifier for _, identifier, *_ in placed):
             raise ValueError("Expected the Practice Range's unfiltered client placements")
         for definition, *_ in placed:
@@ -269,14 +406,13 @@ def write_maps_and_geometry(
     if not prop_models:
         raise ValueError("The local map export produced no movement collision props")
 
-    prop_modes = {f"0x{PRACTICE_RANGE.mode_guid:016X}": []}
-    for mode_guid in JUNKENSTEIN_MODES:
-        mode_index = mode_guid & 0xFFFFFFFF
-        allowed = sorted(mode_ids.get(mode_index, set()))
-        prop_modes[f"0x{mode_guid:016X}"] = [f"0x{ident:016X}" for ident in allowed]
+    prop_modes = {
+        game_maps.hex_guid(game_maps.guid(mode, 0xC5)): [game_maps.hex_guid(ident) for ident in sorted(allowed)]
+        for mode, allowed in mode_ids.items()
+    }
 
     prop_data = {
-        "_source": "Local build 104319 Practice Range and Junkenstein movement collision props",
+        "_source": "Local build 104319 movement collision props",
         "maps": map_placements,
         "defs": definitions_to_models,
         "models": prop_models,

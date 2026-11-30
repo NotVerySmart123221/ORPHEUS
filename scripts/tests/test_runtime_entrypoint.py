@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime
 import runtime_install
 from runtime_validation import (
+    CLIENT_MAPS,
     GRAPH,
+    MAP_PLACEMENTS,
     PRACTICE_MODE,
     REQUIRED_COLLISION,
     REQUIRED_ENRICHED,
@@ -37,6 +39,10 @@ def manifest(root):
 def write_pack(folder, *, stock_models=True):
     target = folder / GRAPH
     target.parent.mkdir(parents=True, exist_ok=True)
+    (folder / CLIENT_MAPS).write_text(
+        '{"test":{"MapGUID":"000000000123.002","GameModes":[{"GUID":"000000000015.0C5"}]}}', encoding="utf-8"
+    )
+    (folder / MAP_PLACEMENTS).write_text('{"0x0800000000000123":{"placeables":[32]}}', encoding="utf-8")
     graph = "0x058000000000002A"
     teams = {str(team): {"body": graph, "controller": graph} for team in (0, 1)}
     body = {"target_tags": ["0x0D60000000000001"]}

@@ -13,6 +13,8 @@ from runtime_voice import VOICE_CATALOGS
 
 
 GRAPH = "data/game_graphs_174.json.gz"
+MAP_PLACEMENTS = "data/game_maps_174.json"
+CLIENT_MAPS = "data/extracted_maps.json"
 PRACTICE_MODE = "0x0230000000000018"
 PRACTICE_COLLISION = ("collision/0688.col", "collision/0688.rays.col")
 JUNKENSTEIN_COLLISION = ("collision/06C9.col", "collision/06C9.rays.col")
@@ -49,6 +51,28 @@ def stock_model_issue(bodies):
     if missing:
         return "Missing stock model attachment positions or bone transforms for " + ", ".join(sorted(missing))
     return None
+
+
+def missing_map_placements(client_path, placement_path):
+    """Check placement coverage against the client-derived map header catalog."""
+    client_maps = json.loads(client_path.read_text(encoding="utf-8"))
+    if not isinstance(client_maps, dict):
+        raise ValueError("Expected a retail map header catalog")
+    expected = {
+        f"0x0800{guid[1].upper()}"
+        for row in client_maps.values()
+        if isinstance(row, dict) and row.get("GameModes")
+        and (guid := re.fullmatch(r"([0-9A-Fa-f]{12})\.002", row.get("MapGUID") or ""))
+    }
+    if not expected:
+        raise ValueError("The client catalog has no map headers with authored modes")
+    placements = json.loads(placement_path.read_text(encoding="utf-8"))
+    if not isinstance(placements, dict):
+        raise ValueError("Expected a map placement catalog")
+    return sorted(
+        key for key in expected
+        if not isinstance(row := placements.get(key), dict) or not isinstance(row.get("placeables"), list)
+    )
 
 
 def _unique(pairs):
@@ -198,6 +222,10 @@ def validate_pack(path: Path, *, require_gameplay_data: bool = True) -> None:
         _check_graphs(graph)
         issues = [f"Missing required collision cache: {name}" for name in REQUIRED_COLLISION
                   if name not in entries]
+        if not {MAP_PLACEMENTS, CLIENT_MAPS} <= entries.keys():
+            issues.append("Missing map placement or retail map header catalog")
+        elif missing := missing_map_placements(root / CLIENT_MAPS, root / MAP_PLACEMENTS):
+            issues.append("Missing authored map placements for " + ", ".join(missing))
         issues.extend(f"Missing required Junkenstein data: {name}" for name in REQUIRED_JUNKENSTEIN
                       if name not in entries)
         issues.extend(f"Missing required enriched gameplay catalog: {name}" for name in REQUIRED_ENRICHED

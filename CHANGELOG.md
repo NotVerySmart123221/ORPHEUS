@@ -8,6 +8,10 @@ This log records tested changes and their acceptance status. Entries are grouped
   address. The loopback default and loopback-only inspector are unchanged.
   Match referrals advertise the actual bound UDP endpoint.
 
+### 2026-12-01
+
+- Generate placements for every map variant with authored modes from the local 104319 installation. Runtime verification rejects catalogs that omit one of those variants.
+
 ### 2026-11-29
 
 - Restore the native overtime banner and fuse in Assault, Escort, Hybrid, and Control. Apply the authored recent-touch window and shrinking fuse.
