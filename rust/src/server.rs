@@ -1,4 +1,5 @@
-//! Loopback-only native server for the verified retail Practice Range path.
+//! Native server for the verified retail Practice Range path. Listeners bind to
+//! loopback unless `--host` opts into another concrete local interface.
 
 use std::{
     collections::HashMap,
@@ -63,6 +64,8 @@ const CHAT_FEATURE_RETRIES: [Duration; 2] = [Duration::from_secs(3), Duration::f
 pub struct ServerConfig {
     pub runtime: PathBuf,
     pub data: PathBuf,
+    /// Local private IPv4 or loopback address for lobby, game, stall and RPC.
+    pub host: Ipv4Addr,
     pub account: Option<String>,
     pub second_account: Option<String>,
     pub lobby_port: u16,
@@ -82,6 +85,7 @@ impl ServerConfig {
         Self {
             runtime,
             data,
+            host: Ipv4Addr::LOCALHOST,
             account: None,
             second_account: None,
             lobby_port: 3724,
@@ -114,9 +118,11 @@ pub struct Server {
 }
 
 impl Server {
-    /// Validate the data before starting the loopback listeners. This entry
-    /// point serves the base graph bundle and contains no client launcher.
+    /// Validate the data before starting the configured-interface listeners.
+    /// This entry point serves the base graph bundle and contains no client
+    /// launcher.
     pub fn start(config: ServerConfig) -> io::Result<Self> {
+        check_bind_host(config.host)?;
         #[cfg(not(feature = "lua-debug"))]
         if config.ai_script.is_some() {
             return Err(crate::game_service::lua_debug_required());
@@ -216,21 +222,21 @@ impl Server {
                 ));
             }
         }
-        let listener = TcpListener::bind(addr(config.lobby_port))?;
+        let listener = TcpListener::bind(addr(config.host, config.lobby_port))?;
         listener.set_nonblocking(true)?;
         let SocketAddr::V4(lobby_addr) = listener.local_addr()? else {
             unreachable!("IPv4 lobby bind")
         };
         #[cfg(feature = "inspector")]
         let game = Arc::new(GameService::bind_with_options(
-            addr(config.game_port).into(),
+            addr(config.host, config.game_port).into(),
             game_schemas,
             config.debug_port.is_some(),
             config.debug_control,
         )?);
         #[cfg(not(feature = "inspector"))]
         let game = Arc::new(GameService::bind_with_timing(
-            addr(config.game_port).into(),
+            addr(config.host, config.game_port).into(),
             game_schemas,
             config.debug_port.is_some(),
         )?);
@@ -304,8 +310,8 @@ impl Server {
             None
         };
         let bnet = BnetService::start(
-            addr(config.stall_port),
-            addr(config.rpc_port),
+            addr(config.host, config.stall_port),
+            addr(config.host, config.rpc_port),
             lobby_addr,
             Arc::clone(&protocol),
             account_player(Arc::clone(&local)),
@@ -313,7 +319,7 @@ impl Server {
         let second_bnet = second_account
             .map(|account| {
                 BnetService::start_rpc(
-                    addr(config.second_rpc_port),
+                    addr(config.host, config.second_rpc_port),
                     lobby_addr,
                     protocol,
                     account_player(account),
@@ -1053,7 +1059,8 @@ impl Lobby {
                 .expect("custom rooms")
                 .leave(lease.room_session, &self.game)?;
             lease.poll_custom_room(session.transport_mut(), Instant::now())?;
-            let input = SoloPracticeHandoff::new(match_id()?, "127.0.0.1");
+            let host = self.game.local_addr().ip().to_string();
+            let input = SoloPracticeHandoff::new(match_id()?, &host);
             if let Some((rules, key)) = arcade {
                 if let Some(map) = self.maps.game_map(
                     JUNKENSTEIN_MAP,
@@ -1171,8 +1178,33 @@ fn match_id() -> io::Result<[u64; 2]> {
     }))
 }
 
-fn addr(port: u16) -> SocketAddrV4 {
-    SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
+fn addr(host: Ipv4Addr, port: u16) -> SocketAddrV4 {
+    SocketAddrV4::new(host, port)
+}
+
+/// Parse a private or loopback IPv4 address for `--host`.
+///
+/// # Errors
+/// Rejects malformed addresses and addresses outside RFC 1918 or loopback.
+/// The OS checks local assignment when the server binds.
+pub fn bind_host(value: &str) -> io::Result<Ipv4Addr> {
+    let host: Ipv4Addr = value.trim().parse().map_err(|_| invalid_bind_host(value))?;
+    check_bind_host(host)?;
+    Ok(host)
+}
+
+fn check_bind_host(host: Ipv4Addr) -> io::Result<()> {
+    if !host.is_private() && !host.is_loopback() {
+        return Err(invalid_bind_host(&host.to_string()));
+    }
+    Ok(())
+}
+
+fn invalid_bind_host(value: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("--host must name a concrete private or loopback IPv4 address, got {value:?}"),
+    )
 }
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {

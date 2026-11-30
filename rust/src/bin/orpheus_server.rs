@@ -1,13 +1,13 @@
-use std::{env, ffi::OsString, io, path::PathBuf, process::ExitCode};
+use std::{env, ffi::OsString, io, net::Ipv4Addr, path::PathBuf, process::ExitCode};
 
 use orpheus::{
     accounts::import_python_profiles,
     runtime::check_practice_runtime,
-    server::{Server, ServerConfig},
+    server::{Server, ServerConfig, bind_host},
 };
 
 const USAGE: &str = "Usage: orpheus_server --data-dir <directory> [--runtime <directory>]
-       [--account <name>] [--second-account <name>] [--lobby-port <port>] [--game-port <port>]
+       [--account <name>] [--second-account <name>] [--host <ipv4>] [--lobby-port <port>] [--game-port <port>]
        [--stall-port <port>] [--rpc-port <port>] [--second-rpc-port <port>]
        [--debug-port <port>] [--debug-control]
        [--junkenstein-validation <local-json>] [--ai-script <lua-file>] [--mod-script <lua-file>]
@@ -15,7 +15,9 @@ const USAGE: &str = "Usage: orpheus_server --data-dir <directory> [--runtime <di
        orpheus_server --check-runtime-graphs [--runtime <directory>]
        orpheus_server --import-python-profiles <profiles> --data-dir <directory>
 
-The native 1.74 server listens on loopback. Use an authorized base runtime
+The native 1.74 server defaults to 127.0.0.1. Use --host to bind a specific
+private or loopback IPv4 address assigned to this machine. Game referrals use
+the bound game endpoint. The inspector remains loopback-only. Use an authorized base runtime
 directory or set ORPHEUS_RUNTIME_DIR. --check-runtime lists missing inputs
 without starting listeners. --second-account enables a second relay RPC login
 on the same lobby (port 21120 by default). Import profiles with the destination
@@ -71,6 +73,7 @@ fn run() -> io::Result<()> {
             Some("--runtime") => config.runtime = PathBuf::from(value),
             Some("--data-dir") => config.data = PathBuf::from(value),
             Some("--import-python-profiles") => import_profiles = Some(PathBuf::from(value)),
+            Some("--host") => config.host = host(value)?,
             Some("--account") => {
                 config.account = Some(
                     value
@@ -249,6 +252,13 @@ fn port(value: OsString) -> io::Result<u16> {
         .to_str()
         .and_then(|value| value.parse().ok())
         .ok_or_else(|| usage_error("invalid port"))
+}
+
+fn host(value: OsString) -> io::Result<Ipv4Addr> {
+    let value = value
+        .into_string()
+        .map_err(|_| usage_error("invalid --host address"))?;
+    bind_host(&value).map_err(|error| usage_error(&error.to_string()))
 }
 
 fn usage_error(message: &str) -> io::Error {

@@ -104,6 +104,10 @@ path = "rust/tests/wrecking_ball.rs"
 name = "seismic_slam"
 path = "rust/tests/seismic_slam.rs"
 
+[[test]]
+name = "server_bind_host"
+path = "rust/tests/server_bind_host.rs"
+
 [[bench]]
 name = "script_actions"
 path = "rust/benches/script_actions.rs"
