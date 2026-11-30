@@ -442,6 +442,7 @@ pub(crate) struct WorldDelivery {
     controller_pending: Option<ControllerFrame<'static>>,
     controller_skins: bool,
     controller_allow_select: bool,
+    controller_select_locked: bool,
     mode: Stream,
     custom_mode_view: Option<(MatchPhase, u32)>,
     payload_mode_view: Option<ProjectedSnapshot>,

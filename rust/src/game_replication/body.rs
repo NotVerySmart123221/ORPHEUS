@@ -215,6 +215,7 @@ impl BodyScript {
         mover.set_ball_roll_speed(runtime.ball_roll_speed());
         mover.set_mover_override(runtime.mover_override());
         let velocity_changes = runtime.take_velocity_changes();
+        let mut post_step_capped = false;
         if runtime
             .vitals()
             .is_some_and(|vitals| vitals.death().is_some())
@@ -224,7 +225,18 @@ impl BodyScript {
             mover.set_move_request(runtime.move_request());
             mover.set_ball_roll_speed(runtime.ball_roll_speed());
             for (frame, change) in velocity_changes {
-                mover.queue_velocity_change(frame, change);
+                if step == BodyStep::Posed
+                    && frame == command.frame
+                    && matches!(
+                        change,
+                        crate::mover::VelocityChange::HorizontalCap(_)
+                            | crate::mover::VelocityChange::CapAxisSpeed { .. }
+                    )
+                {
+                    post_step_capped |= mover.apply_post_step_velocity_cap(change);
+                } else {
+                    mover.queue_velocity_change(frame, change);
+                }
             }
         }
         if step == BodyStep::UnposedTimer {
@@ -246,7 +258,11 @@ impl BodyScript {
             .as_mut()
             .filter(|_| step == BodyStep::Posed)
         {
-            history.record(mover.pose());
+            if post_step_capped {
+                history.update_latest(mover.pose());
+            } else {
+                history.record(mover.pose());
+            }
         }
         for shot in runtime.take_shots((step == BodyStep::Posed).then_some(command), mover) {
             match shot {

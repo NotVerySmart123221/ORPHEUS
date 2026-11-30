@@ -8,7 +8,7 @@ use crate::{
     script_graph::{Graph, GraphStore},
     script_wire::{
         Instance, InstanceVariableDelta, Layout, Value, Variables, WireError, owner_full,
-        owner_variable_delta, remote_full, subscript,
+        owner_state_delta, owner_variable_delta, remote_full, subscript,
     },
 };
 
@@ -43,6 +43,16 @@ struct Hud {
     shared_vars: usize,
 }
 
+/// Retail 288B hero-select lock: a BooleanSwitch whose true branch is a Stack
+/// holding `OPEN_SELECT = false` (plus its networked client-only host). While
+/// it is active the client cannot open its own hero picker locally.
+#[derive(Clone, Copy, Debug)]
+struct SelectLock {
+    switch: StateSlot,
+    stack: StateSlot,
+    host: Option<StateSlot>,
+}
+
 /// Loaded layouts keep filtered owner positions separate from raw parent state IDs.
 #[derive(Clone, Copy, Debug)]
 pub struct Controller {
@@ -64,6 +74,7 @@ pub struct Controller {
     screen_sync: usize,
     screen_states: usize,
     assembling_sync: usize,
+    select_lock: Option<SelectLock>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -72,6 +83,8 @@ pub struct ControllerFrame<'a> {
     pub skins: bool,
     pub hide_assemble: bool,
     pub disallow_select: bool,
+    /// Lock the 288B picker (retail outside-spawn / near-console behaviour).
+    pub select_locked: bool,
     /// Extra presence bits of the root controller, such as notice switches.
     pub presence: Option<&'a BTreeMap<usize, Value>>,
     pub hero: Option<u64>,
@@ -110,6 +123,7 @@ impl Controller {
             screen_sync: 1,
             screen_states: 0,
             assembling_sync: 0,
+            select_lock: None,
         }
     }
 
@@ -141,6 +155,7 @@ impl Controller {
             screen_sync: 1,
             screen_states: 0,
             assembling_sync: 0,
+            select_lock: None,
         }
     }
 
@@ -233,7 +248,44 @@ impl Controller {
             screen_sync: screen.sync_vars.len(),
             screen_states: screen.states.len(),
             assembling_sync,
+            select_lock: select_lock(screen),
         })
+    }
+
+    pub(crate) fn has_select_lock(&self) -> bool {
+        self.select_lock.is_some()
+    }
+
+    fn screen_id(&self) -> u16 {
+        if self.parent.is_some() { 4 } else { 3 }
+    }
+
+    /// Owner delta that starts (`locked`) or stops the retail 288B picker lock.
+    pub(crate) fn select_lock_delta(
+        &self,
+        command_frame: u32,
+        locked: bool,
+    ) -> Result<Option<BitWriter>, WireError> {
+        let Some(lock) = self.select_lock else {
+            return Ok(None);
+        };
+        let mut states = BTreeMap::new();
+        states.insert(usize::from(lock.switch.index), Some(switch_payload(locked)));
+        states.insert(
+            usize::from(lock.stack.index),
+            locked.then(stack_top_payload),
+        );
+        if let Some(host) = lock.host {
+            states.insert(usize::from(host.index), locked.then(BitWriter::new));
+        }
+        owner_state_delta(
+            command_frame,
+            self.screen_id(),
+            self.screen_sync,
+            self.screen_states,
+            &states,
+        )
+        .map(Some)
     }
 
     /// Owner full frame: root controller, 288A, 288B, optional HUD, and team entry.
@@ -282,6 +334,13 @@ impl Controller {
             screen.presence.insert(self.assembling, Value::Bool(true));
         }
         screen.variables = screen_variables(input, false);
+        if let Some(lock) = self.select_lock.filter(|_| input.select_locked) {
+            screen.states.insert(lock.switch.wire, switch_payload(true));
+            screen.states.insert(lock.stack.wire, stack_top_payload());
+            if let Some(host) = lock.host {
+                screen.states.insert(host.wire, BitWriter::new());
+            }
+        }
         let entry = Instance::new(
             entry_id,
             self.entry,
@@ -402,6 +461,83 @@ fn graph(graphs: &GraphStore, index: u32) -> io::Result<&Graph> {
             format!("missing controller graph {index:04X}"),
         )
     })
+}
+
+/// Owner payload of a `switch` state (after the active bit).
+fn switch_payload(current: bool) -> BitWriter {
+    let mut out = BitWriter::new();
+    out.bit(current);
+    out
+}
+
+/// Owner payload of a winning `stack` contribution: `top = 1, under = 0`.
+fn stack_top_payload() -> BitWriter {
+    let mut out = BitWriter::new();
+    out.bit(true);
+    out.bit(false);
+    out
+}
+
+/// Locate the retail lock in the hero-select screen graph by structure:
+/// a BooleanSwitch whose true subgraph is a Stack contributing
+/// `OPEN_SELECT = false`, and that Stack's networked subgraph host.
+fn select_lock(screen: &Graph) -> Option<SelectLock> {
+    let as_index = |value: &serde_json::Value| value.as_u64().and_then(|v| u16::try_from(v).ok());
+    for raw in 0..screen.states.len() {
+        let Some(node) = screen.state(raw) else {
+            continue;
+        };
+        if node.class != "STUStatescriptStateBooleanSwitch" || !node.is_networked() {
+            continue;
+        }
+        let Some(branch) = node
+            .field("m_trueSubgraphPlug.m_FF3DAF1E")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        for stack_raw in branch.iter().filter_map(as_index) {
+            let Some(stack) = screen.state(usize::from(stack_raw)) else {
+                continue;
+            };
+            let holds_closed = stack.class == "STUStatescriptStateStack"
+                && stack.is_networked()
+                && stack
+                    .field("m_out_Var.m_identifier")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(u64::from(OPEN_SELECT))
+                && stack
+                    .field("m_value.m_value")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(0);
+            if !holds_closed {
+                continue;
+            }
+            let host = stack
+                .field("m_subgraphPlug.m_FF3DAF1E")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|list| list.first())
+                .and_then(as_index)
+                .filter(|&raw| {
+                    screen
+                        .state(usize::from(raw))
+                        .is_some_and(|node| node.is_networked())
+                })
+                .and_then(|raw| owner_slot(screen, raw).ok());
+            let (Ok(switch), Ok(stack)) = (
+                owner_slot(screen, u16::try_from(raw).ok()?),
+                owner_slot(screen, stack_raw),
+            ) else {
+                return None;
+            };
+            return Some(SelectLock {
+                switch,
+                stack,
+                host,
+            });
+        }
+    }
+    None
 }
 
 fn layout(graph: &Graph) -> io::Result<Layout> {

@@ -521,6 +521,82 @@ pub fn owner_variable_delta(
     Ok(out)
 }
 
+/// An owner delta that starts or stops states of an existing instance.
+///
+/// `states` maps a raw state index to its owner payload (written after the
+/// active bit) or `None` to stop it. Only non-StEC classes are supported.
+pub fn owner_state_delta(
+    command_frame: u32,
+    id: u16,
+    sync_slots: usize,
+    state_slots: usize,
+    states: &BTreeMap<usize, Option<BitWriter>>,
+) -> Result<BitWriter, WireError> {
+    if command_frame == 0 {
+        return Err(WireError::ZeroCommandFrame);
+    }
+    if id == 0
+        || states
+            .last_key_value()
+            .is_some_and(|(&slot, _)| slot >= state_slots)
+    {
+        return Err(WireError::SlotOutOfRange);
+    }
+    let mut body = BitWriter::new();
+    body.w_u16(id);
+    body.bits(0, 2)?; // Existing instance with no descriptor.
+    body.w_u16(0);
+    variable_list(&mut body, &Variables::new(), ValueEncoding::Compact)?;
+    // No synchronized variable changes.
+    if sync_slots > 8 {
+        for _ in 0..sync_slots.div_ceil(8) {
+            body.bit(false);
+        }
+    } else {
+        for _ in 0..sync_slots {
+            body.bit(false);
+        }
+    }
+    variable_list(&mut body, &Variables::new(), ValueEncoding::Compact)?;
+    if state_slots > 8 {
+        let groups: Vec<_> = (0..state_slots)
+            .step_by(8)
+            .map(|start| {
+                let range = start..(start + 8).min(state_slots);
+                let present = states.range(range.clone()).next().is_some();
+                body.bit(present);
+                (range, present)
+            })
+            .collect();
+        for (range, present) in groups {
+            if present {
+                for slot in range {
+                    body.bit(states.contains_key(&slot));
+                }
+            }
+        }
+    } else {
+        for slot in 0..state_slots {
+            body.bit(states.contains_key(&slot));
+        }
+    }
+    for payload in states.values() {
+        body.bit(payload.is_some());
+        if let Some(payload) = payload {
+            body.append(payload);
+        }
+    }
+    body.bit(false); // No instance events.
+    let mut out = BitWriter::new();
+    out.bits(2, 3)?; // Owner frame, without reconciliation.
+    out.w_var(command_frame);
+    out.w_var(u32::try_from(body.bit_len()).map_err(|_| WireError::ChunkRange)?);
+    out.append(&body);
+    out.bit(false); // No further subframes.
+    out.bits(0, 2)?; // No short actions.
+    Ok(out)
+}
+
 fn full_frame(
     command_frame: Option<u32>,
     instances: &[Instance],

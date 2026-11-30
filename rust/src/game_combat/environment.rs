@@ -99,6 +99,12 @@ impl RoomSimulation {
         Some(state.mover.pose().position)
     }
 
+    /// Whether this room defines hero-select zones (spawn rooms) at all.
+    pub(crate) fn hero_select_zoned(&self) -> bool {
+        self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
+            || self.pvp_objective.is_some()
+    }
+
     pub(crate) fn player_in_spawn_room(&self, wire: u32) -> bool {
         let Some(&entity) = self.players_by_wire.get(&wire) else {
             return false;

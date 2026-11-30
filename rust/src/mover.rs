@@ -585,6 +585,20 @@ impl Mover {
         Self::push_merged_velocity_change(&mut self.velocity_changes, frame, change);
     }
 
+    /// Apply a same-frame post-step velocity cap (e.g. `STU_748FC65A` emitted on
+    /// ability-exit at the end of frame `F`) directly to the completed frame pose
+    /// so the owner correction for frame `F` matches the client's replay start
+    /// velocity instead of overshooting at pre-cap speed for one RTT.
+    pub(crate) fn apply_post_step_velocity_cap(&mut self, change: VelocityChange) -> bool {
+        if !change.valid() {
+            return false;
+        }
+        let before = self.pose.velocity;
+        let jump_speed = self.effective_base().jump_speed;
+        let _ = change.apply_with_jump(&mut self.pose.velocity, jump_speed);
+        self.pose.velocity != before
+    }
+
     /// Stage a velocity edit produced by a room-triggered status script
     /// (such as Piledriver `0x165A` or Uppercut `0x0E7D`). Non-impulse resets
     /// and clamps apply before any external combat impulse queued for the same
@@ -1094,37 +1108,23 @@ impl Mover {
             ) <= 0.5
             && !velocity_edited
             && !scripted_motion_changed;
-        let (vertical, actor_contact, tether_limited) = self.move_body(
-            rays,
-            velocity,
-            normal,
-            dt,
-            command.frame,
-            blockers,
-            &settings,
-            allow_arrival_settle,
-            standing_on_actor,
-        )?;
-        if let Some(mode) = self.surface_target_mode {
-            let [px, cur_y, pz] = self.pose.position;
-            let mut ceiling_y = cur_y + mode.max_climb_height;
-            if mode.stay_under_roof {
-                if let Ok(Some(roof)) = rays.cast_ray(
-                    [px, cur_y + 0.5, pz],
-                    [0.0, 1.0, 0.0],
-                    mode.max_climb_height + 2.0,
-                    self.category,
-                ) {
-                    ceiling_y = ceiling_y.min((cur_y + 0.5 + roof.distance - 0.5).max(cur_y));
-                }
-            }
-            let min_y = mode.min_y.max(cur_y - 30.0);
-            if let Some(floor_hit) = rays.ground(px, pz, ceiling_y, min_y, self.category) {
-                self.pose.position[1] = snap(floor_hit.y);
-                self.body = self.body.fresh_at(self.pose.position.map(|v| v as f32));
-            }
-            self.pose.velocity[1] = 0.0;
-        }
+        let (vertical, actor_contact, tether_limited) = if let Some(mode) = self.surface_target_mode
+        {
+            self.step_surface_target(rays, velocity, dt, mode);
+            (0.0, false, false)
+        } else {
+            self.move_body(
+                rays,
+                velocity,
+                normal,
+                dt,
+                command.frame,
+                blockers,
+                &settings,
+                allow_arrival_settle,
+                standing_on_actor,
+            )?
+        };
         // Reference parity: the owner's correction window opens on a pose
         // whose dt-valid drive actually moved the feet, not on every predicted
         // tether swing tick (client predicts `0x14E4` tether locally; forcing
@@ -1157,6 +1157,98 @@ impl Mover {
         // needing to correct the owner's prediction of that displacement.
         self.actor_contact = swept_actor_contact || actor_contact || standing_on_actor;
         Ok(())
+    }
+
+    /// Advance surface-targeting ghost motion (retail `STU_6154B909`, e.g. Meteor Strike).
+    /// Probes walkable surfaces up to `cur_y + max_climb_height` without colliding against
+    /// the vertical face of climbable ledges, while still blocking full-height sealed walls
+    /// and respecting `stay_under_roof` overhead ceilings.
+    fn step_surface_target(
+        &mut self,
+        rays: &TriangleIndex,
+        velocity: [f64; 3],
+        dt: f64,
+        mode: crate::script_init::SurfaceTargetMode,
+    ) {
+        self.drive_pose_moved = false;
+        let [mut cx, mut cy, mut cz] = self.pose.position;
+        let start = [cx, cy, cz];
+        let total_dx = velocity[0] * dt;
+        let total_dz = velocity[2] * dt;
+        let total_dist = total_dx.hypot(total_dz);
+        let substeps = ((total_dist / 0.45).ceil() as usize).clamp(1, 8);
+        let step_dx = total_dx / substeps as f64;
+        let step_dz = total_dz / substeps as f64;
+
+        let try_step = |ox: f64, oy: f64, oz: f64, nx: f64, nz: f64| -> Option<f64> {
+            let mut ceiling_y = oy + mode.max_climb_height;
+            if mode.stay_under_roof {
+                if let Ok(Some(roof)) = rays.cast_ray(
+                    [ox, oy + 0.5, oz],
+                    [0.0, 1.0, 0.0],
+                    mode.max_climb_height + 2.0,
+                    self.category,
+                ) {
+                    ceiling_y = ceiling_y.min((oy + 0.5 + roof.distance - 0.35).max(oy + 1.0));
+                }
+            }
+            let min_y = mode.min_y.max(oy - 30.0);
+            let floor_hit = rays.ground(nx, nz, ceiling_y, min_y, self.category)?;
+            let ddx = nx - ox;
+            let ddz = nz - oz;
+            let dist = ddx.hypot(ddz);
+            if dist > 1e-4 {
+                // Check clearance above the higher of the current and destination surfaces:
+                // open air passes freely onto climbable high ground, while full-height sealed
+                // perimeter/room walls block and slide cleanly.
+                let probe_y = oy.max(floor_hit.y) + 0.8;
+                let dir = [ddx / dist, 0.0, ddz / dist];
+                if let Ok(Some(wall)) =
+                    rays.cast_ray([ox, probe_y, oz], dir, dist + 0.25, self.category)
+                {
+                    if wall.normal[1].abs() < 0.5 && wall.distance < dist + 0.05 {
+                        return None;
+                    }
+                }
+            }
+            Some(snap(floor_hit.y))
+        };
+
+        for _ in 0..substeps {
+            if let Some(ny) = try_step(cx, cy, cz, cx + step_dx, cz + step_dz) {
+                cx += step_dx;
+                cy = ny;
+                cz += step_dz;
+            } else if step_dx.abs() > 1e-6
+                && let Some(ny) = try_step(cx, cy, cz, cx + step_dx, cz)
+            {
+                cx += step_dx;
+                cy = ny;
+            } else if step_dz.abs() > 1e-6
+                && let Some(ny) = try_step(cx, cy, cz, cx, cz + step_dz)
+            {
+                cz += step_dz;
+                cy = ny;
+            } else {
+                // Still snap vertical elevation cleanly even when blocked horizontally.
+                if let Some(ny) = try_step(cx, cy, cz, cx, cz) {
+                    cy = ny;
+                }
+                break;
+            }
+        }
+        let next_pos = [snap(cx), snap(cy), snap(cz)];
+        self.pose.position = next_pos;
+        self.body = self.body.fresh_at(self.capsule_origin(next_pos));
+        if dt > 1e-6 {
+            self.pose.velocity = [
+                f64::from(((next_pos[0] - start[0]) / dt) as f32),
+                0.0,
+                f64::from(((next_pos[2] - start[2]) / dt) as f32),
+            ];
+        } else {
+            self.pose.velocity = [velocity[0], 0.0, velocity[2]];
+        }
     }
 
     fn apply_swept_displacement(
@@ -3333,6 +3425,121 @@ mod tests {
             velocity,
             [2.0, 11.0, 0.0],
             "same-frame status velocity resets must clear prior velocity before combat knockback"
+        );
+    }
+
+    #[test]
+    fn surface_target_mode_climbs_high_ground_ledge_and_respects_roof() {
+        use crate::{
+            collision_cache::{Mesh, Triangle},
+            collision_index::SceneTriangle,
+            contact_mesh::ContactMesh,
+            contact_world::{StaticGeometry, StaticShape},
+            script_init::SurfaceTargetMode,
+        };
+
+        // Low floor at y=0 (z in [-20, 2]), vertical ledge wall at z=2 (y in [0, 4]),
+        // high platform at y=4 (z in [2, 20]), plus a roof at y=7 (z in [6, 20]).
+        let verts = vec![
+            // Low floor y=0
+            [-10.0, 0.0, -20.0],
+            [-10.0, 0.0, 2.0],
+            [10.0, 0.0, -20.0],
+            [10.0, 0.0, 2.0],
+            // Vertical ledge wall z=2, y=0..4
+            [-10.0, 0.0, 2.0],
+            [-10.0, 4.0, 2.0],
+            [10.0, 0.0, 2.0],
+            [10.0, 4.0, 2.0],
+            // High platform y=4, z=2..20
+            [-10.0, 4.0, 2.0],
+            [-10.0, 4.0, 20.0],
+            [10.0, 4.0, 2.0],
+            [10.0, 4.0, 20.0],
+        ];
+        let tris = [
+            [0usize, 1, 2],
+            [3, 2, 1],
+            [4, 5, 6],
+            [7, 6, 5],
+            [8, 9, 10],
+            [11, 10, 9],
+        ];
+        let indexed: Vec<SceneTriangle> = tris
+            .iter()
+            .map(|&[a, b, c]| SceneTriangle {
+                vertices: [
+                    verts[a].map(f64::from),
+                    verts[b].map(f64::from),
+                    verts[c].map(f64::from),
+                ],
+                mask: 0x18,
+                surface: 0,
+            })
+            .collect();
+        let rays = TriangleIndex::new(indexed).unwrap();
+        let mesh_data = Mesh {
+            vertices: verts,
+            triangles: tris
+                .iter()
+                .map(|&[a, b, c]| Triangle {
+                    corners: [a as i32, b as i32, c as i32],
+                    wings: [-1; 3],
+                    mask: 0x18,
+                    surface: 0,
+                })
+                .collect(),
+        };
+        let mesh = ContactMesh::new(mesh_data, [1.0; 3], u16::MAX).unwrap();
+        let shape = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap();
+        let world = Arc::new(ContactWorld::new(vec![shape]).unwrap());
+
+        let settings = MoverSettings {
+            run_forward: 16.5,
+            ..MoverSettings::default()
+        };
+        let mut mover = Mover::new(settings, world, [0.0, 0.0, 0.0], 0, 0x18).unwrap();
+        mover.set_surface_target_mode(Some(SurfaceTargetMode {
+            stay_under_roof: false,
+            max_climb_height: 12.0,
+            min_y: -20.0,
+        }));
+        for frame in 1..=30u32 {
+            let cmd = Command {
+                frame,
+                forward: 127,
+                ..Command::default()
+            };
+            mover.step(&rays, cmd, 0.016, |_, _| {}).unwrap();
+        }
+        assert!(
+            mover.pose().position[2] > 3.5,
+            "surface target mode must cross the vertical ledge onto high ground, z={}",
+            mover.pose().position[2]
+        );
+        assert!(
+            (mover.pose().position[1] - 4.0).abs() < 0.05,
+            "surface target mode must snap cleanly onto the y=4.0 platform, y={}",
+            mover.pose().position[1]
+        );
+    }
+
+    #[test]
+    fn post_step_velocity_cap_clamps_horizontal_speed_in_place() {
+        let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+        let mut mover =
+            Mover::new(MoverSettings::default(), world, [0.0, 0.0, 0.0], 0, 0x18).unwrap();
+        mover.pose.velocity = [0.0, 0.0, 45.0];
+        assert!(
+            mover.apply_post_step_velocity_cap(VelocityChange::CapAxisSpeed {
+                axis: VelocityAxis::Horizontal,
+                max: 6.0,
+            })
+        );
+        assert!(
+            (mover.pose().velocity[2] - 6.0).abs() < 1e-6,
+            "horizontal speed must be capped to 6.0 m/s immediately, got {:?}",
+            mover.pose().velocity
         );
     }
 }

@@ -125,6 +125,21 @@ impl CorrectionHistory {
         true
     }
 
+    /// Update the most recently recorded pose when a same-frame post-step
+    /// velocity cap adjusts the frame's outgoing velocity after `step_pose`.
+    pub(crate) fn update_latest(&mut self, pose: Movement) -> bool {
+        let Some(frame) = pose.frame else {
+            return false;
+        };
+        if let Some(last) = self.poses.back_mut() {
+            if last.frame == Some(frame) {
+                *last = pose;
+                return true;
+            }
+        }
+        self.record(pose)
+    }
+
     pub fn corrected(&self) -> Option<u32> {
         self.corrected
     }
@@ -538,5 +553,26 @@ mod tests {
         let mut saturated = CorrectionHistory::new(ENTITY, 1);
         saturated.swept_motion(u32::MAX, 16_000);
         assert_eq!(saturated.impulse_correction(), Some((u32::MAX, u32::MAX)));
+    }
+
+    #[test]
+    fn update_latest_replaces_same_frame_velocity_without_duplicating_snapshot() {
+        let mut history = CorrectionHistory::new(ENTITY, 1);
+        let mut initial = pose(100);
+        initial.velocity = [0.0, 0.0, 45.0];
+        assert!(history.record(initial));
+
+        let mut capped = initial;
+        capped.velocity = [0.0, 0.0, 6.0];
+        assert!(history.update_latest(capped));
+        assert!(!history.update_latest(pose(99)));
+        assert_eq!(history.poses.len(), 1);
+
+        let candidate = history.candidate(100, true).unwrap();
+        assert_eq!(candidate.frame(), 100);
+        assert_eq!(
+            candidate.update().movement.unwrap().velocity,
+            [0.0, 0.0, 6.0]
+        );
     }
 }

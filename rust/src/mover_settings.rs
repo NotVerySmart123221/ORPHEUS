@@ -53,6 +53,8 @@ pub struct MoverSettings {
     pub ground_gravity_accel: f64,
     pub ground_gravity_decel: f64,
     pub character_collision: u32,
+    #[serde(default)]
+    pub eye_height_override: Option<f64>,
 }
 
 static DEFAULT_SETTINGS: MoverSettings = MoverSettings {
@@ -90,6 +92,7 @@ static DEFAULT_SETTINGS: MoverSettings = MoverSettings {
     ground_gravity_accel: 0.0,
     ground_gravity_decel: 0.0,
     character_collision: 1,
+    eye_height_override: None,
 };
 
 impl Default for MoverSettings {
@@ -135,19 +138,27 @@ impl From<orpheus_statescript::script_modifiers::MoverProfile> for MoverSettings
             ground_gravity_accel: profile.ground_gravity_accel,
             ground_gravity_decel: profile.ground_gravity_decel,
             character_collision: profile.character_collision,
+            eye_height_override: None,
         }
     }
 }
 
 impl MoverSettings {
     /// Data-driven standing/crouching eye height derived from the hero body's
-    /// authored `STUCharacterMoverComponent` stand/crouch heights. Matches
-    /// retail Soldier (`stand_height=2.0 -> 1.55`, `crouch_height=1.25 -> 1.085`).
+    /// authored CASC model hardpoint `0x0DC0000000000001` when available,
+    /// falling back to `STUCharacterMoverComponent` stand/crouch heights.
+    /// Matches retail Soldier (`stand_height=2.0 -> 1.55`, `crouch_height=1.25 -> 1.085`).
     pub fn eye_height(&self, crouched: bool) -> f64 {
         if crouched {
-            (self.crouch_height - 0.165).max(0.4)
+            if let Some(stand_eye) = self.eye_height_override {
+                let ratio = self.crouch_height / self.stand_height.max(0.5);
+                (stand_eye * ratio).clamp(0.4, (self.crouch_height - 0.165).max(0.4))
+            } else {
+                (self.crouch_height - 0.165).max(0.4)
+            }
         } else {
-            (self.stand_height - 0.45).max(0.5)
+            self.eye_height_override
+                .unwrap_or_else(|| (self.stand_height - 0.45).max(0.5))
         }
     }
 
@@ -172,6 +183,40 @@ pub struct MoverCatalog {
 impl MoverCatalog {
     pub(crate) fn authored_for_body(&self, body: u64) -> Option<&MoverSettings> {
         self.by_body.get(&body)
+    }
+
+    /// Derive per-body standing eye heights from CASC stock model hardpoints
+    /// (`0x0DC0000000000001` spine/chest camera baseline + 0.03m, validated against
+    /// `0x0DC0000000000012` head height >= 0.8m). Matches retail Soldier (`1.55m`)
+    /// while preventing tall/hunched heroes (Doomfist, Winston, Roadhog, Sigma)
+    /// from spawning shots 12–54 cm above their visual camera.
+    pub(crate) fn bind_model_eye_heights(&mut self, graphs: &crate::script_graph::GraphStore) {
+        const CAMERA_BASE_HP: u64 = 0x0dc0_0000_0000_0001;
+        const HEAD_HP: u64 = 0x0dc0_0000_0000_0012;
+        for (&body_guid, settings) in &mut self.by_body {
+            let Some(geom) = graphs
+                .bodies()
+                .get(&body_guid)
+                .and_then(|body| body.model_geometry(0))
+            else {
+                continue;
+            };
+            let Some([_, base_y, _]) = geom.reference_position(CAMERA_BASE_HP) else {
+                continue;
+            };
+            let Some([_, head_y, _]) = geom.reference_position(HEAD_HP) else {
+                continue;
+            };
+            if !base_y.is_finite()
+                || !head_y.is_finite()
+                || head_y < 0.8
+                || !(0.8..=2.2).contains(&base_y)
+            {
+                continue;
+            }
+            let eye = (base_y + 0.03).min((settings.stand_height - 0.25).max(0.5));
+            settings.eye_height_override = Some((eye * 1000.0).round() / 1000.0);
+        }
     }
     /// Read game_movers_174.json from the selected runtime.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {

@@ -406,6 +406,31 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     Some(StateKind::WaitFrames { target }) if target <= self.machine.frame => {
                         self.post(id, Event::Finish(raw))?;
                     }
+                    Some(StateKind::Registered { .. }) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("registered state");
+                        if node.class == "STU_9935FBC8" {
+                            let site = self.site(id, node);
+                            if self.world.admits_generic_player_runtime(site)
+                                && field(&node.fields, "m_A53161C8").is_null()
+                                && !field(&node.fields, "m_AB37A892").is_null()
+                            {
+                                let deg = match self.evaluate_at_with_initial(
+                                    site,
+                                    field(&node.fields, "m_AB37A892"),
+                                    None,
+                                    Value::Float(0.0),
+                                ) {
+                                    Some(Value::Integer(v)) => v as f64,
+                                    Some(Value::Float(v)) if v.is_finite() => v,
+                                    _ => 0.0,
+                                };
+                                self.world.set_pitch_lock(site, Some(deg));
+                            }
+                        }
+                    }
                     _ => (),
                 }
             }
@@ -1812,6 +1837,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     _ => 0.0,
                 };
                 self.world.set_pitch_lock(site, Some(deg));
+                self.register_tick(key, self.machine.now_ms);
                 true
             } else if (!locks_aim || is_cone_clamp)
                 && self.world.admits_generic_player_runtime(site)

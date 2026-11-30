@@ -269,6 +269,8 @@ impl SceneAssets {
         let pools = Arc::new(PoolCatalog::from_graphs(&graphs)?);
         let mut combat_voice = CombatVoiceCatalog::load(runtime.join(COMBAT_VOICE_CATALOG))?;
         combat_voice.bind_multikill_exclusions(&graphs);
+        let mut movers = MoverCatalog::load(data.join("game_movers_174.json"))?;
+        movers.bind_model_eye_heights(&graphs);
         Ok(Self {
             collision: runtime.join("collision"),
             junkenstein_map_world: runtime.join(JUNKENSTEIN_MAP_WORLD),
@@ -285,7 +287,7 @@ impl SceneAssets {
             codecs,
             owner_body_factories: Mutex::new(BTreeMap::new()),
             bots: BotCatalog::load(data.join("ai_spawners_174.json"))?,
-            movers: Arc::new(MoverCatalog::load(data.join("game_movers_174.json"))?),
+            movers: Arc::new(movers),
             hurt_volumes: Arc::new(HurtVolumeCatalog::load(&runtime.join(COMBAT_HURT_VOLUMES))?),
             actor_voice: ActorVoiceCatalog::load(&runtime.join(ACTOR_VOICE_CATALOG))?.map(Arc::new),
             anim_timing: crate::anim_timing::AnimationTiming::load(&data)?.map(Arc::new),

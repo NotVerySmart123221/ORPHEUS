@@ -1492,6 +1492,18 @@ impl RoomSimulation {
         target.heroes.get(target.index).map(|(g, ..)| *g)
     }
 
+    /// Advance the Practice Range target-hero bot to its next hero.
+    pub(crate) fn cycle_practice_target_hero(&mut self, tick: u32) -> bool {
+        let Some(target) = self.practice_target_bot.as_ref() else {
+            return false;
+        };
+        if target.heroes.len() <= 1 || tick < target.cooldown_until_tick {
+            return false;
+        }
+        let next_index = (target.index + 1) % target.heroes.len();
+        self.swap_practice_target_index(next_index, tick)
+    }
+
     fn try_cycle_practice_target_bot(&mut self, player_pos: [f64; 3], tick: u32) {
         let Some(target) = self.practice_target_bot.as_ref() else {
             return;

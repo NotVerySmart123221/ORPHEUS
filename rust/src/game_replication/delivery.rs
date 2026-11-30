@@ -114,6 +114,7 @@ impl WorldDelivery {
             controller_pending: None,
             controller_skins: false,
             controller_allow_select: true,
+            controller_select_locked: false,
             mode: Stream::new(GAME_MODE_ENTITY),
             custom_mode_view: None,
             payload_mode_view: None,
@@ -188,6 +189,8 @@ impl WorldDelivery {
         self.controller = Stream::new(self.owner);
         self.controller_pending = None;
         self.controller_skins = false;
+        self.controller_allow_select = true;
+        self.controller_select_locked = false;
         self.select_open = true;
         self.assembly_choice = None;
         self.assembly_confirmed = false;
@@ -1482,6 +1485,7 @@ impl WorldDelivery {
         if !self.controller.data_in_flight() && !self.team_updates.contains_key(&self.owner) {
             if let Some(frame) = self.controller_pending {
                 let command_frame = self.command_ack(tick);
+                let full = self.controller.latest_data() == 0;
                 if let Some(record) = Self::controller_chunk(
                     &mut self.controller,
                     scene,
@@ -1491,6 +1495,9 @@ impl WorldDelivery {
                 )? {
                     self.controller_pending = None;
                     self.controller_skins = frame.skins;
+                    if full {
+                        self.note_controller_full(frame);
+                    }
                     self.push(record);
                 }
             }
@@ -1522,6 +1529,7 @@ impl WorldDelivery {
             self.refresh_selection = false;
         }
         self.sync_allow_select(scene, tick)?;
+        self.sync_select_lock(scene, tick)?;
         if let Some((graphs, codecs)) = scene.payload_presentation() {
             return self.queue_payload_presentation(scene, tick, team, now, graphs, codecs);
         }
@@ -1631,7 +1639,7 @@ impl WorldDelivery {
                     267,
                     scene.simulation().practice_target_hero(),
                     picker_body,
-                    near_console,
+                    false,
                 )?,
                 None,
             )?;
@@ -2780,8 +2788,13 @@ impl WorldDelivery {
             }
             Some(HeroSelectAction::OpenOrClose(wanted)) if message.entity == self.owner => {
                 if self.near_practice_console(scene) {
-                    self.practice_target_picker_open =
-                        wanted.unwrap_or(!self.practice_target_picker_open);
+                    // The console swaps the training partner, never the
+                    // player's own hero: keep (or put) the own picker closed.
+                    if wanted != Some(false) {
+                        scene.simulation_mut().cycle_practice_target_hero(tick);
+                    }
+                    let hero = self.assembly_choice.or(self.body.map(|body| body.hero));
+                    self.queue_controller(scene, tick, false, hero)?;
                     return Ok(());
                 }
                 let in_spawn_room = self
@@ -4013,6 +4026,7 @@ impl WorldDelivery {
         let mut controller = self.controller.clone();
         let open = self.assembly_confirmed;
         let frame = self.selection_frame(scene, open, Some(hero.guid));
+        let controller_full = controller.latest_data() == 0;
         let close = Self::controller_chunk(
             &mut controller,
             scene,
@@ -4077,6 +4091,9 @@ impl WorldDelivery {
         self.controller_pending = close.is_none().then_some(frame);
         if let Some(close) = close {
             self.controller_skins = frame.skins;
+            if controller_full {
+                self.note_controller_full(frame);
+            }
             self.push(close);
         }
         self.remove_stale();
@@ -4167,8 +4184,51 @@ impl WorldDelivery {
                 || scene.has_objective_presenter()
                 || open != self.select_open,
             objective: scene.hero_select_objective(self.viewer_team),
+            select_locked: self.select_lock_wanted(scene),
             ..ControllerFrame::default()
         }
+    }
+
+    /// Retail 288B lock: outside a hero-select zone (spawn room) the
+    /// client must not be able to open its own picker locally.
+    fn select_lock_wanted(&self, scene: &PreparedScene) -> bool {
+        let Some(body) = self.body else {
+            return false;
+        };
+        scene.hero_select_zoned()
+            && !self.assembly_confirmed
+            && !scene.holds_assembly_spawn(self.viewer_team)
+            && !scene.player_in_spawn_room(body.id.entity)
+    }
+
+    fn note_controller_full(&mut self, frame: ControllerFrame<'_>) {
+        self.controller_allow_select = !frame.disallow_select;
+        self.controller_select_locked = frame.select_locked;
+    }
+
+    fn sync_select_lock(&mut self, scene: &PreparedScene, tick: u32) -> io::Result<()> {
+        let locked = self.select_lock_wanted(scene);
+        if locked == self.controller_select_locked
+            || !scene.controller().has_select_lock()
+            || self.controller.latest_data() == 0
+            || self.controller.data_in_flight()
+        {
+            return Ok(());
+        }
+        let command_frame = self.command_ack(tick);
+        let chunk = self
+            .controller
+            .reliable_owner_delta(command_frame, |cmfd| {
+                scene
+                    .controller()
+                    .select_lock_delta(cmfd, locked)
+                    .and_then(|delta| delta.ok_or(crate::script_wire::WireError::SlotOutOfRange))
+            })
+            .map_err(invalid)?;
+        self.controller_select_locked = locked;
+        self.push(Record::script(chunk, !self.select_open));
+        self.remove_stale();
+        Ok(())
     }
 
     fn queue_controller(
@@ -4180,6 +4240,7 @@ impl WorldDelivery {
     ) -> io::Result<()> {
         let command_frame = self.command_ack(tick);
         let frame = self.selection_frame(scene, open, hero);
+        let full = self.controller.latest_data() == 0;
         let record = Self::controller_chunk(
             &mut self.controller,
             scene,
@@ -4191,6 +4252,9 @@ impl WorldDelivery {
         self.controller_pending = record.is_none().then_some(frame);
         if let Some(record) = record {
             self.controller_skins = frame.skins;
+            if full {
+                self.note_controller_full(frame);
+            }
             self.push(record);
         }
         self.remove_stale();

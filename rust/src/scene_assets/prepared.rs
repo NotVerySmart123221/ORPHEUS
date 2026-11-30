@@ -421,6 +421,10 @@ impl PreparedScene {
         self.simulation.player_in_spawn_room(body)
     }
 
+    pub(crate) fn hero_select_zoned(&self) -> bool {
+        self.simulation.hero_select_zoned()
+    }
+
     pub(crate) fn objective_presentation(
         &self,
     ) -> Option<(&GraphStore, &crate::script_codecs::CodecTable)> {

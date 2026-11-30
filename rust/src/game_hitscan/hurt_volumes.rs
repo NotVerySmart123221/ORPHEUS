@@ -227,14 +227,20 @@ impl HurtPose {
                 }
             }
         });
+        let is_engine_profile = self
+            .active_profile()
+            .is_some_and(|profile| profile.capsules.is_some());
         let mut contact = match (best_head, best_body) {
             (Some(head), Some(body)) => {
-                // Only allow a slightly recessed head capsule to win over a wider torso
+                // Only allow a recessed head capsule to win over a wider overlapping torso
                 // capsule when the ray enters at genuine head height above the neck plane,
-                // preventing chest shots from piercing into lower neck/head hemispheres.
-                let impact_y = origin[1] + direction[1] * head.hit.distance;
+                // preventing chest/shoulder shots from piercing into lower neck/head hemispheres.
+                let head_impact_y = origin[1] + direction[1] * head.hit.distance;
+                let body_impact_y = origin[1] + direction[1] * body.hit.distance;
                 let head_low_y = head.capsule.ends[0][1].min(head.capsule.ends[1][1]);
                 let head_high_y = head.capsule.ends[0][1].max(head.capsule.ends[1][1]);
+                let body_top_y =
+                    body.capsule.ends[0][1].max(body.capsule.ends[1][1]) + body.capsule.radius;
                 // Point-sphere heads (e.g. Training Bot `lower == upper`) overlap
                 // deeply with the upper torso sphere; keep the neck plane near the
                 // top of the torso and only grant a recessed-head front margin when
@@ -249,8 +255,26 @@ impl HurtPose {
                     0.25
                 };
                 let neck_plane = head_low_y - head.capsule.radius * neck_drop;
-                if impact_y < neck_plane {
+                if head_impact_y < neck_plane
+                    || (body.hit.distance < head.hit.distance && body_impact_y < neck_plane)
+                {
                     body
+                } else if is_engine_profile {
+                    // On multi-capsule engine profiles, each bone has its own authored
+                    // capsule: nearest entry wins unless the body capsule actually
+                    // vertically overlaps the head sphere with a wider radius.
+                    let overlaps_head = body_top_y >= head_low_y - head.capsule.radius * 0.25
+                        && body.capsule.radius > head.capsule.radius;
+                    let front_margin = if overlaps_head {
+                        body.capsule.radius - head.capsule.radius
+                    } else {
+                        0.0
+                    };
+                    if head.hit.distance <= body.hit.distance + front_margin {
+                        head
+                    } else {
+                        body
+                    }
                 } else {
                     let recessed_bonus = if head.capsule.radius < body.capsule.radius * 0.85 {
                         0.12
@@ -1065,5 +1089,45 @@ mod tests {
             .contact([0.0, 1.90, 0.0], [0.0, 0.0, 1.0], 20.0, 0.0)
             .unwrap();
         assert!(visor.head, "visor at Y=1.90m must crit");
+    }
+
+    #[test]
+    fn upward_chest_shot_on_engine_profile_does_not_pierce_into_head() {
+        let data = serde_json::json!({
+            "version": 1,
+            "bodies": {
+                "0x0400000000001403": {
+                    "body": {"lower": 0.59, "upper": 1.47, "radius": 0.50},
+                    "head": {"lower": 1.979, "upper": 1.979, "radius": 0.44},
+                    "capsules": [
+                        {"a": [0.0, 1.373, 0.0], "b": [0.0, 1.373, 0.0], "radius": 0.48},
+                        {"a": [0.0, 1.979, -0.008], "b": [0.0, 1.979, -0.008], "radius": 0.44, "critical": true}
+                    ]
+                }
+            }
+        });
+        let catalog = HurtVolumeCatalog::from_json(&data.to_string()).unwrap();
+        let bot = catalog.pose(
+            0x0400_0000_0000_1403,
+            TargetPose {
+                feet: [0.0, 0.0, 3.0],
+                height: 2.0,
+                radius: 0.50,
+                eye: 1.91,
+            },
+            false,
+        );
+        // Aim slightly upward from chest height (Y=1.20) so the ray hits the torso below the
+        // neck plane first and only intersects the head sphere behind it.
+        let origin = [0.0, 1.20, 0.0];
+        let raw = [0.0, 0.72, 3.0];
+        let len = norm(raw);
+        let chest_upward = bot
+            .contact(origin, raw.map(|v| v / len), 20.0, 0.0)
+            .unwrap();
+        assert!(
+            !chest_upward.head,
+            "upward shot entering torso below neck plane must stay body"
+        );
     }
 }
