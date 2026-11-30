@@ -1195,6 +1195,7 @@ pub(crate) fn practice_target_console(
     placeable: u32,
     target_hero: Option<u64>,
     picker_body: u32,
+    near_console: bool,
 ) -> io::Result<ProjectedSnapshot> {
     let graph = graph_ref(graphs, 0x0580_0000_0000_265F)?;
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
@@ -1202,8 +1203,13 @@ pub(crate) fn practice_target_console(
         (25456, Value::Entity(picker_body)),
         (940, Value::Asset(target_hero.unwrap_or(0))),
     ]);
-    out.mount(1, graph, None, vars, [plain(1), plain(22)])
-        .map_err(invalid)?;
+    let mut states = vec![plain(1), plain(22)];
+    if picker_body != 0 {
+        states.extend([plain(30), plain(31), plain(33)]);
+    } else if near_console {
+        states.extend([plain(31), plain(32)]);
+    }
+    out.mount(1, graph, None, vars, states).map_err(invalid)?;
     Ok(out)
 }
 

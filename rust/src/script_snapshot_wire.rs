@@ -781,10 +781,6 @@ impl<'a> SnapshotEncoder<'a> {
         Self { graphs, codecs }
     }
 
-    pub(crate) fn graphs(&self) -> &'a GraphStore {
-        self.graphs
-    }
-
     pub(super) fn graph(&self, instance: u16, graph: u32) -> Result<&Graph, SnapshotError> {
         self.graphs
             .graph(graph)

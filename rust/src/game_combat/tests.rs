@@ -5462,7 +5462,8 @@ fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
         assert!(encoder.full(&cd).unwrap().bit_len() > 0);
     }
     let console =
-        crate::pvp_mode::presentation::practice_target_console(graphs, 267, None, 0).unwrap();
+        crate::pvp_mode::presentation::practice_target_console(graphs, 267, None, 0, false)
+            .unwrap();
     assert!(encoder.full(&console).unwrap().bit_len() > 0);
     let pedestal = crate::pvp_mode::presentation::practice_target_pedestal(graphs, 586).unwrap();
     assert!(encoder.full(&pedestal).unwrap().bit_len() > 0);

@@ -113,6 +113,7 @@ impl WorldDelivery {
             controller: Stream::new(owner),
             controller_pending: None,
             controller_skins: false,
+            controller_allow_select: true,
             mode: Stream::new(GAME_MODE_ENTITY),
             custom_mode_view: None,
             payload_mode_view: None,
@@ -1293,26 +1294,6 @@ impl WorldDelivery {
             return;
         };
         let created = self.created.contains(&id.entity);
-        let near_console = self
-            .practice_console_pos
-            .zip(simulation.player_position(id.entity))
-            .is_some_and(|(c, p)| {
-                (p[0] - c[0]).hypot(p[2] - c[2]) <= 2.2 && (p[1] - c[1]).abs() <= 2.0
-            });
-        let practice_overlay = if near_console {
-            super::body::PracticeOwnerOverlay::TargetConsole {
-                target_hero: simulation.practice_target_hero(),
-                picker_body: if self.practice_target_picker_open {
-                    id.entity
-                } else {
-                    0
-                },
-            }
-        } else if simulation.player_in_spawn_room(id.entity) {
-            super::body::PracticeOwnerOverlay::SpawnRoom
-        } else {
-            super::body::PracticeOwnerOverlay::None
-        };
         let (health, next) = {
             let Some(runtime) = simulation
                 .player_body_mut(id)
@@ -1326,7 +1307,7 @@ impl WorldDelivery {
                 .body_script
                 .as_mut()
                 .expect("checked body script")
-                .next_record(runtime, created, practice_overlay);
+                .next_record(runtime, created);
             (health, next)
         };
         self.publish_owner_health(simulation, id, health);
@@ -1540,6 +1521,7 @@ impl WorldDelivery {
             self.queue_controller(scene, tick, self.select_open, None)?;
             self.refresh_selection = false;
         }
+        self.sync_allow_select(scene, tick)?;
         if let Some((graphs, codecs)) = scene.payload_presentation() {
             return self.queue_payload_presentation(scene, tick, team, now, graphs, codecs);
         }
@@ -1630,9 +1612,9 @@ impl WorldDelivery {
         self.practice_console_pos = (scene.map().placeables.len() > 4)
             .then(|| scene.map().hero_target_console.map(|c| c.position))
             .flatten();
-        if self.practice_target_picker_open && !self.near_practice_console(scene) {
+        let near_console = self.near_practice_console(scene);
+        if self.practice_target_picker_open && !near_console {
             self.practice_target_picker_open = false;
-            self.queue_target_console_delta(scene, tick)?;
         }
         if scene.map().placeables.contains(&267)
             && self.identity_ready(crate::room_primitives::MAP_ENTITY_BIT | 267)
@@ -1649,6 +1631,7 @@ impl WorldDelivery {
                     267,
                     scene.simulation().practice_target_hero(),
                     picker_body,
+                    near_console,
                 )?,
                 None,
             )?;
@@ -2799,7 +2782,6 @@ impl WorldDelivery {
                 if self.near_practice_console(scene) {
                     self.practice_target_picker_open =
                         wanted.unwrap_or(!self.practice_target_picker_open);
-                    self.queue_target_console_delta(scene, tick)?;
                     return Ok(());
                 }
                 let in_spawn_room = self
@@ -2818,11 +2800,9 @@ impl WorldDelivery {
             }
             Some(HeroSelectAction::OpenTargetHero) if self.near_practice_console(scene) => {
                 self.practice_target_picker_open = true;
-                self.queue_target_console_delta(scene, tick)?;
             }
             Some(HeroSelectAction::CloseTargetHero) => {
                 self.practice_target_picker_open = false;
-                self.queue_target_console_delta(scene, tick)?;
             }
             Some(HeroSelectAction::TargetHero { hero, confirmed }) => {
                 self.practice_target_picker_open = false;
@@ -2833,7 +2813,6 @@ impl WorldDelivery {
                             .set_practice_target_hero(hero.guid, tick);
                     }
                 }
-                self.queue_target_console_delta(scene, tick)?;
             }
             _ => {}
         }
@@ -4179,25 +4158,15 @@ impl WorldDelivery {
                         Some(MatchPhase::Waiting | MatchPhase::Assemble)
                     )),
             hide_assemble: scene.hide_assemble(),
+            disallow_select: self
+                .body
+                .is_some_and(|b| !scene.player_in_spawn_room(b.id.entity)),
             hero,
             confirmed_hero: self.assembly_choice.filter(|_| self.assembly_confirmed),
             send_selection: self.refresh_selection
                 || scene.has_objective_presenter()
                 || open != self.select_open,
             objective: scene.hero_select_objective(self.viewer_team),
-            target_console: (scene.map().map_guid == crate::game_content::PRACTICE_RANGE_MAP
-                && scene.map().placeables.len() > 4)
-                .then(|| {
-                    let picker_body = if self.practice_target_picker_open {
-                        self.body.map_or(0, |b| b.id.entity)
-                    } else {
-                        0
-                    };
-                    (
-                        picker_body,
-                        scene.simulation().practice_target_hero().unwrap_or(0),
-                    )
-                }),
             ..ControllerFrame::default()
         }
     }
@@ -4242,38 +4211,27 @@ impl WorldDelivery {
             && (pos[1] - console[1]).abs() <= 2.0
     }
 
-    fn queue_target_console_delta(&mut self, scene: &PreparedScene, tick: u32) -> io::Result<()> {
-        if self.controller.latest_data() == 0 || self.controller.data_in_flight() {
+    fn sync_allow_select(&mut self, scene: &PreparedScene, tick: u32) -> io::Result<()> {
+        let allow = self.body.is_none()
+            || self
+                .body
+                .is_some_and(|b| scene.player_in_spawn_room(b.id.entity));
+        if allow == self.controller_allow_select
+            || self.controller.latest_data() == 0
+            || self.controller.data_in_flight()
+        {
             return Ok(());
         }
-        let picker_body = if self.practice_target_picker_open {
-            self.body.map_or(0, |b| b.id.entity)
-        } else {
-            0
-        };
-        let target_hero = scene.simulation().practice_target_hero().unwrap_or(0);
         let command_frame = self.command_ack(tick);
-        let fallback_frame =
-            self.selection_frame(scene, self.select_open, self.body.map(|b| b.hero));
-        if let Some(chunk) = self
+        let chunk = self
             .controller
             .reliable_owner_delta(command_frame, |cmfd| {
-                match scene
-                    .controller()
-                    .target_console_delta(cmfd, picker_body, target_hero)?
-                {
-                    Some(writer) => Ok(writer),
-                    None => scene
-                        .controller()
-                        .selection_delta(cmfd, fallback_frame, false),
-                }
+                scene.controller().allow_select_delta(cmfd, allow)
             })
-            .map_err(invalid)?
-            .into()
-        {
-            self.push(Record::script(chunk, !self.select_open));
-            self.remove_stale();
-        }
+            .map_err(invalid)?;
+        self.controller_allow_select = allow;
+        self.push(Record::script(chunk, !self.select_open));
+        self.remove_stale();
         Ok(())
     }
 
