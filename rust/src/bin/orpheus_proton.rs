@@ -69,7 +69,7 @@ Notes:
         game_exe: Option<String>,
         inject_exe: Option<PathBuf>,
         relay_dll: PathBuf,
-        timeout_secs: f64,
+        timeout_ms: u32,
         start_worker: bool,
     }
 
@@ -89,22 +89,34 @@ Notes:
     pub(super) fn main() -> ExitCode {
         match run() {
             Ok(code) => ExitCode::from(code),
-            Err(err) => {
+            Err((code, err)) => {
                 eprintln!("orpheus_proton: {err}");
-                ExitCode::FAILURE
+                ExitCode::from(code)
             }
         }
     }
 
-    fn run() -> Result<u8, String> {
-        let Some(args) = parse_args()? else {
+    fn run() -> Result<u8, (u8, String)> {
+        let Some(args) = parse_args().map_err(|err| (2, err))? else {
             return Ok(0);
         };
 
+        let timeout_ms = validate_args(&args).map_err(|err| (2, err))?;
+        run_with_args(&args, timeout_ms).map_err(|err| (1, err))
+    }
+
+    fn validate_args(args: &CliArgs) -> Result<u32, String> {
         let inject_exe = args
             .inject_exe
             .as_ref()
             .ok_or_else(|| "pass --inject-exe PATH or set ORPHEUS_INJECT_EXE".to_owned())?;
+        if inject_exe.as_os_str().is_empty()
+            || args.exe_name.is_empty()
+            || (!args.list_only && args.relay_dll.as_os_str().is_empty())
+            || args.game_exe.as_deref().is_some_and(str::is_empty)
+        {
+            return Err("path and process name arguments must not be empty".to_owned());
+        }
 
         if !args.list_only
             && (args.win_pid.is_none()
@@ -118,21 +130,81 @@ Notes:
             );
         }
 
-        if !(args.timeout_secs.is_finite() && args.timeout_secs > 0.0) {
+        Ok(args.timeout_ms)
+    }
+
+    fn validate_timeout(text: &str) -> Result<u32, String> {
+        let seconds = text
+            .parse::<f64>()
+            .map_err(|_| format!("invalid number for --timeout: {text:?}"))?;
+        if !seconds.is_finite() || text.starts_with('-') {
             return Err(format!(
                 "--timeout must be positive and finite, got {}",
-                args.timeout_secs
+                text
             ));
         }
-        let timeout = Duration::try_from_secs_f64(args.timeout_secs)
-            .map_err(|_| format!("--timeout out of range: {}", args.timeout_secs))?;
-        if Instant::now().checked_add(timeout).is_none() {
-            return Err(format!(
-                "--timeout overflows system clock: {}",
-                args.timeout_secs
-            ));
+        if let Some((_, exponent)) = text.split_once(['e', 'E']) {
+            if exponent.parse::<i32>().is_err() {
+                return Err(format!("--timeout exponent out of range: {exponent}"));
+            }
         }
+        let timeout_ms = timeout_millis(text).ok_or_else(|| {
+            format!(
+                "--timeout must be between 0 and 4294967.294 seconds, got {}",
+                text
+            )
+        })?;
+        if Instant::now()
+            .checked_add(Duration::from_millis(u64::from(timeout_ms)) + Duration::from_secs(2))
+            .is_none()
+        {
+            return Err(format!("--timeout overflows system clock: {}", text));
+        }
+        Ok(timeout_ms)
+    }
 
+    fn timeout_millis(text: &str) -> Option<u32> {
+        let text = text.strip_prefix('+').unwrap_or(text);
+        let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+            None => (text, 0),
+        };
+        let decimal = mantissa.find('.').unwrap_or(mantissa.len());
+        let digits: Vec<u8> = mantissa.bytes().filter(|&b| b != b'.').collect();
+        let split = i64::try_from(decimal).ok()? + i64::from(exponent) + 3;
+        let mut millis = 0u64;
+        let mut fractional = false;
+        for (index, digit) in digits.iter().enumerate() {
+            if !digit.is_ascii_digit() {
+                return None;
+            }
+            if (index as i64) < split {
+                millis = millis
+                    .checked_mul(10)?
+                    .checked_add(u64::from(digit - b'0'))?;
+                if millis >= u64::from(u32::MAX) {
+                    return None;
+                }
+            } else if *digit != b'0' {
+                fractional = true;
+            }
+        }
+        let zeros = split.saturating_sub(digits.len() as i64);
+        if zeros > 10 && millis != 0 {
+            return None;
+        }
+        for _ in 0..zeros.min(10) {
+            millis = millis.checked_mul(10)?;
+        }
+        millis += u64::from(fractional);
+        (millis > 0 && millis < u64::from(u32::MAX)).then_some(millis as u32)
+    }
+
+    fn run_with_args(args: &CliArgs, timeout_ms: u32) -> Result<u8, String> {
+        let inject_exe = args
+            .inject_exe
+            .as_ref()
+            .expect("validated inject executable");
         let proc_root = Path::new("/proc");
         let runtime_pid = match args.runtime_pid {
             Some(pid) => pid,
@@ -154,7 +226,7 @@ Notes:
         };
 
         let runtime = resolve_proton_runtime(runtime_pid, proc_root)?;
-        let out = run_proton_helper(&runtime, inject_exe, &args)?;
+        let out = run_proton_helper(&runtime, inject_exe, args, timeout_ms)?;
         if !out.stdout.is_empty() {
             print!("{}", out.stdout);
         }
@@ -174,7 +246,7 @@ Notes:
             game_exe: None,
             inject_exe: env::var_os("ORPHEUS_INJECT_EXE").map(PathBuf::from),
             relay_dll: PathBuf::from("relay/owwfd_relay.dll"),
-            timeout_secs: 30.0,
+            timeout_ms: 30_000,
             start_worker: false,
         };
 
@@ -207,7 +279,10 @@ Notes:
                 Some("--game-exe") => parsed.game_exe = Some(parse_utf8("--game-exe", value)?),
                 Some("--inject-exe") => parsed.inject_exe = Some(PathBuf::from(value)),
                 Some("--relay-dll") => parsed.relay_dll = PathBuf::from(value),
-                Some("--timeout") => parsed.timeout_secs = parse_f64("--timeout", value)?,
+                Some("--timeout") => {
+                    let text = parse_utf8("--timeout", value)?;
+                    parsed.timeout_ms = validate_timeout(&text)?;
+                }
                 _ => return Err(format!("unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -235,12 +310,6 @@ Notes:
         let text = parse_utf8(flag, value)?;
         text.parse()
             .map_err(|_| format!("invalid integer for {flag}: {text:?}"))
-    }
-
-    fn parse_f64(flag: &str, value: OsString) -> Result<f64, String> {
-        let text = parse_utf8(flag, value)?;
-        text.parse()
-            .map_err(|_| format!("invalid number for {flag}: {text:?}"))
     }
 
     fn find_linux_game_pids(exe_name: &str, proc_root: &Path) -> Vec<u32> {
@@ -478,6 +547,7 @@ Notes:
         runtime: &ProtonRuntime,
         inject_exe: &Path,
         args: &CliArgs,
+        timeout_ms: u32,
     ) -> Result<HelperOutput, String> {
         if !inject_exe.is_file() {
             return Err(format!(
@@ -496,6 +566,7 @@ Notes:
         let mut cmd = Command::new(&runtime.wine_bin);
         cmd.arg(&inject_win);
         cmd.arg("--exe-name").arg(&args.exe_name);
+        cmd.arg("--timeout-ms").arg(timeout_ms.to_string());
 
         if args.list_only {
             cmd.arg("--list");
@@ -534,6 +605,9 @@ Notes:
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
+        let deadline = Instant::now()
+            .checked_add(Duration::from_millis(u64::from(timeout_ms)) + Duration::from_secs(2))
+            .ok_or_else(|| "--timeout overflows system clock".to_owned())?;
         let mut child = cmd.spawn().map_err(|err| {
             format!(
                 "failed to start Proton helper ({}): {err}",
@@ -544,40 +618,52 @@ Notes:
         let stdout_handle = child.stdout.take().map(spawn_reader);
         let stderr_handle = child.stderr.take().map(spawn_reader);
 
-        let timeout = Duration::try_from_secs_f64(args.timeout_secs)
-            .map_err(|_| format!("--timeout out of range: {}", args.timeout_secs))?;
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or_else(|| format!("--timeout overflows system clock: {}", args.timeout_secs))?;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) => {
                     if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(format!(
-                            "Proton helper timed out after {:.1}s; outcome unknown \
-                             (existing Wine session and wineserver left untouched)",
-                            args.timeout_secs
-                        ));
+                        if child.kill().is_ok() {
+                            let _ = child.wait();
+                        }
+                        let message = if args.list_only {
+                            "Proton helper listing timed out; existing Wine session and wineserver left untouched"
+                        } else {
+                            "Proton helper timed out; injection outcome unknown; do not retry automatically (existing Wine session and wineserver left untouched)"
+                        };
+                        return Ok(HelperOutput {
+                            code: if args.list_only { 1 } else { 3 },
+                            stdout: String::new(),
+                            stderr: format!("orpheus_proton: {message}\n"),
+                        });
                     }
                     thread::sleep(Duration::from_millis(25));
                 }
                 Err(err) => {
-                    return Err(format!(
-                        "failed while waiting for Proton helper: {err}; outcome unknown"
-                    ));
+                    let message = if args.list_only {
+                        "listing failed"
+                    } else {
+                        "injection outcome unknown; do not retry automatically"
+                    };
+                    return Ok(HelperOutput {
+                        code: if args.list_only { 1 } else { 3 },
+                        stdout: String::new(),
+                        stderr: format!(
+                            "orpheus_proton: failed while waiting for Proton helper: {err}; {message}\n"
+                        ),
+                    });
                 }
             }
         };
 
         let stdout = join_reader(stdout_handle);
         let stderr = join_reader(stderr_handle);
-        let code = status
-            .code()
-            .and_then(|c| u8::try_from(c).ok())
-            .unwrap_or(1);
+        let code = status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or_else(|| {
+            if !args.list_only {
+                eprintln!("orpheus_proton: helper terminated without an exit code; injection outcome unknown; do not retry automatically");
+                3
+            } else { 1 }
+        });
 
         Ok(HelperOutput {
             code,
