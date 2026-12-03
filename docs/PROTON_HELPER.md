@@ -98,7 +98,7 @@ Place `owwfd_relay.dll` outside version control and pass its path with `--relay-
    ```
 
    - Omit `--start-worker` for `owwfd_relay.dll` built from `rust` `relay/owwfd_relay.cpp` (where `worker` is `static` and starts from `DllMain`). Pass `--start-worker` only for a separate relay DLL build that exports `worker` (such as builds from `main` PR #22) if Wine's loader lock delays the `DllMain` thread.
-   - **DLL load vs. working connection:** exit code `0` and the `Loaded ...` line only confirm that `LoadLibraryW` succeeded while the bound process was alive. They do **not** prove that the relay installed its socket hooks or connected to `orpheus_server`. Confirm relay readiness separately by checking `wfd.log` (written next to `owwfd_relay.dll` for hook/swap entries) and by logging into the main menu in-game. Under Wine/Proton, expect `gallery_preview` to log `error=87` (`VirtualProtect` rejected on `Overwatch.exe` `.text`); this does not prevent main-menu login, but `gallery_preview` itself does not work under Proton.
+   - **DLL load vs. working connection:** exit code `0` and the `Loaded ...` line only confirm that `LoadLibraryW` succeeded while the bound process was alive. They do **not** prove that the relay installed its socket hooks or connected to `orpheus_server`. Confirm relay readiness separately by checking `wfd.log` (written next to `owwfd_relay.dll` for hook/swap entries) and by logging into the main menu in-game. In the tested setup (MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix`), `gallery_preview` logged `error=87`; main-menu login still succeeded. Other Proton versions and environments were not verified.
 
 ## CLI reference
 
@@ -146,7 +146,7 @@ Confirm exit code `0` and output containing `win_pid=`, `creation_time=`, and `p
 | `none of the STEAM_COMPAT_TOOL_PATHS candidates are mapped` | Target PID is not running under any listed Proton tool or `/proc/<pid>/maps` is unreadable | Verify `--runtime-pid` points to the live `Overwatch.exe` process. |
 | `creation time ... does not match expected` | Original process exited and Windows/Wine reused its PID | Re-run `--list` and pass the new process identity. |
 | `export 'worker' not found in relay DLL` | `--start-worker` passed with `rust` `owwfd_relay.dll` (whose `worker` is `static`) | Re-run without `--start-worker`. |
-| `gallery_preview` logs `error=87` in `wfd.log` | Wine/Proton rejects `VirtualProtect` on `Overwatch.exe` `.text` (`ERROR_INVALID_PARAMETER`) | Expected under Proton; login still proceeds, but `gallery_preview` is unavailable under Proton. |
+| `gallery_preview` logs `error=87` in `wfd.log` | Observed in the tested setup (MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix`) when `VirtualProtect` failed with `ERROR_INVALID_PARAMETER` | Main-menu login still succeeded in that setup; `gallery_preview` did not install there. Other Proton versions and environments were not verified. |
 | `timed out; outcome unknown` (exit `3`) | Loader thread did not finish before deadline | Do not retry automatically; check `wfd.log` or restart the game client cleanly. |
 
 ## Scope, verification status, and known risks
@@ -155,7 +155,7 @@ Confirm exit code `0` and output containing `win_pid=`, `creation_time=`, and `p
 - **Verified in isolated Wine prefixes (`owwfd_inject.exe`):** `Proton 10.0` (`proton-10.0-4b`) and `Proton 11.0` (`proton-11.0-2e-x86_64`), including live PID-reuse rejection via `creation_time`.
 - **Verified live with current `rust` `relay/owwfd_relay.cpp` (MinGW-w64 build, PR #209):** manual login to the main menu (`1.74.0.0.104319`, `enUS`, native `orpheus_server`) on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` **without `--start-worker`**. The runtime directory used for this matrix was a diagnostic copy with an unverified manifest; full in-match gameplay was not verified as part of this matrix, and `gallery_preview` returned `error=87`.
 - **Earlier verification with a different relay build:** an earlier check reached main-menu login on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` with `--start-worker` (plus `Proton Experimental` without `--start-worker`) using a separate relay DLL build that exported `worker`. Treat that result separately from the current `rust` MinGW relay build.
-- **Observed Proton limitation:** `gallery_preview` fails with `error=87` under Wine/Proton and does not function in this environment.
+- **Observed limitation in the tested setup:** the MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix` logged `gallery_preview` `error=87`; main-menu login still succeeded, while `gallery_preview` did not install in those runs. Other Proton versions and environments were not verified.
 - **Open residual risks (not resolved):**
   - *Object lifecycle races in the scanner:* replacing MSVC SEH with `ReadProcessMemory`/`WriteProcessMemory` avoids page-fault crashes on non-MSVC builds, but does not make the read-verify-write sequence atomic with respect to game threads mutating or freeing socket/stream objects.
   - *Partial network hook installation:* if only a subset of hooks installs or another hook fails at runtime, there is no atomic rollback or unified degradation signal.
