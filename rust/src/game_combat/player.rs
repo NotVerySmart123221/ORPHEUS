@@ -1565,7 +1565,7 @@ impl RoomSimulation {
             self.scoreboard
                 .preview_elimination_fire(attacker_owner, id.entity)
         });
-        if killed {
+        if killed && !self.try_revert_dying_player_body(owner, id) {
             self.actor_statuses.remove(&id.entity);
             self.recent_attackers.remove(&id.entity);
             self.player_deaths.push(PlayerDeath {

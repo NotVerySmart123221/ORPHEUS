@@ -65,6 +65,8 @@ pub(crate) struct OwnerBodySetup {
     /// The body's mover values: the hook promotion measures the lip with
     /// these and no other numbers.
     pub mover_settings: crate::mover_settings::MoverSettings,
+    /// True when spawning via a mid-life possession transfer (e.g. MEKA -> Pilot eject).
+    pub is_transfer_spawn: bool,
 }
 
 pub(crate) struct PlayerBodyFactory {
@@ -85,6 +87,113 @@ pub(crate) struct PlayerBodyFactory {
     continuous_corrections: bool,
     charge_route: charge::ChargeRoute,
     anim_timing: Option<Arc<crate::anim_timing::AnimationTiming>>,
+    unpossess_messages: Arc<BTreeSet<u64>>,
+}
+
+/// Structurally collect local game messages that abort a primary hero body's
+/// `STU_CA861E44` possession state (or its immediate subgraph parent), so an
+/// active possessed alternate body (e.g. D.Va MEKA) can unpossess immediately
+/// when its authored script sends that message locally.
+fn authored_unpossess_messages(
+    graphs: &GraphStore,
+    hero_guid: u64,
+    body_guid: u64,
+) -> Arc<BTreeSet<u64>> {
+    if graphs.bodies().contains_key(&body_guid) {
+        return Arc::default();
+    }
+    let Some(primary) = graphs
+        .bodies()
+        .values()
+        .find(|body| body.hero.as_deref().and_then(parse_guid) == Some(hero_guid))
+    else {
+        return Arc::default();
+    };
+    let mut messages = BTreeSet::new();
+    let root_graphs = primary
+        .graphs
+        .iter()
+        .chain(primary.server_graphs.iter())
+        .filter_map(|binding| binding.graph)
+        .chain(primary.manager)
+        .chain(primary.weapons.iter().flatten().copied());
+    for graph_id in root_graphs {
+        let Some(graph) = graphs.graph(graph_id) else {
+            continue;
+        };
+        let possess_nodes: BTreeSet<u16> = graph
+            .nodes
+            .iter()
+            .filter(|node| node.class == "STU_CA861E44")
+            .map(|node| node.pos)
+            .collect();
+        if possess_nodes.is_empty() {
+            continue;
+        }
+        let mut abort_targets = possess_nodes.clone();
+        for node in &graph.nodes {
+            for plug_name in [
+                "m_subgraphPlug",
+                "m_trueSubgraphPlug",
+                "m_falseSubgraphPlug",
+            ] {
+                let Some(links) = node
+                    .fields
+                    .get(plug_name)
+                    .and_then(|plug| plug.get("links"))
+                    .and_then(serde_json::Value::as_array)
+                else {
+                    continue;
+                };
+                let mounts_possess = links.iter().any(|link| {
+                    link.get(1).and_then(serde_json::Value::as_str) == Some("m_beginPlug")
+                        && link
+                            .get(0)
+                            .and_then(serde_json::Value::as_u64)
+                            .and_then(|pos| u16::try_from(pos).ok())
+                            .is_some_and(|pos| possess_nodes.contains(&pos))
+                });
+                if mounts_possess {
+                    abort_targets.insert(node.pos);
+                }
+            }
+        }
+        for node in &graph.nodes {
+            if node.class != "STUStatescriptEntryGameMessage" {
+                continue;
+            }
+            let Some(links) = node
+                .fields
+                .get("m_outPlug")
+                .and_then(|plug| plug.get("links"))
+                .and_then(serde_json::Value::as_array)
+            else {
+                continue;
+            };
+            let aborts_possess = links.iter().any(|link| {
+                link.get(1).and_then(serde_json::Value::as_str) == Some("m_F198FD3A")
+                    && link
+                        .get(0)
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|pos| u16::try_from(pos).ok())
+                        .is_some_and(|pos| abort_targets.contains(&pos))
+            });
+            if aborts_possess {
+                if let Some(message) = node
+                    .fields
+                    .get("m_gameMessage")
+                    .and_then(|msg| msg.get("m_gameMessage"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(parse_guid)
+                {
+                    if message != 0 {
+                        messages.insert(message);
+                    }
+                }
+            }
+        }
+    }
+    Arc::new(messages)
 }
 
 /// Structurally determine whether a hero's mounted root graphs are purely
@@ -232,6 +341,7 @@ impl PlayerBodyFactory {
         });
         let charge_route = charge::ChargeRoute::prepare(body, mode, &roots)?;
         let continuous_corrections = roots_allow_continuous_corrections(&graphs, &roots);
+        let unpossess_messages = authored_unpossess_messages(&graphs, hero.guid, hero.body);
         Ok(Self {
             graphs,
             codecs,
@@ -252,6 +362,7 @@ impl PlayerBodyFactory {
             continuous_corrections,
             charge_route,
             anim_timing: None,
+            unpossess_messages,
         })
     }
 
@@ -371,15 +482,20 @@ impl PlayerBodyFactory {
             target_tags: self.target_tags.clone(),
             command_views: Default::default(),
             wheel_cosmetics: Default::default(),
-            model_hardpoints: self.graphs.bodies().get(&self.body).and_then(|body| {
-                body.model_geometry(spawn.skin)
-                    .or_else(|| {
-                        body.has_only_stock_model_hardpoints()
-                            .then(|| body.model_geometry(0))
-                            .flatten()
-                    })
-                    .or_else(|| (!body.has_model_hardpoints()).then(Arc::default))
-            }),
+            model_hardpoints: self
+                .graphs
+                .bodies()
+                .get(&self.body)
+                .or_else(|| self.graphs.entity_body(self.body))
+                .and_then(|body| {
+                    body.model_geometry(spawn.skin)
+                        .or_else(|| {
+                            body.has_only_stock_model_hardpoints()
+                                .then(|| body.model_geometry(0))
+                                .flatten()
+                        })
+                        .or_else(|| (!body.has_model_hardpoints()).then(Arc::default))
+                }),
             target_tag_effects: TargetTagEffects::default(),
             controller_on_fire: self.controller_on_fire,
             defenders: Arc::default(),
@@ -407,6 +523,8 @@ impl PlayerBodyFactory {
             recall_history: Default::default(),
             active_auras: Default::default(),
             ball_roll_speed: None,
+            in_transfer_startup: setup.is_transfer_spawn,
+            unpossess_messages: Arc::clone(&self.unpossess_messages),
         };
         let mut component = Component::start_with_public_schema_policy(
             Arc::clone(&self.graphs),
@@ -421,6 +539,7 @@ impl PlayerBodyFactory {
         component
             .advance_frame(spawn.frame, &mut world)
             .map_err(OwnerBodyStartupError::FirstFrame)?;
+        world.in_transfer_startup = false;
         world.vitals.clear_changed();
         let modifiers = component
             .movement_modifiers(&mut world)

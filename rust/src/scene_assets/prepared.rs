@@ -273,19 +273,27 @@ impl PreparedScene {
         Ok(mover)
     }
 
+    #[cfg(test)]
     pub(crate) fn owner_body_runtime(
         &self,
         hero: &Hero,
         spawn: OwnerBodySpawn,
     ) -> io::Result<Option<Box<dyn OwnerBodyRuntime>>> {
+        self.owner_body_runtime_for_transfer(hero, spawn, false)
+    }
+
+    pub(crate) fn owner_body_runtime_for_transfer(
+        &self,
+        hero: &Hero,
+        spawn: OwnerBodySpawn,
+        is_transfer_spawn: bool,
+    ) -> io::Result<Option<Box<dyn OwnerBodyRuntime>>> {
         let Some(factory) = &self.owner_body_factory else {
             return Ok(None);
         };
-        let runtime = factory(
-            hero,
-            spawn,
-            self.owner_body_setup(spawn.controller, hero.body),
-        )?;
+        let mut setup = self.owner_body_setup(spawn.controller, hero.body);
+        setup.is_transfer_spawn = is_transfer_spawn;
+        let runtime = factory(hero, spawn, setup)?;
         if let Some(runtime) = &runtime {
             crate::game_replication::validate_body_baselines(runtime.as_ref(), spawn.entity)
                 .map_err(|error| io::Error::new(io::ErrorKind::Unsupported, error))?;
@@ -299,6 +307,7 @@ impl PreparedScene {
             spatial_frame: self.simulation.owner_startup_spatial_frame(owner),
             room_activity: Some(self.owner_room_activity()),
             mover_settings: *self.movers.for_body(Some(body)),
+            is_transfer_spawn: false,
         }
     }
 

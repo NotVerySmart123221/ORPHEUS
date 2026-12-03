@@ -192,6 +192,17 @@ pub(super) struct BodyWorld {
     pub(super) recall_history: VecDeque<(u32, [f64; 3], f64)>,
     pub(super) active_auras: BTreeMap<Site, (Vec<u32>, u64, Option<f64>)>,
     pub(super) ball_roll_speed: Option<f64>,
+    pub(super) in_transfer_startup: bool,
+    pub(super) unpossess_messages: Arc<BTreeSet<u64>>,
+}
+
+impl BodyWorld {
+    pub(super) fn primary_hero_body(&self) -> Option<u64> {
+        self.graphs.bodies().iter().find_map(|(&guid, body)| {
+            (body.hero.as_deref().and_then(crate::accounts::parse_guid) == Some(self.hero))
+                .then_some(guid)
+        })
+    }
 }
 
 impl World for BodyWorld {
@@ -2308,10 +2319,45 @@ impl World for BodyWorld {
             return false;
         }
         if let Some(&definition) = self.spawned_possessables.get(&target) {
-            if definition != self.body_definition && self.graphs.entity_body(definition).is_some() {
+            if definition != self.body_definition
+                && (self.graphs.bodies().contains_key(&definition)
+                    || self.graphs.entity_body(definition).is_some())
+            {
                 self.pending_body_swap = Some(definition);
                 return true;
             }
+        }
+        false
+    }
+
+    fn observe_local_game_message(&mut self, site: Site, message: u64) {
+        if !self.is_player_site(site) || !self.unpossess_messages.contains(&message) {
+            return;
+        }
+        if let Some(primary) = self.primary_hero_body() {
+            if primary != self.body_definition {
+                self.pending_body_swap = Some(primary);
+            }
+        }
+    }
+
+    fn request_corpse_retirement(&mut self, site: Site, entity: u32, _phase_exit: bool) -> bool {
+        if !self.is_player_site(site) || !valid_entity(entity) {
+            return false;
+        }
+        if entity == self.entity {
+            if let Some(primary) = self.primary_hero_body() {
+                if primary != self.body_definition {
+                    self.pending_body_swap = Some(primary);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if self.pet_positions.contains_key(&entity)
+            || self.spawned_possessables.contains_key(&entity)
+        {
+            return self.despawn_pet(site, entity);
         }
         false
     }
@@ -2753,6 +2799,11 @@ impl World for BodyWorld {
             {
                 Some(0)
             }
+            EntityRelation::CurrentPossessor
+                if entity == self.entity && self.in_transfer_startup =>
+            {
+                Some(0)
+            }
             EntityRelation::OwningController | EntityRelation::CurrentPossessor
                 if entity == self.entity =>
             {
@@ -2762,6 +2813,7 @@ impl World for BodyWorld {
                 self.spatial_frame.as_deref()?.actor_controller(entity)
             }
             EntityRelation::PossessedBody if entity == self.controller => Some(self.entity),
+            EntityRelation::PossessedBody if !valid_entity(entity) => Some(0),
             EntityRelation::ControllerBodyField if entity == self.controller => Some(self.entity),
             EntityRelation::ControllerBodyField
                 if entity == self.entity || !valid_entity(entity) =>

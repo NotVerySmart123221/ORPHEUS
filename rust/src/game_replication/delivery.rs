@@ -3739,6 +3739,7 @@ impl WorldDelivery {
             let duplicate_revert = scene
                 .simulation_mut()
                 .take_pending_duplicate_revert(self.owner);
+            let is_revert = duplicate_revert.is_some();
             let Some(state) = scene.simulation_mut().player_body_mut(body.id) else {
                 return Ok(());
             };
@@ -3755,7 +3756,14 @@ impl WorldDelivery {
             }
             let pose = state.mover.pose();
             let old_body = state.body_template;
-            (new_body, old_body, pose.position, pose.velocity, pose.yaw)
+            (
+                new_body,
+                old_body,
+                pose.position,
+                pose.velocity,
+                pose.yaw,
+                is_revert,
+            )
         };
         // D.Va Call Mech crush (Pilot -> MEKA): AoE damage + knockback from HeroAbilityRules.
         if swap.1 == dva.pilot_body && swap.0 == dva.meka_body {
@@ -3767,16 +3775,19 @@ impl WorldDelivery {
                 now,
             );
         }
-        // D.Va Self-Destruct eject (MEKA -> Pilot while moving forward): glide & detonate.
-        if swap.1 == dva.meka_body
-            && swap.0 == dva.pilot_body
-            && swap.3[0].hypot(swap.3[2]) > dva.self_destruct_min_speed
-        {
+        // D.Va Self-Destruct eject (MEKA -> Pilot): glide (or stand still) & detonate.
+        // 0-HP Mech destruction uses a revert (`swap.5`) and does not arm a Self-Destruct bomb.
+        if !swap.5 && swap.1 == dva.meka_body && swap.0 == dva.pilot_body {
+            let velocity = if swap.3[0].hypot(swap.3[2]) > dva.self_destruct_min_speed {
+                swap.3
+            } else {
+                [0.0; 3]
+            };
             scene.simulation_mut().spawn_self_destruct_bomb(
                 body.id.entity,
                 viewer.team,
                 swap.2,
-                swap.3,
+                velocity,
                 tick,
             );
         }
@@ -3913,9 +3924,12 @@ impl WorldDelivery {
         let body_filter = crate::match_scene::HERO_BIT | team_bit(viewer.team)?;
         let start_frame = self.input.processed.unwrap_or(tick);
         let slot = u8::try_from(viewer.slot).map_err(invalid)?;
-        let start_candidate = |hero_def: &Hero, current_mover: &Mover, current_pose: Movement| {
+        let start_candidate = |hero_def: &Hero,
+                               current_mover: &Mover,
+                               current_pose: Movement,
+                               is_transfer_spawn: bool| {
             scene
-                .owner_body_runtime(
+                .owner_body_runtime_for_transfer(
                     hero_def,
                     OwnerBodySpawn {
                         slot,
@@ -3931,6 +3945,7 @@ impl WorldDelivery {
                         skin: skin.guid,
                         quanta,
                     },
+                    is_transfer_spawn,
                 )
                 .and_then(|mut runtime| {
                     if let Some(runtime) = &mut runtime {
@@ -3952,7 +3967,12 @@ impl WorldDelivery {
                     Ok((runtime, script))
                 })
         };
-        let candidate = start_candidate(&effective_hero, &mover, movement);
+        let candidate = start_candidate(
+            &effective_hero,
+            &mover,
+            movement,
+            transition == BodyTransition::Transfer,
+        );
         let (mut runtime, mut script) = match candidate {
             Ok(candidate) => candidate,
             Err(error) => {
@@ -3977,7 +3997,12 @@ impl WorldDelivery {
                 match make_mover(swapped_hero.body) {
                     Ok(swapped_mover) => {
                         let swapped_movement = swapped_mover.pose();
-                        match start_candidate(&swapped_hero, &swapped_mover, swapped_movement) {
+                        match start_candidate(
+                            &swapped_hero,
+                            &swapped_mover,
+                            swapped_movement,
+                            false,
+                        ) {
                             Ok((Some(swapped_rt), swapped_script)) => {
                                 effective_hero = swapped_hero;
                                 mover = swapped_mover;

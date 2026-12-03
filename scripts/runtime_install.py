@@ -75,7 +75,7 @@ def import_stock_models(graph, directory):
     return points, bones
 
 
-def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, projectiles, statuses, junkenstein=False, wheel_assets=False):
+def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, projectiles, statuses, junkenstein=False, wheel_assets=False, possessables=False):
     from runtime import ENRICHED_CATALOGS, GRAPH, ROOT, VERSION, link_input
 
     require_cargo = not (os.environ.get("ORPHEUS_SERVER_BIN") and os.environ.get("ORPHEUS_PACKER_BIN"))
@@ -155,9 +155,9 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         families.update(("003", "01B", "075"))
     if not mode:
         families.update((*gameplay.XML_TYPES[GRAPH], "0C5"))
-    if not tags or not projectiles or not statuses:
+    if not tags or not projectiles or not statuses or not possessables:
         families.add("003")
-    if not projectiles or not statuses:
+    if not projectiles or not statuses or not possessables:
         families.add("01B")
     if need_rules or not (data / "retail_templates.json").is_file():
         families.add("075")
@@ -419,7 +419,7 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         ]
         profiles = collect_rulesets(xml, data / "game_heroes_174.json", mode_guids)
         (scratch / "mode-rulesets.json").write_text(json.dumps(profiles, allow_nan=False), encoding="utf-8")
-    if not tags:
+    if not tags or not possessables:
         args.extend(["--target-tags-xml", xml / "003"])
     stored = data / GRAPH
     if not mode:
@@ -443,12 +443,15 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         sources = [data / "game_heroes_174.json", data / "ai_spawners_174.json"]
         exported = checkpoint(raw / f"graphs-guid-v1-{variant(sources)}", export_graph)
         use(exported / GRAPH)
-    update_graphs = bool(map_graph_roots) or not (anchors and projectiles and statuses and junkenstein and wheel_assets)
+    update_graphs = bool(map_graph_roots) or not (
+        anchors and projectiles and statuses and junkenstein and wheel_assets and possessables
+    )
     if update_graphs:
         with gzip.open(stored, "rt", encoding="utf-8") as stream:
             graph = json.load(stream)
-    if map_graph_roots or not (projectiles and statuses and junkenstein):
+    if map_graph_roots or not (projectiles and statuses and junkenstein and possessables):
         from runtime_graph_closure import import_graph_dependencies
+        from runtime_possessables import import_possessable_entities, import_possessable_movers
         from runtime_projectiles import import_persistent_entities
         enums = extract_game_graphs.EnumTables(owlib / "TankLib/STU/Types")
         added = set()
@@ -469,7 +472,16 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
             added.update(row["index"] for row in rows)
             graph["missing"] = sorted(set(graph.get("missing", [])) - added)
             print(f"Resolved {len(roots)} status roots and {len(edges)} reachable StateScript graphs.", flush=True)
-        # A newly imported status graph can introduce another persistent projectile.
+        if not possessables or added:
+            possessable_added = import_possessable_entities(graph, xml / "003", enums, extract_game_graphs)
+            added.update(possessable_added)
+            added_movers = import_possessable_movers(data / "game_movers_174.json", graph, xml / "003")
+            if possessable_added or added_movers:
+                print(
+                    f"Imported possessable entities ({len(possessable_added)} graphs, {added_movers} movers).",
+                    flush=True,
+                )
+        # A newly imported status or possessable graph can introduce another persistent projectile.
         added.update(import_persistent_entities(graph, xml / "003", enums, extract_game_graphs))
         if not junkenstein:
             graph = prepare_junkenstein_runtime.prepare(graph, xml, enums)
@@ -510,11 +522,13 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         output = scratch / GRAPH
         write_bundle(output, graph)
         args.extend(["--game-graphs", output])
-    if not (data / "statescript_codecs_174.json").is_file():
+    if update_graphs or not (data / "statescript_codecs_174.json").is_file():
         from runtime_statescript_codecs import write_statescript_codecs
+        codecs_path = data / "statescript_codecs_174.json"
+        codecs_path.unlink(missing_ok=True)
         active_graph = (scratch / GRAPH) if (scratch / GRAPH).is_file() else stored
         count = write_statescript_codecs(
-            data / "statescript_codecs_174.json",
+            codecs_path,
             graph_bundle=active_graph,
             owlib_types=owlib / "TankLib/STU/Types",
         )

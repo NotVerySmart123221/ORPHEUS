@@ -707,6 +707,8 @@ pub trait World {
         false
     }
 
+    fn observe_local_game_message(&mut self, _site: Site, _message: u64) {}
+
     /// Echo Duplicate (`STUStatescriptStateCreateEntity` with `STU_0AC15F78`):
     /// copy `target`'s hero body for the duplicate duration.
     fn duplicate_target_entity(&mut self, _site: Site, _target: u32) -> bool {

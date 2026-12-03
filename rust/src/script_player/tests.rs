@@ -3736,6 +3736,8 @@ fn prepared_soldier_component(graphs: Arc<GraphStore>, tagged: bool) -> (Compone
         recall_history: Default::default(),
         active_auras: Default::default(),
         ball_roll_speed: None,
+        in_transfer_startup: false,
+        unpossess_messages: Arc::default(),
     };
     let mut component = Component::start(
         graphs,
@@ -5102,6 +5104,8 @@ fn authored_armour_and_shield_roots_reproduce_the_reference_body_pools() {
             recall_history: Default::default(),
             active_auras: Default::default(),
             ball_roll_speed: None,
+            in_transfer_startup: false,
+            unpossess_messages: Arc::default(),
         };
         let component = Component::start(
             Arc::clone(&graphs),
@@ -5350,6 +5354,8 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
         recall_history: Default::default(),
         active_auras: Default::default(),
         ball_roll_speed: None,
+        in_transfer_startup: false,
+        unpossess_messages: Arc::default(),
     };
     let mut component = Component::start(
         Arc::clone(&graphs),
@@ -5686,6 +5692,7 @@ fn prepared_all_32_heroes_compile_start_and_step_cleanly() {
                 team_member_counts: Some(TeamMemberCounts::from_teams(false, [0])),
                 room_activity: Some(scene.owner_room_activity()),
                 mover_settings: Default::default(),
+                is_transfer_spawn: false,
             },
         ) {
             Ok(p) => p,
@@ -5975,4 +5982,78 @@ fn cone_targets_directed_adds_yaw_offset_for_entity_origin_and_swept_falls_back_
         swept.iter().map(|t| t.entity).collect::<Vec<_>>(),
         vec![enemy.entity]
     );
+}
+
+#[test]
+fn transfer_startup_hides_current_possessor_only_during_init() {
+    use crate::script_expr::EntityRelation;
+
+    let (factory, spawn) = fixture_body_factory();
+    let setup = OwnerBodySetup {
+        is_transfer_spawn: true,
+        ..Default::default()
+    };
+    let mut runtime = factory.start_with_setup(spawn, setup).unwrap();
+    let site = Site {
+        entity: spawn.entity,
+        instance: 1,
+        graph: 42,
+        node: Some(0),
+    };
+    // After startup completes, `in_transfer_startup` resets to false so live frames see controller.
+    assert!(!runtime.world.in_transfer_startup);
+    assert_eq!(
+        runtime
+            .world
+            .related_entity(site, EntityRelation::CurrentPossessor, spawn.entity),
+        Some(spawn.controller)
+    );
+    // During transfer startup, `CurrentPossessor(self)` evaluates as unbound (0) while
+    // `OwningController(self)` still resolves to the owning controller.
+    runtime.world.in_transfer_startup = true;
+    assert_eq!(
+        runtime
+            .world
+            .related_entity(site, EntityRelation::CurrentPossessor, spawn.entity),
+        Some(0)
+    );
+    assert_eq!(
+        runtime
+            .world
+            .related_entity(site, EntityRelation::OwningController, spawn.entity),
+        Some(spawn.controller)
+    );
+}
+
+#[test]
+fn corpse_retirement_on_alternate_body_queues_swap_to_primary() {
+    let (factory, spawn) = fixture_body_factory();
+    let mut runtime = factory.start(spawn).unwrap();
+    let site = Site {
+        entity: spawn.entity,
+        instance: 1,
+        graph: 42,
+        node: Some(0),
+    };
+    let primary = runtime
+        .world
+        .primary_hero_body()
+        .expect("fixture hero has a primary body");
+    assert_eq!(runtime.world.body_definition, primary);
+    // Retiring the primary body itself must not queue a self-swap.
+    assert!(
+        !runtime
+            .world
+            .request_corpse_retirement(site, spawn.entity, false)
+    );
+    assert_eq!(runtime.world.pending_body_swap, None);
+
+    // Retiring a possessed alternate body (`body_definition != primary`) swaps back to primary.
+    runtime.world.body_definition = primary ^ 1;
+    assert!(
+        runtime
+            .world
+            .request_corpse_retirement(site, spawn.entity, false)
+    );
+    assert_eq!(runtime.world.pending_body_swap, Some(primary));
 }

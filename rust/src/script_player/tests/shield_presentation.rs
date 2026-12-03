@@ -276,6 +276,7 @@ fn prepared_adaptive_shield_latches_the_count_used_by_its_health_pool() {
                 spatial_frame: Some(Arc::clone(&empty)),
                 team_member_counts: Some(TeamMemberCounts::from_teams(false, [0, 1])),
                 room_activity: Some(scene.owner_room_activity()),
+                is_transfer_spawn: false,
             },
         )
         .unwrap();

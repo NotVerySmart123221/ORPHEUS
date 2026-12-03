@@ -11,6 +11,7 @@ use serde_json::{Value as Json, json};
 mod actor_contact;
 mod chain_hook;
 mod doomfist;
+mod dva;
 mod fault_shapes;
 mod grapple;
 mod lifecycle_voice;

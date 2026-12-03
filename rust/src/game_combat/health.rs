@@ -51,6 +51,64 @@ impl RoomSimulation {
         self.settle_health_with_impact(wire, effect, source, now, None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn apply_test_damage(
+        &mut self,
+        wire: u32,
+        amount: f64,
+        source: Death,
+        now: Duration,
+    ) -> Result<bool, CombatError> {
+        self.settle_health(wire, HealthEffect::Damage(amount), source, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn self_destruct_bomb_count(&self) -> usize {
+        self.self_destruct_bombs.len()
+    }
+
+    /// Echo Duplicate or possessed alternate body (e.g. D.Va MEKA, Junkrat RIP-Tire):
+    /// reaching 0 HP reverts cleanly to the primary hero body instead of counting as a death.
+    pub(super) fn try_revert_dying_player_body(
+        &mut self,
+        owner: u32,
+        id: crate::game_replication::BodyId,
+    ) -> bool {
+        let possessed_revert = self.player_body(id).and_then(|state| {
+            let body_template = state.body_template;
+            let hero_guid = state.hero;
+            let primary = self
+                .script_graphs
+                .as_ref()
+                .and_then(|(graphs, _)| {
+                    graphs.bodies().iter().find_map(|(&guid, body)| {
+                        (body.hero.as_deref().and_then(crate::accounts::parse_guid)
+                            == Some(hero_guid))
+                        .then_some(guid)
+                    })
+                })
+                .or_else(|| {
+                    (body_template == self.ability_rules.dva_mech.meka_body)
+                        .then_some(self.ability_rules.dva_mech.pilot_body)
+                });
+            primary.filter(|&primary| primary != body_template)
+        });
+        let Some(revert_body) = self
+            .active_duplicates
+            .remove(&owner)
+            .map(|dup| dup.original_body)
+            .or(possessed_revert)
+        else {
+            return false;
+        };
+        if let Some(state) = self.player_body_mut(id) {
+            let max_hp = state.vitals().map_or(200.0, |v| v.maximum());
+            let _ = state.heal(max_hp);
+        }
+        self.pending_duplicate_reverts.insert(owner, revert_body);
+        true
+    }
+
     pub(super) fn settle_health_with_impact(
         &mut self,
         wire: u32,
@@ -349,46 +407,35 @@ impl RoomSimulation {
                             source.frame,
                         );
                     }
-                    if outcome.killed {
-                        // Echo Duplicate: reaching 0 HP while duplicated reverts cleanly to
-                        // the original hero instead of counting as a death.
-                        if let Some(dup) = self.active_duplicates.remove(&owner) {
-                            if let Some(state) = self.player_body_mut(id) {
-                                let max_hp = state.vitals().map_or(200.0, |v| v.maximum());
-                                let _ = state.heal(max_hp);
-                            }
-                            self.pending_duplicate_reverts
-                                .insert(owner, dup.original_body);
-                        } else {
-                            let death_pos = self
-                                .player_body(id)
-                                .map(|s| s.mover.pose().position)
-                                .unwrap_or([0.0; 3]);
-                            self.soul_anchors.push(super::SoulAnchor {
-                                body: id,
-                                bot: None,
-                                team: victim_team,
-                                position: death_pos,
-                                expires_tick: source.frame.saturating_add(62 * 10),
-                            });
-                            self.actor_statuses.remove(&wire);
-                            self.recent_attackers.remove(&wire);
-                            self.player_deaths.push(PlayerDeath {
-                                owner,
-                                body: id,
-                                source: source.killer,
-                                killed_by: valid_entity(source.killer) && source.killer != wire,
-                            });
-                            self.record_enemy_elimination(
-                                source.killer,
-                                wire,
-                                victim_team,
-                                source.frame,
-                            );
-                            self.scoreboard.record_death(owner, wire);
-                            #[cfg(feature = "lua-mods")]
-                            self.mod_on_kill(source.killer, wire, critical, source.frame, now);
-                        }
+                    if outcome.killed && !self.try_revert_dying_player_body(owner, id) {
+                        let death_pos = self
+                            .player_body(id)
+                            .map(|s| s.mover.pose().position)
+                            .unwrap_or([0.0; 3]);
+                        self.soul_anchors.push(super::SoulAnchor {
+                            body: id,
+                            bot: None,
+                            team: victim_team,
+                            position: death_pos,
+                            expires_tick: source.frame.saturating_add(62 * 10),
+                        });
+                        self.actor_statuses.remove(&wire);
+                        self.recent_attackers.remove(&wire);
+                        self.player_deaths.push(PlayerDeath {
+                            owner,
+                            body: id,
+                            source: source.killer,
+                            killed_by: valid_entity(source.killer) && source.killer != wire,
+                        });
+                        self.record_enemy_elimination(
+                            source.killer,
+                            wire,
+                            victim_team,
+                            source.frame,
+                        );
+                        self.scoreboard.record_death(owner, wire);
+                        #[cfg(feature = "lua-mods")]
+                        self.mod_on_kill(source.killer, wire, critical, source.frame, now);
                     }
                 }
             }

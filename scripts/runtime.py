@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from runtime_possessables import possessable_entity_issue, possessable_mover_issue
 from runtime_projectiles import persistent_entity_issue
 from runtime_status import STATUS_SCRIPTS, status_graph_issue
 from runtime_validation import (
@@ -115,9 +116,22 @@ def stage_inputs(source, view, verified=None):
             break
 
 
+def _stale_lobby_templates(path):
+    if not path.is_file():
+        return True
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return True
+    rows = data.get("server") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return True
+    return not any(isinstance(row, list) and len(row) >= 2 and row[0] == "21286B49" and row[1] == 23301 for row in rows)
+
+
 def graph_status(path):
     if not path.is_file():
-        return False, False, False, False, False, False, False, False
+        return False, False, False, False, False, False, False, False, False
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         graph = json.load(stream)
     if not isinstance(graph, dict) or not isinstance(graph.get("bodies"), dict):
@@ -130,7 +144,9 @@ def graph_status(path):
             status_graph_issue(graph, path.with_name(STATUS_SCRIPTS)) is None,
             isinstance(graph.get("junkenstein"), dict) and bool(graph["junkenstein"].get("pairs")),
             isinstance(graph.get("asset_categories"), dict) and bool(graph["asset_categories"])
-            and isinstance(graph.get("asset_textures"), dict) and bool(graph["asset_textures"]))
+            and isinstance(graph.get("asset_textures"), dict) and bool(graph["asset_textures"]),
+            possessable_entity_issue(graph) is None
+            and possessable_mover_issue(graph, path.with_name("game_movers_174.json")) is None)
 
 
 def raw_cache(cache, game):
@@ -167,12 +183,17 @@ def build(game, dest, source, cache):
             verified = verify_manifest(source)
         stage_inputs(source, view, verified)
         data = view / "data"
-        mode, tags, anchors, rules, projectiles, statuses, junkenstein, wheel_assets = graph_status(data / GRAPH)
+        mode, tags, anchors, rules, projectiles, statuses, junkenstein, wheel_assets, possessables = graph_status(
+            data / GRAPH
+        )
         raw = raw_cache(cache, game)
         if not (view / "bnet/descriptors.pb").is_file():
             from runtime_bnet_descriptors import write_bnet_descriptors
             write_bnet_descriptors(view / "bnet/descriptors.pb")
             print("Generated clean-room Battle.net RPC descriptors.", flush=True)
+        templates_path = view / "data/retail_templates.json"
+        if templates_path.is_file() and _stale_lobby_templates(templates_path):
+            templates_path.unlink(missing_ok=True)
         need_protocol = any(
             not (view / name).is_file()
             for name in (
@@ -193,7 +214,7 @@ def build(game, dest, source, cache):
         )
         if (generate_rules or need_protocol
                 or partial_maps
-                or not (mode and tags and anchors and projectiles and statuses and junkenstein and wheel_assets)
+                or not (mode and tags and anchors and projectiles and statuses and junkenstein and wheel_assets and possessables)
                 or not all((data / n).is_file() for n in GENERATED)
                 or any(not (view / name).is_file() for name in (*REQUIRED_COLLISION, *REQUIRED_JUNKENSTEIN))
                 or not (data / "game_queues_174.json").is_file()):
@@ -201,6 +222,7 @@ def build(game, dest, source, cache):
             pack_args = generate(
                 game, cache, raw, view, staging,
                 mode, tags, anchors, generate_rules, projectiles, statuses, junkenstein, wheel_assets,
+                possessables=possessables,
             )
         if not rules:
             if generate_rules:

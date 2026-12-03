@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import zlib
 
+from runtime_possessables import possessable_entity_issue, possessable_mover_issue
 from runtime_projectiles import persistent_entity_issue
 from runtime_status import STATUS_SCRIPTS, status_graph_issue
 from runtime_voice import VOICE_CATALOGS
@@ -258,6 +259,10 @@ def validate_pack(path: Path, *, require_gameplay_data: bool = True) -> None:
             issues.append(status_issue)
         if projectile_issue := persistent_entity_issue(graph):
             issues.append(projectile_issue)
+        if possessable_issue := possessable_entity_issue(graph):
+            issues.append(possessable_issue)
+        if mover_issue := possessable_mover_issue(graph, root / "data/game_movers_174.json"):
+            issues.append(mover_issue)
     except (OSError, EOFError, RuntimeError, zlib.error) as error:
         raise ValueError(f"runtime validation failed: {error}") from error
 

@@ -2565,9 +2565,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_38EE1100"
                 if node.game_message_id().is_some_and(|topic| {
                     self.graphs.is_projected_message_topic(topic)
-                        || self
-                            .world
-                            .accepts_client_self_message(self.site(id, node), topic)
+                        || (node.is_networked()
+                            && self
+                                .world
+                                .accepts_client_self_message(self.site(id, node), topic))
                 }) =>
             {
                 let site = self.site(id, node);

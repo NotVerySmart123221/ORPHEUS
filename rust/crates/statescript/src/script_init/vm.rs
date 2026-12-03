@@ -2284,6 +2284,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         for entity in entities {
             self.spend("game message routing")?;
             if entity == site.entity {
+                self.world.observe_local_game_message(site, message);
                 // A local relay can carry the authenticated identity of each
                 // event participant named by a typed parameter.
                 let health_context = self.forwarded_health_context(&parameters);
