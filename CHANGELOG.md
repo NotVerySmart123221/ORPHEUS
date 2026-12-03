@@ -4,6 +4,7 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Safely snapshot relay hex logs, including empty or unreadable buffers, without changing transport behavior.
 - Emit `CUSTOM_GAMES:23301` (`21286B49:23301`) selectable custom-game map lists
   from `extracted_maps.json` and populate unlock store `+0x16` lootbox category
   IDs from `LootBoxType` (`Base`..`Anniversary`/`Internal`, `-1` for non-lootbox
