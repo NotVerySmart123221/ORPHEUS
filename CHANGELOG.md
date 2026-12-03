@@ -4,9 +4,15 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Allow `relay/owwfd_relay.cpp` to build with MinGW-w64 (`x86_64-w64-mingw32-g++`)
+  using `ReadProcessMemory` / `WriteProcessMemory` scanner probes on non-MSVC
+  compilers, and recognize Wine 64-bit low heap addresses (`0x10000..0x7fffffff`)
+  when `ntdll!wine_get_version` is present while preserving native Windows
+  (`!g_isWine`) heap bounds and MSVC SEH probes (`relay/build.bat` unchanged).
+  Verified live to main-menu login on `1.74.0.0.104319` (`enUS`) under Proton
+  without `--start-worker`; Windows MSVC compilation remains open.
 - Align Proton helper CLI error codes and forward the requested loader timeout,
   allowing a two-second grace period before the outer Wine subprocess deadline.
-
 - Add `orpheus_server --host <ipv4>` to opt in to a specific private LAN
   address. The loopback default and loopback-only inspector are unchanged.
   Match referrals advertise the actual bound UDP endpoint.
