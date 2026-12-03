@@ -4,6 +4,10 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Emit `CUSTOM_GAMES:23301` (`21286B49:23301`) selectable custom-game map lists
+  from `extracted_maps.json` and populate unlock store `+0x16` lootbox category
+  IDs from `LootBoxType` (`Base`..`Anniversary`/`Internal`, `-1` for non-lootbox
+  unlocks) in `scripts/runtime_lobby_templates.py`.
 - Allow `relay/owwfd_relay.cpp` to build with MinGW-w64 (`x86_64-w64-mingw32-g++`)
   using `ReadProcessMemory` / `WriteProcessMemory` scanner probes on non-MSVC
   compilers, and recognize Wine 64-bit low heap addresses (`0x10000..0x7fffffff`)

@@ -166,7 +166,19 @@ def _iter_unlocks(node):
 DEFAULT_SPRAY = 0x0250_0000_0000_008D
 PRELOAD_SHARED_ASSET = 0x0308_0000_0000_0001
 NO_UNLOCK_LEVEL = 65_535
+TUTORIAL_MODE_GUID = "000000000019.0C5"
+PRACTICE_RANGE_MODE_GUID = "000000000018.0C5"
 _SKIN_THEME_0A6_RE = re.compile(r"\b([0-9A-Fa-f]{12})\.0A6\b")
+_LOOTBOX_TYPE_IDS: dict[str, int] = {
+    "Base": 0,
+    "SummerGames": 1,
+    "Halloween": 2,
+    "Winter": 3,
+    "LunarNewYear": 4,
+    "Archives": 5,
+    "Anniversary": 6,
+    "Internal": 8,
+}
 
 
 def _all_heroes(data_dir: Path) -> list[int]:
@@ -500,15 +512,74 @@ def _store_price(unlock: dict, source: str) -> int:
     return 0
 
 
-def _store_entry(guid: int, unlock_level: int, price: int, starter: bool) -> dict:
+def _store_entry(
+    guid: int,
+    unlock_level: int,
+    price: int,
+    starter: bool,
+    lootbox_type: int = -1,
+) -> dict:
     return {
         "+0x0": guid,
         "+0x8": 0,
         "+0x10": unlock_level,
         "+0x14": price,
-        "+0x16": -1,
+        "+0x16": lootbox_type,
         "+0x17": starter,
     }
+
+
+def _lootbox_type_id(entry: dict) -> int:
+    lb_type = entry.get("LootBoxType")
+    if not lb_type:
+        return -1
+    if lb_type not in _LOOTBOX_TYPE_IDS:
+        raise ValueError(f"Unknown LootBoxType {lb_type!r} in LootBoxesUnlocks")
+    return _LOOTBOX_TYPE_IDS[lb_type]
+
+
+def _build_custom_games_maps(data_dir: Path) -> dict | None:
+    """Build CUSTOM_GAMES:23301 (+0x78 selectable maps, +0x90 Practice Range) from extracted_maps.json."""
+    maps_path = data_dir / "extracted_maps.json"
+    if not maps_path.is_file():
+        return None
+    raw = json.loads(maps_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {maps_path}")
+    by_key: dict[tuple[str, str | None], int] = {}
+    practice_maps: set[int] = set()
+    for item in raw.values():
+        if not isinstance(item, dict):
+            continue
+        map_guid = item.get("MapGUID")
+        if not isinstance(map_guid, str) or "." not in map_guid:
+            continue
+        modes = item.get("GameModes") or ()
+        if not modes:
+            continue
+        if item.get("State") == "Disabled" and not item.get("CelebrationVariants"):
+            continue
+        name = item.get("Name") or ""
+        if not name or name.startswith("Menu/"):
+            continue
+        mode_guids = {
+            m.get("GUID", "").upper()
+            for m in modes
+            if isinstance(m, dict) and isinstance(m.get("GUID"), str) and m.get("GUID")
+        }
+        if not mode_guids or mode_guids == {TUTORIAL_MODE_GUID}:
+            continue
+        g = _parse_guid(map_guid)
+        if g is None or (g >> 48) != 0x0800:
+            continue
+        if PRACTICE_RANGE_MODE_GUID in mode_guids:
+            practice_maps.add(g)
+        key = (name, item.get("VariantName"))
+        if key not in by_key or g < by_key[key]:
+            by_key[key] = g
+    if not by_key:
+        raise ValueError(f"{maps_path} produced no selectable custom-game maps for CUSTOM_GAMES:23301")
+    return {"+0x78": sorted(by_key.values()), "+0x90": sorted(practice_maps)}
 
 
 def _hero_name_by_guid(data_dir: Path) -> dict[int, str]:
@@ -570,6 +641,7 @@ def _build_hero_catalog(schemas: dict, data_dir: Path) -> dict:
                 for entry in groups.get(source) or ():
                     if not isinstance(entry, dict):
                         continue
+                    lootbox_type = _lootbox_type_id(entry) if source == "LootBoxesUnlocks" else -1
                     ulist = entry.get("Unlocks") if "Unlocks" in entry else [entry]
                     for u in ulist or ():
                         if not isinstance(u, dict):
@@ -579,7 +651,7 @@ def _build_hero_catalog(schemas: dict, data_dir: Path) -> dict:
                             continue
                         store_by_guid.setdefault(
                             g,
-                            _store_entry(g, NO_UNLOCK_LEVEL, _store_price(u, source), False),
+                            _store_entry(g, NO_UNLOCK_LEVEL, _store_price(u, source), False, lootbox_type),
                         )
         default_skin = _pick_default_unlock(by_type.get("Skin", []))
         default_intro = _pick_default_unlock(by_type.get("HighlightIntro", []))
@@ -638,6 +710,7 @@ def _build_progression(schemas: dict, data_dir: Path) -> dict:
         for entry in raw.get(source) or ():
             if not isinstance(entry, dict):
                 continue
+            lootbox_type = _lootbox_type_id(entry) if source == "LootBoxesUnlocks" else -1
             ulist = entry.get("Unlocks") if "Unlocks" in entry else [entry]
             for u in ulist or ():
                 if not isinstance(u, dict):
@@ -647,7 +720,7 @@ def _build_progression(schemas: dict, data_dir: Path) -> dict:
                     continue
                 store_by_guid.setdefault(
                     g,
-                    _store_entry(g, NO_UNLOCK_LEVEL, _store_price(u, source), False),
+                    _store_entry(g, NO_UNLOCK_LEVEL, _store_price(u, source), False, lootbox_type),
                 )
     if isinstance(prog.get("+0x78"), dict) and "+0x30" in prog["+0x78"]:
         prog["+0x78"]["+0x30"] = [{"+0x0": g, "+0x8": True} for g in sorted(default_account)]
@@ -700,6 +773,7 @@ def synthesize_lobby_templates(
 
     prog_24300 = _build_progression(schemas, data_dir)
     hero_24900 = _build_hero_catalog(schemas, data_dir)
+    custom_23301 = _build_custom_games_maps(data_dir)
 
     # Emit only required templates and validated non-blob login messages.
     # Omit raw opaque-blob messages (20820 WMP, 27104 ZpmC) because empty blobs crash the client.
@@ -708,6 +782,7 @@ def synthesize_lobby_templates(
         [IN_CONNECT, 20505, {"+0x78": heroes, "+0x90": skins, "+0xA8": maps, "+0xC0": [PRELOAD_SHARED_ASSET]}],
         [PROGRESSION, 24300, prog_24300],
         [HERO_CATALOG, 24900, hero_24900],
+        *([[CUSTOM_GAMES, 23301, custom_23301]] if custom_23301 is not None else []),
         [MODE_RULES, 27202, {"+0x78": [], "+0x90": [], "+0xA8": [], "+0xC0": []}],
         [LOBBY, 20814, lobby_20814],
         [LOBBY, 20806, _schema_msg(schemas, LOBBY, 20806)],
