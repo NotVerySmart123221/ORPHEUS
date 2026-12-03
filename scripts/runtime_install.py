@@ -75,6 +75,24 @@ def import_stock_models(graph, directory):
     return points, bones
 
 
+def _orpheus_derive(root, game, out_dir, *only):
+    override = os.environ.get("ORPHEUS_DERIVE_BIN")
+    if override:
+        command = [str(Path(override).resolve(strict=True))]
+    else:
+        release_bin = root / "target/release/orpheus_derive.exe"
+        if not release_bin.is_file():
+            release_bin = root / "target/release/orpheus_derive"
+        if release_bin.is_file():
+            command = [str(release_bin)]
+        else:
+            command = ["cargo", "run", "--locked", "--quiet", "-p", "orpheus-assets", "--bin", "orpheus_derive", "--"]
+    args = [*command, str(game), str(out_dir)]
+    if only:
+        args.extend(["--only", ",".join(only)])
+    subprocess.run(args, cwd=root, check=True)
+
+
 def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, projectiles, statuses, junkenstein=False, wheel_assets=False, possessables=False):
     from runtime import ENRICHED_CATALOGS, GRAPH, ROOT, VERSION, link_input
 
@@ -118,10 +136,12 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
             link_input(file, dest)
 
     if need_schemas:
-        from runtime_pe_schemas import write_pe_schemas
-        pe_schemas = checkpoint(raw / "pe-schemas-v2", lambda out: write_pe_schemas(game, out))
+        pe_client = checkpoint(raw / "pe-client-v3", lambda out: _orpheus_derive(ROOT, game, out, "client"))
         for name in ("schemas_174.json", "game_schemas_174.json", "lobby_state_blob.key"):
-            use(pe_schemas / name)
+            use(pe_client / "data" / name)
+        derived_bnet = pe_client / "bnet/descriptors.pb"
+        if derived_bnet.is_file() and not (view / "bnet/descriptors.pb").is_file():
+            link_input(derived_bnet, view / "bnet/descriptors.pb")
 
     if not all((data / name).is_file() for name in CLIENT_CATALOGS):
         catalogs = checkpoint(raw / "catalogs", lambda out: prepare_catalogs(game, tool, out))
@@ -163,8 +183,6 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         families.add("075")
     if need_rules:
         families.update(("0C5", "0C6"))
-    if not (data / STATUS_SCRIPTS).is_file():
-        families.add("053")
     if need_queues:
         families.update(gameplay.XML_TYPES["game_queues_174.json"])
 
@@ -177,26 +195,13 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
     for family in sorted(families):
         checkpoint(xml / family, lambda out, kind=family: export_xml(out, kind))
 
-    if "053" in families and not (data / STATUS_SCRIPTS).is_file():
-        output = scratch / STATUS_SCRIPTS
-        output.write_text(json.dumps(status_scripts(xml / "053"), allow_nan=False), encoding="utf-8")
-        use(output)
+    if not (data / STATUS_SCRIPTS).is_file():
+        st_dir = checkpoint(raw / "status-scripts-v2", lambda out: _orpheus_derive(ROOT, game, out, "status_scripts"))
+        use(st_dir / "data" / STATUS_SCRIPTS)
 
     if need_resource_keys:
-        def export_090(out):
-            run_data_tool(tool, game, "extract-stu-type", str(out.parent), "090", "--xml")
-            folder = out.parent / "090"
-            if not any(folder.glob("*.xml")):
-                raise ValueError("DataTool returned no 090 XML records")
-            folder.rename(out)
-
-        checkpoint(xml / "090", export_090)
-        from runtime_resource_keys import write_resource_keys
-        rk_dir = checkpoint(
-            raw / "resource-keys-v2",
-            lambda out: write_resource_keys(xml / "090", out / "resource_keys_174.json", game_dir=game),
-        )
-        use(rk_dir / "resource_keys_174.json")
+        rk_dir = checkpoint(raw / "resource-keys-v3", lambda out: _orpheus_derive(ROOT, game, out, "resource_keys"))
+        use(rk_dir / "data/resource_keys_174.json")
 
     map_06c9 = None
     map_graph_roots = []

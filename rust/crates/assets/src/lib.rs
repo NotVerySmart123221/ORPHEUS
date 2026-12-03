@@ -1,0 +1,252 @@
+//! Pure-Rust Overwatch 1.74.0.0.104319 runtime asset derivations and cache manager.
+//!
+//! Each derivation reads assets directly through [`Install`] (`orpheus-casc` +
+//! `orpheus-stu` + PE `.rdata`) and emits runtime pack files in ORPHEUS's exact
+//! pack layout. [`diff`] compares derived outputs against an existing prepared
+//! runtime pack oracle (JSON by value, binary by exact bytes).
+
+#![forbid(unsafe_code)]
+
+pub mod cache;
+pub mod client;
+mod install;
+pub mod resource_keys;
+pub mod status_scripts;
+
+use std::{
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
+
+pub use install::{
+    Install, guid_from_parts, guid_hex, guid_name, guid_type, install_root, locate_client_program,
+};
+
+/// One derived file: its relative path inside the runtime pack and its bytes.
+pub struct Output {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Output {
+    pub fn json(path: impl Into<String>, value: &serde_json::Value) -> Self {
+        let mut bytes = serde_json::to_vec_pretty(value).expect("JSON values serialize");
+        bytes.push(b'\n');
+        Self {
+            path: path.into(),
+            bytes,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Asset(String),
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Asset(reason) => f.write_str(reason),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+pub(crate) fn asset_error(reason: impl Into<String>) -> Error {
+    Error::Asset(reason.into())
+}
+
+/// One step in the dependency-ordered derivation pipeline.
+pub struct Derivation {
+    pub name: &'static str,
+    pub derive: fn(&Install, &Path) -> Result<Vec<Output>>,
+}
+
+/// Registered derivations in dependency order.
+pub const DERIVATIONS: &[Derivation] = &[
+    Derivation {
+        name: "client",
+        derive: client::derive,
+    },
+    Derivation {
+        name: "resource_keys",
+        derive: resource_keys::derive,
+    },
+    Derivation {
+        name: "status_scripts",
+        derive: status_scripts::derive,
+    },
+];
+
+pub const OUTPUTS: &str = "outputs.txt";
+
+/// Run every registered derivation and write its outputs under `out`.
+pub fn build(install: &Install, out: &Path) -> Result<Vec<PathBuf>> {
+    let names: Vec<&str> = DERIVATIONS.iter().map(|d| d.name).collect();
+    build_selected(install, out, &names)
+}
+
+/// Run only the named derivations in dependency order and write their outputs under `out`.
+pub fn build_selected(install: &Install, out: &Path, names: &[&str]) -> Result<Vec<PathBuf>> {
+    for &requested in names {
+        if !DERIVATIONS.iter().any(|d| d.name == requested) {
+            return Err(asset_error(format!("unknown derivation {requested:?}")));
+        }
+    }
+    let mut written = Vec::new();
+    let mut list = String::new();
+    for derivation in DERIVATIONS {
+        if !names.contains(&derivation.name) {
+            continue;
+        }
+        for output in (derivation.derive)(install, out)? {
+            let path = write_output(out, &output)?;
+            written.push(path);
+            list.push_str(&format!("{}\t{}\n", derivation.name, output.path));
+        }
+    }
+    fs::create_dir_all(out)?;
+    fs::write(out.join(OUTPUTS), list)?;
+    Ok(written)
+}
+
+pub fn write_output(out: &Path, output: &Output) -> Result<PathBuf> {
+    let path = out.join(&output.path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&path, &output.bytes)?;
+    Ok(path)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Difference {
+    Same,
+    Missing,
+    Differs(String),
+}
+
+/// Compare a derived output with the oracle file in `pack`: JSON/gzip-JSON by
+/// value, everything else by exact bytes.
+pub fn diff(output: &Output, pack: &Path) -> Result<Difference> {
+    let oracle = match fs::read(pack.join(&output.path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Difference::Missing),
+        Err(error) => return Err(error.into()),
+    };
+    let decode = |bytes: &[u8]| -> Result<Option<serde_json::Value>> {
+        let text = if output.path.ends_with(".json.gz") {
+            let mut text = Vec::new();
+            io::Read::read_to_end(&mut flate2::read::GzDecoder::new(bytes), &mut text)?;
+            text
+        } else if output.path.ends_with(".json") {
+            bytes.to_vec()
+        } else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&text)
+            .map(Some)
+            .map_err(|error| asset_error(format!("{}: {error}", output.path)))
+    };
+    Ok(match (decode(&output.bytes)?, decode(&oracle)?) {
+        (Some(derived), Some(oracle)) => match first_difference(&derived, &oracle, "") {
+            None => Difference::Same,
+            Some(path) => Difference::Differs(path),
+        },
+        _ if output.bytes == oracle => Difference::Same,
+        _ => Difference::Differs("bytes".into()),
+    })
+}
+
+/// The first JSON path where two values differ.
+pub fn first_difference(a: &serde_json::Value, b: &serde_json::Value, at: &str) -> Option<String> {
+    use serde_json::Value::{Array, Object};
+    match (a, b) {
+        (Object(a), Object(b)) => {
+            for (key, value) in a {
+                let path = format!("{at}.{key}");
+                match b.get(key) {
+                    None => return Some(format!("{path} (only derived)")),
+                    Some(other) => {
+                        if let Some(found) = first_difference(value, other, &path) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+            b.keys()
+                .find(|key| !a.contains_key(*key))
+                .map(|key| format!("{at}.{key} (only in the pack)"))
+        }
+        (Array(a), Array(b)) => {
+            if a.len() != b.len() {
+                return Some(format!("{at} (length {} vs {})", a.len(), b.len()));
+            }
+            a.iter()
+                .zip(b)
+                .enumerate()
+                .find_map(|(index, (a, b))| first_difference(a, b, &format!("{at}[{index}]")))
+        }
+        _ if numbers_equal(a, b) || a == b => None,
+        _ => Some(format!("{at} ({a} vs {b})")),
+    }
+}
+
+fn numbers_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn diff_compares_json_by_value_and_binary_by_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("data")).unwrap();
+        fs::write(
+            dir.path().join("data/sample.json"),
+            r#"{"a":1.0,"b":[2,3]}"#,
+        )
+        .unwrap();
+        let same = Output::json("data/sample.json", &json!({"b": [2, 3], "a": 1}));
+        assert_eq!(diff(&same, dir.path()).unwrap(), Difference::Same);
+
+        let changed = Output::json("data/sample.json", &json!({"a": 2, "b": [2, 3]}));
+        assert!(matches!(
+            diff(&changed, dir.path()).unwrap(),
+            Difference::Differs(path) if path.starts_with(".a ")
+        ));
+
+        fs::write(dir.path().join("data/key.bin"), [1u8, 2, 3]).unwrap();
+        let bin_same = Output {
+            path: "data/key.bin".into(),
+            bytes: vec![1, 2, 3],
+        };
+        let bin_diff = Output {
+            path: "data/key.bin".into(),
+            bytes: vec![1, 2, 4],
+        };
+        assert_eq!(diff(&bin_same, dir.path()).unwrap(), Difference::Same);
+        assert_eq!(
+            diff(&bin_diff, dir.path()).unwrap(),
+            Difference::Differs("bytes".into())
+        );
+    }
+}

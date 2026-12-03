@@ -118,9 +118,11 @@ class RuntimeEntrypointTest(unittest.TestCase):
                 path.write_bytes(b"{}" if path.suffix == ".json" else b"synthetic test input")
         manifest(self.source)
 
-    def build(self, *, game=None, dest=None, failure=None):
+    def build(self, *, game=None, dest=None, failure=None, refresh=False):
         args = ["build", str(game or self.retail), "--inputs", str(self.source),
                 "--output", str(dest or self.dest), "--cache", str(self.cache)]
+        if refresh:
+            args.append("--refresh")
         stderr = io.StringIO()
         with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
             if failure is None:
@@ -392,6 +394,39 @@ class RuntimeEntrypointTest(unittest.TestCase):
         self.assertEqual(events, ["prepare_server_runtime", "orpheus_server", "rename"])
         self.assertTrue((self.dest / GRAPH).is_file())
         self.assertEqual(list(self.dest.parent.glob(".orpheus-build-*")), [])
+
+    def test_refresh_keeps_valid_existing_output_without_rebuilding(self):
+        write_pack(self.dest)
+        original = (self.dest / "manifest.json").read_bytes()
+        self.build(refresh=True)
+        self.assertEqual((self.dest / "manifest.json").read_bytes(), original)
+        self.native.assert_called_once_with("orpheus_server", "--runtime", self.dest, "--check-runtime-graphs")
+        self.generate.assert_not_called()
+
+    def test_refresh_rebuilds_stale_pack_in_place_atomically(self):
+        write_pack(self.dest, stock_models=False)
+        before = (self.dest / GRAPH).read_bytes()
+
+        def native(binary, *args):
+            if binary == "prepare_server_runtime":
+                write_pack(args[args.index("--destination") + 1], stock_models=True)
+            else:
+                self.assertEqual(binary, "orpheus_server")
+                self.assertIn("--check-runtime-graphs", args)
+
+        self.native.side_effect = native
+        self.build(refresh=True)
+        self.generate.assert_called_once()
+        self.assertNotEqual((self.dest / GRAPH).read_bytes(), before)
+        self.assertEqual(list(self.dest.parent.glob(".orpheus-build-*")), [])
+
+    def test_refresh_refuses_tampered_existing_output(self):
+        write_pack(self.dest)
+        (self.dest / GRAPH).write_bytes(b"corrupted")
+        self.build(refresh=True, failure="SHA-256 mismatch")
+        self.assertEqual((self.dest / GRAPH).read_bytes(), b"corrupted")
+        self.generate.assert_not_called()
+        self.native.assert_not_called()
 
 
 if __name__ == "__main__":

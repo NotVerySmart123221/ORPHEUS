@@ -1,0 +1,19 @@
+[package]
+name = "orpheus-casc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust Overwatch 1.74.0.0.104319 CASC storage, BLTE, Salsa20, and ProCMF reader"
+
+[lints]
+workspace = true
+
+[dependencies]
+aes = "0.8"
+flate2 = "1.1"
+sha1 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1315,17 +1315,32 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                                 return false;
                             }
                             if fresh_press_only {
-                                let pressed_at = self
+                                let press = self
                                     .machine
                                     .button_press_ms
                                     .iter()
-                                    .find(|(b, _)| *b == button)
-                                    .map(|&(_, ts)| ts);
+                                    .find(|(b, _, _)| *b == button)
+                                    .map(|&(_, ts, seq)| (ts, seq));
                                 let caller_start = caller
                                     .and_then(|key| self.state(key))
                                     .map(|state| state.start_ms)
                                     .unwrap_or(self.machine.now_ms);
-                                pressed_at.is_some_and(|ts| ts >= caller_start)
+                                match press {
+                                    Some((ts, seq))
+                                        if ts >= caller_start
+                                            && self
+                                                .machine
+                                                .consumed_button_press
+                                                .get(&(id, node.pos, button))
+                                                != Some(&seq) =>
+                                    {
+                                        self.machine
+                                            .consumed_button_press
+                                            .insert((id, node.pos, button), seq);
+                                        true
+                                    }
+                                    _ => false,
+                                }
                             } else {
                                 true
                             }

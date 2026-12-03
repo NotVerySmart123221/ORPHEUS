@@ -1,17 +1,23 @@
 [workspace]
 members = [
+    "rust/crates/assets",
+    "rust/crates/casc",
     "rust/crates/collision",
     "rust/crates/golden-trace",
     "rust/crates/runtime",
     "rust/crates/statescript",
+    "rust/crates/stu",
     "rust/crates/wire",
 ]
 default-members = [
     ".",
+    "rust/crates/assets",
+    "rust/crates/casc",
     "rust/crates/collision",
     "rust/crates/golden-trace",
     "rust/crates/runtime",
     "rust/crates/statescript",
+    "rust/crates/stu",
     "rust/crates/wire",
 ]
 resolver = "3"

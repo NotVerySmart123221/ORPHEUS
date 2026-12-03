@@ -2913,3 +2913,130 @@ fn ability_cooldown_links_at_activation_and_rearms_on_written_value() {
         "the chain write stores through the link as usual"
     );
 }
+
+#[test]
+fn fresh_press_only_button_condition_consumes_each_press_without_self_loop() {
+    let mut world = EmptyWorld;
+    // Mirrors Reaper Shadow Step (0x00F2): idle state -> STU_7DEB522D (m_87F97379=1,
+    // m_00994FF0=0) -> STUStatescriptActionSetVar -> STU_6E5C5F66 -> re-begin idle state.
+    let g = graph(
+        901,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug": plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptState",
+                Some(0),
+                json!({
+                    "m_transitionPlug": [plug(&[(2, "m_inPlug")], &[])],
+                }),
+            ),
+            node(
+                2,
+                "STU_7DEB522D",
+                None,
+                json!({
+                    "m_logicalButton": {"$": "STUConfigVarLogicalButton", "m_logicalButton": 36},
+                    "m_87F97379": 1,
+                    "m_00994FF0": 0,
+                    "m_122DF0CA": [0],
+                    "m_truePlug": plug(&[(3, "m_inPlug")], &[]),
+                    "m_falsePlug": plug(&[], &[]),
+                }),
+            ),
+            node(
+                3,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var": var(77, true),
+                    "m_value": {
+                        "$": "STU_919FD47C",
+                        "m_expression": {
+                            "m_opcodes": [8, 0, 6, 0, 23, 0],
+                            "m_dynamicVars": [var(77, true)],
+                            "m_D99EF254": [1],
+                        }
+                    },
+                    "m_outPlug": plug(&[(4, "m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                4,
+                "STU_6E5C5F66",
+                None,
+                json!({
+                    "m_outPlug": plug(&[(5, "m_beginPlug")], &[]),
+                }),
+            ),
+            node(
+                5,
+                "STUStatescriptStateWait",
+                Some(1),
+                json!({
+                    "m_timeout": 0.0,
+                    "m_onFinishedPlug": plug(&[(1, "m_beginPlug")], &[]),
+                }),
+            ),
+        ],
+        json!([1, 5]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![g])),
+        42,
+        Variables::from([(77, Value::Float(0.0))]),
+        vec![Root::new(1, 901)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    // Hold Ability 2 (0x10 -> logical button 36) for 3 frames: must fire exactly once.
+    for frame in 1..=3 {
+        component
+            .advance_command(
+                Command {
+                    frame,
+                    buttons: 0x10,
+                    ..Default::default()
+                },
+                &mut world,
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        component.snapshot().unwrap().variables.get(&77),
+        Some(&Value::Float(1.0))
+    );
+    // Release, then press again: must fire a second time.
+    component
+        .advance_command(
+            Command {
+                frame: 4,
+                buttons: 0,
+                ..Default::default()
+            },
+            &mut world,
+        )
+        .unwrap();
+    component
+        .advance_command(
+            Command {
+                frame: 5,
+                buttons: 0x10,
+                ..Default::default()
+            },
+            &mut world,
+        )
+        .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().variables.get(&77),
+        Some(&Value::Float(2.0))
+    );
+}

@@ -1,0 +1,26 @@
+[package]
+name = "orpheus-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust Overwatch 1.74.0.0.104319 runtime asset derivations and cache manager"
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1.1"
+orpheus-casc = { path = "../casc" }
+orpheus-stu = { path = "../stu" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[build-dependencies]
+sha2 = "0.10"
+
+[dev-dependencies]
+prost-reflect = "0.16"
+tempfile = "3"

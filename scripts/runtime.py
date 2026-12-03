@@ -85,7 +85,7 @@ def link_input(source, target):
             shutil.copyfileobj(original, copy)
 
 
-def stage_inputs(source, view, verified=None):
+def stage_inputs(source, view, verified=None, *, skip_existing=False):
     if not source.is_dir():
         return
     def available(file):
@@ -97,22 +97,27 @@ def stage_inputs(source, view, verified=None):
             return False
         return True
 
+    def stage(file, target):
+        if skip_existing and target.exists():
+            return
+        link_input(file, target)
+
     for pattern in ("data/*.json", "data/*.json.gz", "data/lobby_state_blob.key",
                     "data/junkenstein/*.json"):
         for file in source.glob(pattern):
             if available(file):
-                link_input(file, view / file.relative_to(source))
+                stage(file, view / file.relative_to(source))
     for collision in (source / "collision", source / "cache/collision"):
         if collision.is_dir():
             for file in collision.glob("*.col"):
                 if re.fullmatch(r"[0-9a-f]{4,8}(?:\.rays)?\.col", file.name, re.I) and available(file):
                     index, suffix = file.name.split(".", 1)
-                    link_input(file, view / "collision" / f"{index.upper()}.{suffix.lower()}")
+                    stage(file, view / "collision" / f"{index.upper()}.{suffix.lower()}")
             break
     for base in (source, source / "ow174", source / "src/ow174"):
         descriptor = base / "bnet/descriptors.pb"
         if available(descriptor):
-            link_input(descriptor, view / "bnet/descriptors.pb")
+            stage(descriptor, view / "bnet/descriptors.pb")
             break
 
 
@@ -160,17 +165,29 @@ def outside(path, roots):
             raise ValueError(f"Choose separate private paths; {path} overlaps {root}")
 
 
-def build(game, dest, source, cache):
+def build(game, dest, source, cache, *, refresh=False):
     game = installation(game)
     dest, source, cache = (p.resolve() for p in (dest, source, cache))
     for path in (dest, source, cache):
         outside(path, (game, ROOT))
     outside(dest, (cache, source))
     outside(source, (cache,))
+    verified_dest = None
     if dest.exists():
-        print("Checking the existing destination. To generate another pack, choose a new --output.", flush=True)
-        check(dest, require_gameplay_data=True)
-        return
+        if not refresh:
+            print("Checking the existing destination. To generate another pack, choose a new --output.", flush=True)
+            check(dest, require_gameplay_data=True)
+            return
+        if (dest / "manifest.json").exists():
+            from runtime_validation import verify_manifest
+            verified_dest = verify_manifest(dest)
+        try:
+            check(dest, require_gameplay_data=True)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"Refreshing stale runtime pack: {dest} ({exc})", flush=True)
+        else:
+            print(f"Runtime already up to date: {dest}", flush=True)
+            return
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".orpheus-build-", dir=dest.parent) as scratch:
         staging = Path(scratch)
@@ -182,6 +199,8 @@ def build(game, dest, source, cache):
             from runtime_validation import verify_manifest
             verified = verify_manifest(source)
         stage_inputs(source, view, verified)
+        if refresh and dest.is_dir():
+            stage_inputs(dest, view, verified_dest, skip_existing=True)
         data = view / "data"
         mode, tags, anchors, rules, projectiles, statuses, junkenstein, wheel_assets, possessables = graph_status(
             data / GRAPH
@@ -233,13 +252,23 @@ def build(game, dest, source, cache):
         pack = staging / "runtime"
         native("prepare_server_runtime", "--source", view, "--destination", pack, *pack_args)
         check(pack, require_gameplay_data=True)
-        try:
-            pack.rename(dest)
-        except OSError:
-            if not dest.is_dir():
+        if refresh and dest.exists():
+            backup = staging / "previous-dest"
+            dest.rename(backup)
+            try:
+                pack.rename(dest)
+            except Exception:
+                if not dest.exists() and backup.exists():
+                    backup.rename(dest)
                 raise
-            check(dest, require_gameplay_data=True)
-            return
+        else:
+            try:
+                pack.rename(dest)
+            except OSError:
+                if not dest.is_dir():
+                    raise
+                check(dest, require_gameplay_data=True)
+                return
     print(f"Installed verified runtime: {dest}", flush=True)
 
 
@@ -254,6 +283,8 @@ def main(argv=None):
     create.add_argument("--output", type=Path, default=default_pack)
     create.add_argument("--inputs", type=Path, default=Path(os.environ.get("ORPHEUS_RUNTIME_SOURCE", app / "inputs-104319")))
     create.add_argument("--cache", type=Path, default=app / "build-cache")
+    create.add_argument("--refresh", action="store_true",
+                        help="rebuild in place when an existing runtime pack is missing newly required data")
     verify = subs.add_parser("check", help="verify an existing runtime without starting the server")
     verify.add_argument("pack", type=Path, nargs="?", default=default_pack,
                         help="runtime directory (default: the build output directory)")
@@ -271,7 +302,7 @@ def main(argv=None):
             else:
                 check(pack, require_gameplay_data=True)
         else:
-            build(args.game, args.output, args.inputs, args.cache)
+            build(args.game, args.output, args.inputs, args.cache, refresh=args.refresh)
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError, EOFError) as exc:
         parser.exit(1, f"Runtime {args.command} failed: {exc}\n")
 

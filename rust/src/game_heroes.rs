@@ -12,6 +12,44 @@ use crate::accounts::parse_guid;
 pub const SOLDIER: u64 = 0x02e0_0000_0000_006e;
 pub(crate) const CASSIDY: u64 = 0x02e0_0000_0000_0042;
 
+/// Canonical normalized English names for the 32 retail Overwatch 1.74 heroes.
+/// Used as a fallback by [`HeroCatalog::find_hero`] when the active runtime pack
+/// was extracted in a non-English locale (such as `zhCN`).
+const RETAIL_ENGLISH_HEROES: &[(u64, &str)] = &[
+    (0x02e0_0000_0000_0002, "reaper"),
+    (0x02e0_0000_0000_0003, "tracer"),
+    (0x02e0_0000_0000_0004, "mercy"),
+    (0x02e0_0000_0000_0005, "hanzo"),
+    (0x02e0_0000_0000_0006, "torbjorn"),
+    (0x02e0_0000_0000_0007, "reinhardt"),
+    (0x02e0_0000_0000_0008, "pharah"),
+    (0x02e0_0000_0000_0009, "winston"),
+    (0x02e0_0000_0000_000a, "widowmaker"),
+    (0x02e0_0000_0000_0015, "bastion"),
+    (0x02e0_0000_0000_0016, "symmetra"),
+    (0x02e0_0000_0000_0020, "zenyatta"),
+    (0x02e0_0000_0000_0029, "genji"),
+    (0x02e0_0000_0000_0040, "roadhog"),
+    (0x02e0_0000_0000_0042, "cassidy"),
+    (0x02e0_0000_0000_0065, "junkrat"),
+    (0x02e0_0000_0000_0068, "zarya"),
+    (0x02e0_0000_0000_006e, "soldier76"),
+    (0x02e0_0000_0000_0079, "lucio"),
+    (0x02e0_0000_0000_007a, "dva"),
+    (0x02e0_0000_0000_00dd, "mei"),
+    (0x02e0_0000_0000_012e, "sombra"),
+    (0x02e0_0000_0000_012f, "doomfist"),
+    (0x02e0_0000_0000_013b, "ana"),
+    (0x02e0_0000_0000_013e, "orisa"),
+    (0x02e0_0000_0000_0195, "brigitte"),
+    (0x02e0_0000_0000_01a2, "moira"),
+    (0x02e0_0000_0000_01ca, "wreckingball"),
+    (0x02e0_0000_0000_0200, "ashe"),
+    (0x02e0_0000_0000_0206, "echo"),
+    (0x02e0_0000_0000_0221, "baptiste"),
+    (0x02e0_0000_0000_023b, "sigma"),
+];
+
 #[cfg(test)]
 pub(crate) const WRECKING_BALL: u64 = 0x02e0_0000_0000_01ca;
 #[cfg(test)]
@@ -79,7 +117,8 @@ impl HeroCatalog {
         self.heroes.values()
     }
 
-    /// Prefer an exact normalized name, then a unique name prefix, then a GUID.
+    /// Prefer an exact normalized name, then a unique name prefix, then canonical
+    /// English retail hero names/prefixes for present heroes, then a GUID.
     pub fn find_hero(&self, text: &str) -> Option<&Hero> {
         let wanted = plain(text);
         if wanted.is_empty() {
@@ -92,8 +131,20 @@ impl HeroCatalog {
             .by_name
             .iter()
             .filter(|(name, _)| name.starts_with(&wanted));
-        match (starts.next(), starts.next()) {
-            (Some((_, &guid)), None) => self.get(guid),
+        if let (Some((_, &guid)), None) = (starts.next(), starts.next()) {
+            return self.get(guid);
+        }
+        if let Some(&(guid, _)) = RETAIL_ENGLISH_HEROES
+            .iter()
+            .find(|&&(guid, name)| name == wanted && self.heroes.contains_key(&guid))
+        {
+            return self.get(guid);
+        }
+        let mut english_starts = RETAIL_ENGLISH_HEROES
+            .iter()
+            .filter(|&&(guid, name)| name.starts_with(&wanted) && self.heroes.contains_key(&guid));
+        match (english_starts.next(), english_starts.next()) {
+            (Some(&(guid, _)), None) => self.get(guid),
             _ => self.get(hex_guid(text)?),
         }
     }
@@ -164,6 +215,24 @@ mod tests {
         assert_eq!(catalog.find_hero("测试乙"), catalog.get(3));
         assert!(catalog.find_hero("测试").is_none());
         assert!(catalog.find_hero("---").is_none());
+    }
+
+    #[test]
+    fn localized_retail_heroes_also_resolve_canonical_english_names() {
+        let catalog = HeroCatalog::from_json(
+            r#"{
+            "0x02E0000000000042": {"name":"卡西迪","class":"Damage","body":"0x04000000000002B2"},
+            "0x02E0000000000002": {"name":"死神","class":"Damage","body":"0x0400000000000022"}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(catalog.find_hero("卡西迪"), catalog.get(CASSIDY));
+        assert_eq!(catalog.find_hero("Cassidy"), catalog.get(CASSIDY));
+        assert_eq!(catalog.find_hero("cass"), catalog.get(CASSIDY));
+        assert_eq!(
+            catalog.find_hero("Reaper"),
+            catalog.get(0x02e0_0000_0000_0002)
+        );
     }
 
     #[test]

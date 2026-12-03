@@ -356,18 +356,21 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         if edge.pressed {
             if !self.machine.held_buttons.contains(&edge.button) {
                 self.machine.held_buttons.push(edge.button);
-            }
-            if let Some((_, ts)) = self
-                .machine
-                .button_press_ms
-                .iter_mut()
-                .find(|(b, _)| *b == edge.button)
-            {
-                *ts = self.machine.now_ms;
-            } else {
-                self.machine
+                self.machine.button_press_seq = self.machine.button_press_seq.wrapping_add(1);
+                let seq = self.machine.button_press_seq;
+                if let Some((_, ts, press_seq)) = self
+                    .machine
                     .button_press_ms
-                    .push((edge.button, self.machine.now_ms));
+                    .iter_mut()
+                    .find(|(b, _, _)| *b == edge.button)
+                {
+                    *ts = self.machine.now_ms;
+                    *press_seq = seq;
+                } else {
+                    self.machine
+                        .button_press_ms
+                        .push((edge.button, self.machine.now_ms, seq));
+                }
             }
         } else {
             self.machine

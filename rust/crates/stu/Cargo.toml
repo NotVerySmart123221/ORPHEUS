@@ -1,0 +1,15 @@
+[package]
+name = "orpheus-stu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure-Rust Overwatch 1.74.0.0.104319 STUv2 structured data reader"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+orpheus-casc = { path = "../casc" }
+roxmltree = "0.20"

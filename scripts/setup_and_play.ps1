@@ -55,6 +55,42 @@ $OrpheusAppDir = Join-Path $LocalAppData "ORPHEUS"
 $GamePathFile = Join-Path $OrpheusAppDir "game_path.txt"
 $RelayPathFile = Join-Path $OrpheusAppDir "relay_path.txt"
 
+function Ensure-ToolPath {
+    param([string]$CommandName, [string[]]$CandidateDirs)
+    if (Get-Command $CommandName -ErrorAction SilentlyContinue) { return }
+    foreach ($Dir in $CandidateDirs) {
+        if ([string]::IsNullOrWhiteSpace($Dir)) { continue }
+        $Exe = Join-Path $Dir "$CommandName.exe"
+        if (Test-Path -LiteralPath $Exe -PathType Leaf) {
+            $env:PATH = "$Dir;$env:PATH"
+            return
+        }
+    }
+}
+
+$CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+$GitCandidates = @()
+$GhDesktopRoot = Join-Path $LocalAppData "GitHubDesktop"
+if (Test-Path -LiteralPath $GhDesktopRoot -PathType Container) {
+    $GitCandidates += Get-ChildItem -Path $GhDesktopRoot -Directory -Filter "app-*" -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        ForEach-Object { Join-Path $_.FullName "resources\app\git\cmd" }
+}
+$GitCandidates += @(
+    (Join-Path $env:ProgramFiles "Git\cmd"),
+    (Join-Path ${env:ProgramFiles(x86)} "Git\cmd")
+)
+$PythonCandidates = @()
+$PythonRoot = Join-Path $LocalAppData "Programs\Python"
+if (Test-Path -LiteralPath $PythonRoot -PathType Container) {
+    $PythonCandidates += Get-ChildItem -Path $PythonRoot -Directory -Filter "Python*" -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        ForEach-Object { $_.FullName }
+}
+Ensure-ToolPath -CommandName "cargo" -CandidateDirs @($CargoBin)
+Ensure-ToolPath -CommandName "git" -CandidateDirs $GitCandidates
+Ensure-ToolPath -CommandName "python" -CandidateDirs $PythonCandidates
+
 if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
     if (-not [string]::IsNullOrWhiteSpace($env:ORPHEUS_RUNTIME_DIR)) {
         $RuntimeDir = $env:ORPHEUS_RUNTIME_DIR
@@ -398,6 +434,39 @@ public static class OrpheusRelayInjector
 }
 '@
 
+function Resolve-OrpheusGameExecutable {
+    param([bool]$AllowDialog = $true)
+    if ($script:CachedResolvedGame) { return $script:CachedResolvedGame }
+    $Found = $null
+    if (-not [string]::IsNullOrWhiteSpace($GameExe)) {
+        $Found = Resolve-GameExecutable $GameExe
+        if (-not $Found) { throw "Overwatch.exe not found at: $GameExe" }
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:ORPHEUS_GAME_EXE)) {
+        $Found = Resolve-GameExecutable $env:ORPHEUS_GAME_EXE
+    } elseif (Test-Path -LiteralPath $GamePathFile -PathType Leaf) {
+        $SavedGame = (Get-Content -LiteralPath $GamePathFile -Raw).Trim()
+        $Found = Resolve-GameExecutable $SavedGame
+    }
+    if (-not $Found -and $AllowDialog) {
+        $Found = Pick-GameExecutableDialog
+    }
+    if ($Found) {
+        New-Item -ItemType Directory -Force -Path $OrpheusAppDir | Out-Null
+        Set-Content -LiteralPath $GamePathFile -Value $Found -Encoding UTF8
+        $script:CachedResolvedGame = $Found
+    }
+    return $Found
+}
+
+function Get-OverwatchInstallRoot {
+    param([string]$ExecutablePath)
+    $Parent = Split-Path $ExecutablePath -Parent
+    if ((Split-Path $Parent -Leaf) -ieq "_retail_") {
+        return Split-Path $Parent -Parent
+    }
+    return $Parent
+}
+
 Write-Host "=== ORPHEUS 1.74 Unified Launcher ===" -ForegroundColor Cyan
 Write-Host "Repo Root   : $RepoRoot"
 Write-Host "Runtime Dir : $RuntimeDir"
@@ -405,9 +474,97 @@ Write-Host "Save Dir    : $DataDir"
 
 Push-Location $RepoRoot
 try {
-    $NeedsPack = $Repack -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "data\schemas_174.json")))
-    if ($NeedsPack -and (-not [string]::IsNullOrWhiteSpace($SourceDir))) {
-        Write-Host "[1/5] Packing unified 1.74 runtime from local source: $SourceDir" -ForegroundColor Yellow
+    $script:CachedResolvedGame = $null
+    $ServerExe = Join-Path $RepoRoot "target\release\orpheus_server.exe"
+    $PackerExe = Join-Path $RepoRoot "target\release\prepare_server_runtime.exe"
+    $DeriveExe = Join-Path $RepoRoot "target\release\orpheus_derive.exe"
+    $NeedsServerBuild = -not (Test-Path -LiteralPath $ServerExe)
+    if ((-not $NoBuild) -and (-not $NeedsServerBuild)) {
+        $ServerStamp = (Get-Item -LiteralPath $ServerExe).LastWriteTimeUtc
+        $NewerSource = Get-ChildItem -Path @(
+            (Join-Path $RepoRoot "rust\src"),
+            (Join-Path $RepoRoot "rust\crates"),
+            (Join-Path $RepoRoot "Cargo.toml"),
+            (Join-Path $RepoRoot "Cargo.lock")
+        ) -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $ServerStamp } | Select-Object -First 1
+        if ($NewerSource) {
+            $NeedsServerBuild = $true
+        }
+    }
+
+    $NeedsPackFromSource = (-not [string]::IsNullOrWhiteSpace($SourceDir)) -and ($Repack -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "data\schemas_174.json"))))
+    $NeedsAutoRuntimeRefresh = $false
+    if ((-not $NeedsPackFromSource) -and [string]::IsNullOrWhiteSpace($SourceDir) -and (-not $ClientOnly)) {
+        if ($Repack -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "manifest.json") -PathType Leaf))) {
+            $NeedsAutoRuntimeRefresh = $true
+        } else {
+            $RuntimeScript = Join-Path $RepoRoot "scripts\runtime.py"
+            if (Get-Command python -ErrorAction SilentlyContinue) {
+                & python $RuntimeScript check --files-only $RuntimeDir *> $null
+                if ($LASTEXITCODE -ne 0) {
+                    $NeedsAutoRuntimeRefresh = $true
+                }
+            }
+        }
+    }
+
+    if ((-not $NoBuild) -and $NeedsServerBuild) {
+        $BuildBins = @("--bin", "orpheus_server")
+        if ($NeedsAutoRuntimeRefresh) {
+            $BuildBins += @("--bin", "prepare_server_runtime", "--bin", "orpheus_derive")
+        }
+        Write-Host "[1/5] Building release orpheus_server (inspector + lua-mods)..." -ForegroundColor Yellow
+        & cargo build --locked --release --features "inspector,lua-mods" @BuildBins
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE"
+        }
+    } elseif (-not (Test-Path -LiteralPath $ServerExe)) {
+        throw "Release binary not found at $ServerExe (re-run without -NoBuild to compile)."
+    } else {
+        Write-Host "[1/5] Using release binary: $ServerExe" -ForegroundColor Green
+    }
+
+    function Invoke-AutoRuntimeRefresh {
+        $GamePath = Resolve-OrpheusGameExecutable -AllowDialog:((-not $ServerOnly) -and (-not $PreflightOnly))
+        if (-not $GamePath) {
+            throw "Runtime pack at $RuntimeDir is missing or outdated, and no Overwatch 1.74 install path is configured. Re-run with -GameExe `"<OW1-install-directory>`"."
+        }
+        $InstallRoot = Get-OverwatchInstallRoot $GamePath
+        $MissingTools = @()
+        if (-not (Test-Path -LiteralPath $PackerExe -PathType Leaf)) { $MissingTools += @("--bin", "prepare_server_runtime") }
+        if (-not (Test-Path -LiteralPath $DeriveExe -PathType Leaf)) { $MissingTools += @("--bin", "orpheus_derive") }
+        if ((-not $NoBuild) -and ($MissingTools.Count -gt 0)) {
+            Write-Host "[2/5] Building release runtime tools..." -ForegroundColor Yellow
+            & cargo build --locked --release @MissingTools
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to build runtime tools (exit code $LASTEXITCODE)"
+            }
+        }
+        Write-Host "[2/5] Building or refreshing 1.74 runtime pack from: $InstallRoot" -ForegroundColor Yellow
+        $PrevServerBin = $env:ORPHEUS_SERVER_BIN
+        $PrevPackerBin = $env:ORPHEUS_PACKER_BIN
+        $PrevDeriveBin = $env:ORPHEUS_DERIVE_BIN
+        try {
+            $env:ORPHEUS_SERVER_BIN = $ServerExe
+            if (Test-Path -LiteralPath $PackerExe -PathType Leaf) {
+                $env:ORPHEUS_PACKER_BIN = $PackerExe
+            }
+            if (Test-Path -LiteralPath $DeriveExe -PathType Leaf) {
+                $env:ORPHEUS_DERIVE_BIN = $DeriveExe
+            }
+            & python (Join-Path $RepoRoot "scripts\runtime.py") build --refresh $InstallRoot --output $RuntimeDir
+            if ($LASTEXITCODE -ne 0) {
+                throw "Automatic runtime build/refresh failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            $env:ORPHEUS_SERVER_BIN = $PrevServerBin
+            $env:ORPHEUS_PACKER_BIN = $PrevPackerBin
+            $env:ORPHEUS_DERIVE_BIN = $PrevDeriveBin
+        }
+    }
+
+    if ($NeedsPackFromSource) {
+        Write-Host "[2/5] Packing unified 1.74 runtime from local source: $SourceDir" -ForegroundColor Yellow
         $PackArgs = @(
             "run", "--locked", "-p", "orpheus-runtime", "--bin", "prepare_server_runtime", "--",
             "--source", $SourceDir,
@@ -422,41 +579,24 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "prepare_server_runtime failed with exit code $LASTEXITCODE"
         }
+    } elseif ($NeedsAutoRuntimeRefresh) {
+        Invoke-AutoRuntimeRefresh
     } elseif (-not (Test-Path -LiteralPath $RuntimeDir)) {
         $BuildHintTarget = if (-not [string]::IsNullOrWhiteSpace($GameExe)) { "`"$GameExe`"" } else { "<OW1-install-directory>" }
         throw "Runtime directory not found: $RuntimeDir`nFrom the repository root, run:`n  python scripts/runtime.py build $BuildHintTarget`nFor an existing pack, pass -RuntimeDir <prepared-pack>."
     }
 
-    $ServerExe = Join-Path $RepoRoot "target\release\orpheus_server.exe"
-    $NeedsServerBuild = -not (Test-Path -LiteralPath $ServerExe)
-    if ((-not $NoBuild) -and (-not $NeedsServerBuild)) {
-        $ServerStamp = (Get-Item -LiteralPath $ServerExe).LastWriteTimeUtc
-        $NewerSource = Get-ChildItem -Path @(
-            (Join-Path $RepoRoot "rust\src"),
-            (Join-Path $RepoRoot "rust\crates"),
-            (Join-Path $RepoRoot "Cargo.toml"),
-            (Join-Path $RepoRoot "Cargo.lock")
-        ) -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $ServerStamp } | Select-Object -First 1
-        if ($NewerSource) {
-            $NeedsServerBuild = $true
-        }
-    }
-    if ((-not $NoBuild) -and $NeedsServerBuild) {
-        Write-Host "[2/5] Building release orpheus_server (inspector + lua-mods)..." -ForegroundColor Yellow
-        & cargo build --locked --release --features "inspector,lua-mods" --bin orpheus_server
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build failed with exit code $LASTEXITCODE"
-        }
-    } elseif (-not (Test-Path -LiteralPath $ServerExe)) {
-        throw "Release binary not found at $ServerExe (re-run without -NoBuild to compile)."
-    } else {
-        Write-Host "[2/5] Using release binary: $ServerExe" -ForegroundColor Green
-    }
-
     Write-Host "[3/5] Running unified runtime preflight (--check-runtime)..." -ForegroundColor Yellow
     & $ServerExe --check-runtime --runtime $RuntimeDir
     if ($LASTEXITCODE -ne 0) {
-        throw "Runtime preflight failed with exit code $LASTEXITCODE"
+        if ([string]::IsNullOrWhiteSpace($SourceDir) -and (-not $ClientOnly) -and (-not $NeedsAutoRuntimeRefresh)) {
+            Write-Host "[3/5] Runtime preflight rejected existing pack; attempting automatic refresh..." -ForegroundColor Yellow
+            Invoke-AutoRuntimeRefresh
+            & $ServerExe --check-runtime --runtime $RuntimeDir
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "Runtime preflight failed with exit code $LASTEXITCODE"
+        }
     }
 
     if ($PreflightOnly) {
@@ -501,21 +641,7 @@ try {
     }
 
     # Resolve local Overwatch.exe and owwfd_relay.dll
-    $ResolvedGame = $null
-    if (-not [string]::IsNullOrWhiteSpace($GameExe)) {
-        $ResolvedGame = Resolve-GameExecutable $GameExe
-        if (-not $ResolvedGame) { throw "Overwatch.exe not found at: $GameExe" }
-    } elseif (-not [string]::IsNullOrWhiteSpace($env:ORPHEUS_GAME_EXE)) {
-        $ResolvedGame = Resolve-GameExecutable $env:ORPHEUS_GAME_EXE
-    } elseif (Test-Path -LiteralPath $GamePathFile -PathType Leaf) {
-        $SavedGame = (Get-Content -LiteralPath $GamePathFile -Raw).Trim()
-        $ResolvedGame = Resolve-GameExecutable $SavedGame
-    }
-    if (-not $ResolvedGame) {
-        $ResolvedGame = Pick-GameExecutableDialog
-    }
-    New-Item -ItemType Directory -Force -Path $OrpheusAppDir | Out-Null
-    Set-Content -LiteralPath $GamePathFile -Value $ResolvedGame -Encoding UTF8
+    $ResolvedGame = Resolve-OrpheusGameExecutable -AllowDialog:$true
 
     $ResolvedRelay = Resolve-OrBuildRelayDll -ExplicitRelay $RelayDll
     $DetectedLocale = Detect-TankLocale -GameExePath $ResolvedGame -Requested $Locale

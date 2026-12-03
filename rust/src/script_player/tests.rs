@@ -5708,7 +5708,10 @@ fn prepared_all_32_heroes_compile_start_and_step_cleanly() {
         let encoder = player.encoder();
         match encoder.project(snapshot, View::Owner) {
             Ok(projected) => {
-                if matches!(hero.name.as_str(), "Hanzo" | "Baptiste" | "Zarya") {
+                if matches!(
+                    hero.guid,
+                    0x02e0_0000_0000_0005 | 0x02e0_0000_0000_0221 | 0x02e0_0000_0000_0068
+                ) {
                     match projected
                         .variables
                         .values

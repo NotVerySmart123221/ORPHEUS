@@ -1055,6 +1055,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-assets"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "orpheus-casc",
+ "orpheus-stu",
+ "prost-reflect",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "orpheus-casc"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "flate2",
+ "sha1",
+ "tempfile",
+]
+
+[[package]]
 name = "orpheus-collision"
 version = "0.0.0"
 dependencies = [
@@ -1095,6 +1119,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "orpheus-stu"
+version = "0.0.0"
+dependencies = [
+ "orpheus-casc",
+ "roxmltree",
 ]
 
 [[package]]
