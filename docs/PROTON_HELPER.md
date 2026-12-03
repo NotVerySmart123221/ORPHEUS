@@ -93,7 +93,7 @@ Place `owwfd_inject.exe` outside version control and pass its path with `--injec
 | `--creation-time <u64>` | Inject mode | Exact Windows `FILETIME` creation timestamp from `--list`. |
 | `--game-exe <win-path>` | Inject mode | Expected full Windows executable path from `--list`. |
 | `--exe-name <name>` | Optional (default `Overwatch.exe`) | Process name filter for `--list` and Linux PID scan. |
-| `--timeout <secs>` | Optional (default `30.0`) | Positive finite timeout for the Wine helper subprocess. |
+| `--timeout <secs>` | Optional (default `30.0`) | Positive decimal loader wait in seconds, rounded up to milliseconds (maximum `4294967.294`); scientific notation exponents must fit a signed 32-bit integer. The Wine subprocess wait deadline includes a two-second grace period. The wait deadline also applies to `--list`, but does not bound output collection if a descendant inherits a pipe. |
 | `--start-worker` | Optional | Also start exported `worker()` via remote thread after `LoadLibraryW`. |
 
 ### Exit codes
@@ -101,7 +101,9 @@ Place `owwfd_inject.exe` outside version control and pass its path with `--injec
 - `0`: `--list` succeeded with all candidates readable, or DLL loaded into the bound process.
 - `1`: Runtime resolution, process binding, or DLL load failed (or `--list` found no matches / unreadable candidates).
 - `2`: Invalid or missing CLI arguments.
-- `3`: Helper timed out or thread wait failed after `CreateRemoteThread` (**outcome unknown**; remote path buffer is retained until process exit and `wineserver` is left untouched).
+- `3`: Injection outcome unknown after the Wine subprocess times out, terminates without an exit code, or cannot be waited for, or after the helper reports a remote thread wait failure. Do not retry automatically. The helper retains the remote path buffer on loader wait failure; the host leaves the existing Wine session and `wineserver` untouched. A `--list` timeout or wait failure exits `1` instead.
+
+Other Wine/helper exit codes are passed through when available. After the subprocess exits, output collection can still block if a descendant keeps stdout or stderr open; the wait deadline does not cover this case.
 
 ## Isolated Wine verification (no game or user prefix)
 

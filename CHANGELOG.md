@@ -4,6 +4,9 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Align Proton helper CLI error codes and forward the requested loader timeout,
+  allowing a two-second grace period before the outer Wine subprocess deadline.
+
 - Add `orpheus_server --host <ipv4>` to opt in to a specific private LAN
   address. The loopback default and loopback-only inspector are unchanged.
   Match referrals advertise the actual bound UDP endpoint.
