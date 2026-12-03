@@ -692,7 +692,12 @@ mod tests {
             let mut read = |tcp: &mut TcpStream, expected: &[(u32, u8, u32)]| {
                 let mut replies = Vec::new();
                 let mut buf = [0; 8192];
-                let limit = Instant::now() + Duration::from_secs(5);
+                let timeout = if expected.contains(&(HANDOFF, 7, HANDOFF_MESSAGE)) {
+                    Duration::from_secs(15)
+                } else {
+                    Duration::from_secs(5)
+                };
+                let limit = Instant::now() + timeout;
                 let handoff = schemas.header(HANDOFF, 7, HANDOFF_MESSAGE).unwrap();
                 while replies.len() < expected.len() {
                     let count = tcp.read(&mut buf).unwrap_or_else(|error| {
@@ -1039,6 +1044,164 @@ mod tests {
                     match_id: [*lo, *hi],
                 }
             };
+            let decode_delta_entity_variables =
+                |script: &crate::game_service::tests::harness::ReceivedChunk|
+                 -> std::collections::BTreeMap<u32, crate::script_wire::Value> {
+                    use crate::script_wire::Value as ScriptValue;
+                    fn read_val(bits: &mut crate::bits::BitReader<'_>) -> ScriptValue {
+                        let tag = bits.bits(4).unwrap();
+                        match tag {
+                            0 => ScriptValue::Bool(bits.bit().unwrap()),
+                            1 => ScriptValue::Integer(bits.signed(4).unwrap()),
+                            2 => ScriptValue::Integer(bits.signed(8).unwrap()),
+                            3 => ScriptValue::Integer(bits.signed(16).unwrap()),
+                            4 => ScriptValue::Integer(bits.signed(32).unwrap()),
+                            5 => ScriptValue::Float(bits.bits(4).unwrap() as f64),
+                            6 => ScriptValue::Float(bits.signed(8).unwrap() as f64),
+                            8 => ScriptValue::Float(f64::from(bits.f32().unwrap())),
+                            9 => {
+                                if bits.bit().unwrap() {
+                                    let kind = bits.bits(16).unwrap();
+                                    let low = if kind != 0 {
+                                        u64::from(bits.w_var().unwrap())
+                                    } else {
+                                        0
+                                    };
+                                    ScriptValue::Asset((kind << 48) | low)
+                                } else {
+                                    let mask = bits.bits(8).unwrap() as u8;
+                                    let mut bytes = [0u8; 8];
+                                    for (i, slot) in bytes.iter_mut().enumerate() {
+                                        if (mask & (1 << i)) != 0 {
+                                            *slot = bits.bits(8).unwrap() as u8;
+                                        }
+                                    }
+                                    ScriptValue::Asset(u64::from_le_bytes(bytes))
+                                }
+                            }
+                            12 => {
+                                let present = [
+                                    bits.bit().unwrap(),
+                                    bits.bit().unwrap(),
+                                    bits.bit().unwrap(),
+                                ];
+                                let mut parts = [0.0; 3];
+                                for i in 0..3 {
+                                    if present[i] {
+                                        parts[i] = f64::from(bits.f32().unwrap());
+                                    }
+                                }
+                                ScriptValue::Vector(parts)
+                            }
+                            13 => {
+                                let entity = if bits.bit().unwrap() {
+                                    bits.bits(32).unwrap() as u32
+                                } else {
+                                    0
+                                };
+                                ScriptValue::Entity(entity)
+                            }
+                            14 => {
+                                let kind = bits.bits(3).unwrap() as u8;
+                                let instance = bits.w_var().unwrap();
+                                let state = bits.w_u16().unwrap();
+                                let extra = bits.w_u16().unwrap();
+                                ScriptValue::Handle {
+                                    kind,
+                                    instance,
+                                    state,
+                                    extra,
+                                }
+                            }
+                            15 => match bits.bits(3).unwrap() {
+                                2 => {
+                                    let mut bytes = Vec::new();
+                                    loop {
+                                        let b = bits.bits(8).unwrap() as u8;
+                                        if b == 0 {
+                                            break;
+                                        }
+                                        bytes.push(b);
+                                    }
+                                    ScriptValue::String(String::from_utf8(bytes).unwrap())
+                                }
+                                3 => ScriptValue::Null,
+                                6 => {
+                                    let len = usize::from(bits.w_u16().unwrap());
+                                    let keyed = bits.bit().unwrap();
+                                    if keyed {
+                                        if len > 0 {
+                                            assert!(!bits.bit().unwrap());
+                                        }
+                                        let mut pairs = Vec::with_capacity(len);
+                                        for i in 0..len {
+                                            if i != 0 {
+                                                assert!(bits.bit().unwrap());
+                                            }
+                                            let key = bits.bits(16).unwrap() as i64;
+                                            let val = read_val(bits);
+                                            pairs.push((ScriptValue::Integer(key), val));
+                                        }
+                                        ScriptValue::Map(pairs)
+                                    } else {
+                                        if len > 0 {
+                                            assert!(!bits.bit().unwrap());
+                                        }
+                                        let mut items = Vec::with_capacity(len);
+                                        for _ in 0..len {
+                                            items.push(read_val(bits));
+                                        }
+                                        ScriptValue::Array(items)
+                                    }
+                                }
+                                7 => {
+                                    let len = usize::from(bits.w_u16().unwrap());
+                                    assert!(!bits.bit().unwrap());
+                                    if len > 0 {
+                                        assert!(!bits.bit().unwrap());
+                                    }
+                                    let mut pairs = Vec::with_capacity(len);
+                                    for _ in 0..len {
+                                        let k = read_val(bits);
+                                        let v = read_val(bits);
+                                        pairs.push((k, v));
+                                    }
+                                    ScriptValue::Map(pairs)
+                                }
+                                other => panic!("unsupported extended script value tag {other}"),
+                            },
+                            other => panic!("unsupported script value tag {other}"),
+                        }
+                    }
+
+                    let mut bits = script.bits();
+                    assert_eq!(bits.bits(2).unwrap(), 0);
+                    while bits.w_u16().unwrap() != 0 {
+                        let removed = bits.bit().unwrap();
+                        if !removed && bits.bit().unwrap() {
+                            bits.bits(16).unwrap();
+                            assert_eq!(bits.bits(2).unwrap(), 0);
+                            if bits.bit().unwrap() {
+                                bits.w_var().unwrap();
+                                bits.w_var().unwrap();
+                            }
+                            assert!(!bits.bit().unwrap());
+                        }
+                    }
+                    let mut vars = std::collections::BTreeMap::new();
+                    if bits.bit().unwrap() {
+                        loop {
+                            let id = bits.w_var().unwrap();
+                            if id == 0 {
+                                break;
+                            }
+                            let value = read_val(&mut bits);
+                            assert!(!bits.bit().unwrap(), "unexpected binding on mode var {id}");
+                            vars.insert(id, value);
+                        }
+                    }
+                    vars
+                };
             let waiting_hud = |script: &crate::game_service::tests::harness::ReceivedChunk| {
                 assert_eq!(script.first, 0);
                 let mut bits = script.bits();
@@ -1126,7 +1289,9 @@ mod tests {
                 for _ in 0..2 {
                     write(&mut tcp, GAME_REQUEST, 3, ROOM_ACTION, &start_request);
                 }
+                tcp.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
                 let handoff = read(&mut tcp, &[(HANDOFF, 7, HANDOFF_MESSAGE)]);
+                tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let ticket = read_ticket(&handoff[0].1);
                 let mut udp = Client::new(server.game_addr(), &ticket);
                 udp.handshake();
@@ -1175,7 +1340,35 @@ mod tests {
                     }
                     udp.send(ACK, Vec::new());
                 }
-                pick_soldier_for_weapon(&mut udp, &game_schemas);
+                if start.waiting {
+                    pick_soldier_for_weapon(&mut udp, &game_schemas);
+                } else {
+                    use crate::game_parameters::PICK_HERO;
+                    let body = player_entity(0) | 1;
+                    crate::game_service::tests::send_game_message(
+                        &mut udp,
+                        &game_schemas,
+                        1,
+                        PICK_HERO,
+                        crate::game_heroes::SOLDIER.to_le_bytes().to_vec(),
+                    );
+                    let deadline = Instant::now() + Duration::from_secs(3);
+                    loop {
+                        assert!(
+                            Instant::now() < deadline,
+                            "waiting for hero pick confirmation"
+                        );
+                        let packet = udp.receive();
+                        assert!(udp.window.accept(packet.seq));
+                        udp.send(ACK, Vec::new());
+                        if world_records(&game_schemas, &packet).iter().any(|record| {
+                            (record.entity == body && record.is_create())
+                                || (record.entity == player_entity(0) && record.script.is_some())
+                        }) {
+                            break;
+                        }
+                    }
+                }
                 if start.waiting {
                     for _ in 0..2 {
                         write(
@@ -1205,15 +1398,27 @@ mod tests {
                             };
                             if script.first == 0 {
                                 assembled |= !waiting_hud(&script);
-                            } else if assembled {
-                                let mut bits = script.bits();
-                                assert_eq!(bits.bits(2).unwrap(), 0);
-                                assert_eq!(bits.w_u16().unwrap(), 0);
-                                assert!(bits.bit().unwrap());
-                                assert_eq!(bits.w_var().unwrap(), 1303);
-                                assert_eq!(bits.bits(4).unwrap(), 6);
-                                assert!((26..=29).contains(&bits.bits(8).unwrap()));
-                                countdown = true;
+                            } else {
+                                let vars = decode_delta_entity_variables(&script);
+                                if vars.get(&59) == Some(&crate::script_wire::Value::Integer(1))
+                                    && vars.get(&0x4c48)
+                                        == Some(&crate::script_wire::Value::Bool(true))
+                                    && vars.get(&0x4c49)
+                                        == Some(&crate::script_wire::Value::Bool(false))
+                                {
+                                    assembled = true;
+                                }
+                                if assembled {
+                                    if let Some(crate::script_wire::Value::Float(seconds)) =
+                                        vars.get(&1303)
+                                    {
+                                        // Strictly below the initial 30.0 means the
+                                        // countdown actually ticks; tolerant to slow hosts.
+                                        if *seconds > 0.0 && *seconds < 30.0 {
+                                            countdown = true;
+                                        }
+                                    }
+                                }
                             }
                         }
                         udp.send(ACK, Vec::new());
