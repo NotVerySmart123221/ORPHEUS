@@ -73,6 +73,8 @@ All you need is your own local **Overwatch 1 (build 1.74.0.0.104319)** installat
 
 The builder also exports placements, mode filters, spawn points, and collision caches for every retail map variant with authored modes. Escort, Hybrid, Assault, and Control also get their objective and spawn-room data.
 
+> **Linux / Steam Proton (manual developer workflow):** see [docs/PROTON_HELPER.md](docs/PROTON_HELPER.md) for building `orpheus_proton`, `owwfd_inject.exe`, and `owwfd_relay.dll` with MinGW-w64 and injecting manually.
+
 ### Prerequisites
 
 Install the following once (everything works in built-in **Windows PowerShell 5.1**; PowerShell 7 is not required):
