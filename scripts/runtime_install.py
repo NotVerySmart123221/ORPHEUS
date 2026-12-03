@@ -386,6 +386,8 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
             if not (data / name).is_file():
                 use(enriched / name)
     if not (data / "retail_templates.json").is_file():
+        if not (data / "extracted_maps.json").is_file():
+            raise ValueError("Cannot synthesize lobby templates without data/extracted_maps.json")
         from runtime_lobby_templates import write_lobby_templates
         count = write_lobby_templates(
             data / "schemas_174.json",

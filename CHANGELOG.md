@@ -4,6 +4,10 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Emit `CUSTOM_GAMES:23301` (`21286B49:23301`) selectable custom-game map lists
+  from `extracted_maps.json` and populate unlock store `+0x16` lootbox category
+  IDs from `LootBoxType` (`Base`..`Anniversary`/`Internal`, `-1` for non-lootbox
+  unlocks) in `scripts/runtime_lobby_templates.py`.
 - Add `orpheus_server --host <ipv4>` to opt in to a specific private LAN
   address. The loopback default and loopback-only inspector are unchanged.
   Match referrals advertise the actual bound UDP endpoint.
