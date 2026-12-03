@@ -7,11 +7,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arcade_cards;
 pub mod cache;
 pub mod client;
+pub mod guid_names;
+pub mod heroes;
 mod install;
+pub mod lists;
 pub mod resource_keys;
 pub mod status_scripts;
+pub mod voice;
 
 use std::{
     fmt, fs, io,
@@ -32,6 +37,23 @@ impl Output {
     pub fn json(path: impl Into<String>, value: &serde_json::Value) -> Self {
         let mut bytes = serde_json::to_vec_pretty(value).expect("JSON values serialize");
         bytes.push(b'\n');
+        Self {
+            path: path.into(),
+            bytes,
+        }
+    }
+
+    pub fn json_typed<T: serde::Serialize>(path: impl Into<String>, value: &T) -> Self {
+        let mut bytes = serde_json::to_vec_pretty(value).expect("typed JSON values serialize");
+        bytes.push(b'\n');
+        Self {
+            path: path.into(),
+            bytes,
+        }
+    }
+
+    pub fn json_compact<T: serde::Serialize>(path: impl Into<String>, value: &T) -> Self {
+        let bytes = serde_json::to_vec(value).expect("typed JSON values serialize");
         Self {
             path: path.into(),
             bytes,
@@ -87,6 +109,22 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "status_scripts",
         derive: status_scripts::derive,
+    },
+    Derivation {
+        name: "lists",
+        derive: lists::derive,
+    },
+    Derivation {
+        name: "arcade_cards",
+        derive: arcade_cards::derive,
+    },
+    Derivation {
+        name: "heroes",
+        derive: heroes::derive,
+    },
+    Derivation {
+        name: "voice",
+        derive: voice::derive,
     },
 ];
 

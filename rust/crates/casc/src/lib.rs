@@ -174,6 +174,14 @@ impl Storage {
         blte::decode(&record[30..], &self.keys)
     }
 
+    /// Whether this content key is mapped to a locally stored encoding key.
+    pub fn has_ckey(&self, ckey: &[u8; 16]) -> bool {
+        self.encoding
+            .find(ckey)
+            .and_then(|ekey| self.index.find(&ekey))
+            .is_some()
+    }
+
     /// The file with this content key, checked against it.
     pub fn read_ckey(&self, ckey: &[u8; 16]) -> Result<Vec<u8>> {
         let ekey = self.encoding.find(ckey).ok_or_else(|| {
@@ -193,6 +201,8 @@ pub struct Game {
     storage: Storage,
     /// The text, speech and root manifests, searched in that order as TACTLib does.
     manifests: Vec<Vec<Asset>>,
+    /// The RDEV resource graph (`.trg`) filename and content key, if present.
+    trg: Option<(String, [u8; 16])>,
     bundled: BundleTable,
     unreadable: Vec<(u64, Error)>,
 }
@@ -200,50 +210,122 @@ pub struct Game {
 impl Game {
     /// Open the install with the text and speech manifests of `locale`.
     pub fn open(install: &Path, locale: &str) -> Result<Game> {
-        let storage = Storage::open(install)?;
-        Self::open_with_storage(storage, locale)
+        Self::open_locales(install, locale, locale)
     }
 
-    /// Open the install using `enUS` if installed, else the first installed locale.
+    /// Open the install with separate text and speech manifest locales.
+    pub fn open_locales(install: &Path, text_locale: &str, speech_locale: &str) -> Result<Game> {
+        let storage = Storage::open(install)?;
+        let entries = root_entries(&storage)?;
+        Self::open_with_storage(storage, &entries, text_locale, speech_locale)
+    }
+
+    /// Open the install using the best readable local `(text, speech)` manifests
+    /// matching `preferred_text` and `preferred_speech`.
+    pub fn open_resolved(
+        install: &Path,
+        preferred_text: &str,
+        preferred_speech: &str,
+    ) -> Result<(Game, String, String)> {
+        let storage = Storage::open(install)?;
+        let entries = root_entries(&storage)?;
+        let (text, speech) =
+            find_readable_locales(&storage, &entries, preferred_text, preferred_speech);
+        let text = text.unwrap_or_else(|| preferred_text.to_owned());
+        let speech = speech.unwrap_or_else(|| preferred_speech.to_owned());
+        let game = Self::open_with_storage(storage, &entries, &text, &speech)?;
+        Ok((game, text, speech))
+    }
+
+    /// Open the install using `enUS` if locally readable, otherwise the first readable locale.
     pub fn open_any_locale(install: &Path) -> Result<Game> {
-        let storage = Storage::open(install)?;
-        let locales = storage.info().installed_locales();
-        let chosen = if locales.iter().any(|tag| tag == "enUS") {
-            "enUS".to_owned()
-        } else {
-            locales
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| "enUS".to_owned())
-        };
-        Self::open_with_storage(storage, &chosen)
+        let (game, _, _) = Self::open_resolved(install, "enUS", "enUS")?;
+        Ok(game)
     }
 
-    fn open_with_storage(storage: Storage, locale: &str) -> Result<Game> {
-        let root = storage
-            .build_config
-            .values("root")
-            .and_then(|values| values.first())
-            .and_then(|text| hex_key(text))
-            .ok_or_else(|| format("the build config has no root key"))?;
-        let root = storage.read_ckey(&root)?;
-        let root = std::str::from_utf8(&root).map_err(|_| format("the root file is not text"))?;
-        let (mut text, mut speech, mut base) = (None, None, None);
-        for entry in manifest::root_entries(root)? {
-            let file = Path::new(&entry.name)
+    /// Readable `(text_locales, speech_locales)` present in this storage.
+    pub fn available_locales(storage: &Storage) -> Result<(Vec<String>, Vec<String>)> {
+        let entries = root_entries(storage)?;
+        let collect = |kind: &str| {
+            let mut tags: Vec<String> = entries
+                .iter()
+                .filter_map(|entry| {
+                    let file = Path::new(&entry.name).file_name()?.to_str()?;
+                    let stem = file.strip_suffix(".cmf")?;
+                    let mut tokens = stem.split('_');
+                    if !tokens.clone().any(|tok| tok == REGION) || !tokens.any(|tok| tok == kind) {
+                        return None;
+                    }
+                    let tag = manifest::locale(stem)?;
+                    storage.has_ckey(&entry.ckey).then(|| tag.to_owned())
+                })
+                .collect();
+            tags.sort();
+            tags.dedup();
+            tags
+        };
+        Ok((collect("text"), collect("speech")))
+    }
+
+    /// Choose the best readable `(text, speech)` locale pair from this storage.
+    pub fn resolve_locales(
+        storage: &Storage,
+        preferred_text: &str,
+        preferred_speech: &str,
+    ) -> Result<(String, String)> {
+        let entries = root_entries(storage)?;
+        let (text, speech) =
+            find_readable_locales(storage, &entries, preferred_text, preferred_speech);
+        let text = text.ok_or_else(|| {
+            Error::NotFound("no readable local text manifest in this installation".into())
+        })?;
+        let speech = speech.ok_or_else(|| {
+            Error::NotFound("no readable local speech manifest in this installation".into())
+        })?;
+        Ok((text, speech))
+    }
+
+    fn open_with_storage(
+        storage: Storage,
+        entries: &[manifest::RootEntry],
+        text_locale: &str,
+        speech_locale: &str,
+    ) -> Result<Game> {
+        let (mut text, mut speech, mut base, mut trg) = (None, None, None, None);
+        for entry in entries {
+            let Some(file) = Path::new(&entry.name)
                 .file_name()
-                .and_then(|name| name.to_str());
-            let Some(file) = file.filter(|file| file.ends_with(".cmf") && file.contains(REGION))
+                .and_then(|name| name.to_str())
             else {
                 continue;
             };
-            let stem = file.trim_end_matches(".cmf");
-            if manifest::locale(stem).is_some_and(|tag| tag != locale) {
+            if let Some(stem) = file.strip_suffix(".trg") {
+                if stem.contains(REGION) {
+                    trg = Some((file.to_owned(), entry.ckey));
+                }
                 continue;
             }
-            let slot = if stem.contains("speech") {
+            let Some(stem) = file
+                .strip_suffix(".cmf")
+                .filter(|stem| stem.contains(REGION))
+            else {
+                continue;
+            };
+            let is_speech = stem.contains("speech");
+            let is_text = stem.contains("text");
+            if let Some(tag) = manifest::locale(stem) {
+                let wanted = if is_speech {
+                    speech_locale
+                } else {
+                    text_locale
+                };
+                if tag != wanted {
+                    continue;
+                }
+            }
+            let slot = if is_speech {
                 &mut speech
-            } else if stem.contains("text") {
+            } else if is_text {
                 &mut text
             } else {
                 &mut base
@@ -257,11 +339,21 @@ impl Game {
         let mut game = Game {
             storage,
             manifests,
+            trg,
             bundled: HashMap::new(),
             unreadable: Vec::new(),
         };
         (game.bundled, game.unreadable) = game.bundle_table()?;
         Ok(game)
+    }
+
+    /// Skin override table (`skin_guid -> [(src_guid, dst_guid)]`) from the RDEV `.trg`.
+    pub fn skin_overrides(&self) -> Result<BTreeMap<u64, Vec<(u64, u64)>>> {
+        let (name, ckey) = self.trg.as_ref().ok_or_else(|| {
+            Error::NotFound(format!("the install has no {REGION} resource graph"))
+        })?;
+        let data = self.storage.read_ckey(ckey)?;
+        manifest::resource_graph_skins(&data, name)
     }
 
     pub fn storage(&self) -> &Storage {
@@ -367,6 +459,65 @@ impl Game {
         }
         Ok((table, unreadable))
     }
+}
+
+fn root_entries(storage: &Storage) -> Result<Vec<manifest::RootEntry>> {
+    let root = storage
+        .build_config
+        .values("root")
+        .and_then(|values| values.first())
+        .and_then(|text| hex_key(text))
+        .ok_or_else(|| format("the build config has no root key"))?;
+    let root = storage.read_ckey(&root)?;
+    let root = std::str::from_utf8(&root).map_err(|_| format("the root file is not text"))?;
+    manifest::root_entries(root)
+}
+
+fn find_readable_locales(
+    storage: &Storage,
+    entries: &[manifest::RootEntry],
+    preferred_text: &str,
+    preferred_speech: &str,
+) -> (Option<String>, Option<String>) {
+    let pick = |kind: &str, preferred: &str| -> Option<String> {
+        let mut candidates: Vec<(&str, [u8; 16])> = entries
+            .iter()
+            .filter_map(|entry| {
+                let file = Path::new(&entry.name).file_name()?.to_str()?;
+                let stem = file.strip_suffix(".cmf")?;
+                let has_region = stem.split('_').any(|tok| tok == REGION);
+                let has_kind = stem.split('_').any(|tok| tok == kind);
+                if !has_region || !has_kind {
+                    return None;
+                }
+                let tag = manifest::locale(stem)?;
+                Some((tag, entry.ckey))
+            })
+            .collect();
+        let rank = |tag: &str| -> u8 {
+            if tag.eq_ignore_ascii_case(preferred) {
+                0
+            } else if preferred.len() >= 2
+                && tag.len() >= 2
+                && tag[..2].eq_ignore_ascii_case(&preferred[..2])
+            {
+                1
+            } else {
+                2
+            }
+        };
+        candidates.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+        for (tag, ckey) in candidates {
+            if storage.has_ckey(&ckey) && storage.read_ckey(&ckey).is_ok_and(|b| !b.is_empty()) {
+                return Some(tag.to_owned());
+            }
+        }
+        None
+    };
+    (
+        pick("text", preferred_text),
+        pick("speech", preferred_speech),
+    )
 }
 
 /// The archives `data.NNN` by number, with their sizes.

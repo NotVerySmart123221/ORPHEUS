@@ -3,7 +3,10 @@
 
 use std::{fs, path::PathBuf};
 
-use orpheus_assets::{Difference, Install, build, client, diff, resource_keys, status_scripts};
+use orpheus_assets::{
+    Difference, Install, arcade_cards, build, client, diff, heroes, lists, resource_keys,
+    status_scripts, voice,
+};
 use prost_reflect::DescriptorPool;
 
 fn env_path(key: &str) -> PathBuf {
@@ -22,14 +25,21 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
 
     let install = Install::open_any_locale(&game_dir).unwrap();
     let written = build(&install, temp.path()).unwrap();
-    assert_eq!(written.len(), 6);
+    assert_eq!(written.len(), 15);
 
-    // Exact byte/JSON-value oracle parity for PE schemas, lobby signing key, and 053 status scripts.
+    // Exact byte/JSON-value oracle parity across all 11 directly matching files.
     for relative in [
         client::LOBBY_SCHEMAS,
         client::GAME_SCHEMAS,
         client::LOBBY_STATE_BLOB_KEY,
         status_scripts::STATUS_SCRIPTS,
+        lists::EXTRACTED_HEROES,
+        lists::EXTRACTED_GENERAL_UNLOCKS,
+        arcade_cards::ARCADE_CARDS,
+        heroes::GAME_HEROES,
+        heroes::GAME_STATS,
+        voice::PLAYER_VOICE,
+        voice::VOICE_EFFECTS,
     ] {
         let output = orpheus_assets::Output {
             path: relative.into(),
@@ -41,6 +51,60 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
             "oracle mismatch for {relative}"
         );
     }
+
+    // `orpheus-casc` decrypts TACTLib's static [1.74] Salsa20 key (0x28B8_EBB4_62B8_3EEA),
+    // which DataTool `--skip-keys` skipped when producing the oracle pack. Verify the exact
+    // 2 bonus maps and 1 bonus OWL skin are present and every remaining entry matches 100%.
+    let mut maps_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join(lists::EXTRACTED_MAPS)).unwrap())
+            .unwrap();
+    let maps_obj = maps_val.as_object_mut().unwrap();
+    for bonus in ["000000000EEE.09F", "000000000F14.09F"] {
+        assert!(
+            maps_obj.remove(bonus).is_some(),
+            "expected static-key-decrypted map {bonus}"
+        );
+    }
+    assert_eq!(
+        diff(
+            &orpheus_assets::Output::json(lists::EXTRACTED_MAPS, &maps_val),
+            &oracle_dir
+        )
+        .unwrap(),
+        Difference::Same,
+        "oracle mismatch for {}",
+        lists::EXTRACTED_MAPS
+    );
+
+    let mut items_val: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join(lists::EXTRACTED_ITEMS)).unwrap())
+            .unwrap();
+    let mut removed_bonus_skin = false;
+    for prog in items_val.as_object_mut().unwrap().values_mut() {
+        if let Some(other) = prog.get_mut("OtherUnlocks").and_then(|v| v.as_array_mut()) {
+            let before = other.len();
+            other.retain(|entry| {
+                entry.get("GUID").and_then(|g| g.as_str()) != Some("000000005058.0A5")
+            });
+            if other.len() < before {
+                removed_bonus_skin = true;
+            }
+        }
+    }
+    assert!(
+        removed_bonus_skin,
+        "expected static-key-decrypted OWL skin 000000005058.0A5"
+    );
+    assert_eq!(
+        diff(
+            &orpheus_assets::Output::json(lists::EXTRACTED_ITEMS, &items_val),
+            &oracle_dir
+        )
+        .unwrap(),
+        Difference::Same,
+        "oracle mismatch for {}",
+        lists::EXTRACTED_ITEMS
+    );
 
     // Verify Battle.net FileDescriptorSet decodes cleanly and exposes all messages used by bnet_protocol.rs.
     let descriptors = fs::read(temp.path().join(client::BNET_DESCRIPTORS)).unwrap();

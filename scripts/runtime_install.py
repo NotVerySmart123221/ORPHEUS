@@ -114,11 +114,12 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         prepare_client_gameplay as gameplay,
         prepare_junkenstein_runtime,
     )
-    from tools.prepare_client_catalogs import prepare_catalogs, run_data_tool
+    from tools.prepare_client_catalogs import run_data_tool
 
     selected = {PRACTICE_RANGE.map_guid, JUNKENSTEIN_MAP}
     data = view / "data"
-    core = set(gameplay.XML_TYPES) - {GRAPH, "game_queues_174.json"}
+    rust_tables = {"arcade_cards_174.json", "game_heroes_174.json", "game_stats_174.json"}
+    core = set(gameplay.XML_TYPES) - {GRAPH, "game_queues_174.json", *rust_tables}
     missing_core = {name for name in core if not (data / name).is_file()}
     need_queues = not (data / "game_queues_174.json").is_file()
     need_resource_keys = not (data / "resource_keys_174.json").is_file()
@@ -144,9 +145,9 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
             link_input(derived_bnet, view / "bnet/descriptors.pb")
 
     if not all((data / name).is_file() for name in CLIENT_CATALOGS):
-        catalogs = checkpoint(raw / "catalogs", lambda out: prepare_catalogs(game, tool, out))
+        catalogs = checkpoint(raw / "lists-v1", lambda out: _orpheus_derive(ROOT, game, out, "lists"))
         for name in CLIENT_CATALOGS:
-            use(catalogs / name)
+            use(catalogs / "data" / name)
 
     partial_maps = (view / MAP_PLACEMENTS).is_file() and bool(
         missing_map_placements(view / CLIENT_MAPS, view / MAP_PLACEMENTS)
@@ -155,14 +156,9 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
 
     if any(not (data / name).is_file() for name in VOICE_CATALOGS):
         text, speech = voice_locales(game, VERSION, user_locale())
-        project = ROOT / "scripts/tools/voice_catalog/VoiceCatalog.csproj"
-        def export_voice(out):
-            helper = sdk_tool(project, scratch, tool.parent)
-            subprocess.run([*helper, str(game), text, speech, str(out)], check=True)
-        schema = variant([project, *project.parent.glob("*.cs")])
-        voice = checkpoint(raw / f"voice-{text}-{speech}-{schema}", export_voice)
+        voice = checkpoint(raw / f"voice-rust-v1-{text}-{speech}", lambda out: _orpheus_derive(ROOT, game, out, "voice"))
         for name in VOICE_CATALOGS:
-            use(voice / name)
+            use(voice / "data" / name)
 
     # Share STU exports between the map, gameplay, and Junkenstein world stages.
     xml = raw / "xml-guid-v1"
@@ -202,6 +198,14 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
     if need_resource_keys:
         rk_dir = checkpoint(raw / "resource-keys-v3", lambda out: _orpheus_derive(ROOT, game, out, "resource_keys"))
         use(rk_dir / "data/resource_keys_174.json")
+
+    if any(not (data / name).is_file() for name in rust_tables):
+        rt_dir = checkpoint(
+            raw / "gameplay-tables-v1",
+            lambda out: _orpheus_derive(ROOT, game, out, "arcade_cards", "heroes"),
+        )
+        for name in rust_tables:
+            use(rt_dir / "data" / name)
 
     map_06c9 = None
     map_graph_roots = []

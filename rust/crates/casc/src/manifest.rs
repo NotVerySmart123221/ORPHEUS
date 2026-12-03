@@ -9,6 +9,8 @@
 //!
 //! Ported from TACTLib (`a00459fe`, MIT) and `imunproductive/lucy` (`9e86d7b0`, MIT).
 
+use std::collections::BTreeMap;
+
 use aes::{
     Aes256,
     cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray},
@@ -19,9 +21,13 @@ use crate::{Result, error::format};
 
 pub const BUILD: u32 = 104_319;
 const ENCRYPTED: u32 = 0x63_6D66;
+const TRG_ENCRYPTED: u32 = 0x67_7274;
 const HEADER: usize = 48;
 const ENTRY: usize = 20;
 const ASSET: usize = 29;
+const TRG_HEADER: usize = 64;
+const SKIN_HEADER: usize = 40;
+const SKIN_ASSET: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Asset {
@@ -111,6 +117,104 @@ pub(crate) fn content_manifest(data: &[u8], name: &str) -> Result<Vec<Asset>> {
     Ok(list)
 }
 
+/// Skin asset override pairs (`skin_guid -> [(src_guid, dst_guid)]`) from a
+/// 104319 resource graph (`.trg`). Ported from TACTLib's `ResourceGraph` and
+/// `ProTRG_104319` (MIT).
+pub(crate) fn resource_graph_skins(
+    data: &[u8],
+    name: &str,
+) -> Result<BTreeMap<u64, Vec<(u64, u64)>>> {
+    let field_u32 = |offset: usize| -> Result<u32> {
+        data.get(offset..offset + 4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+            .ok_or_else(|| format(format!("{name}: TRG header is truncated")))
+    };
+    let field_i32 = |offset: usize| -> Result<i32> {
+        data.get(offset..offset + 4)
+            .map(|bytes| i32::from_le_bytes(bytes.try_into().expect("four bytes")))
+            .ok_or_else(|| format(format!("{name}: TRG header is truncated")))
+    };
+    let build = field_u32(4)?;
+    let package_block_size = usize::try_from(field_i32(28)?)
+        .map_err(|_| format(format!("{name}: negative TRG package block size")))?;
+    let skin_count = usize::try_from(field_i32(32)?)
+        .map_err(|_| format(format!("{name}: negative TRG skin count")))?;
+    let skin_block_size = usize::try_from(field_i32(36)?)
+        .map_err(|_| format(format!("{name}: negative TRG skin block size")))?;
+    let footer_magic = field_u32(60)?;
+    let is_encrypted = (footer_magic >> 8) == TRG_ENCRYPTED;
+    let version = if is_encrypted {
+        (footer_magic & 0xFF) as u8
+    } else {
+        (footer_magic >> 24) as u8
+    };
+    if !(6..=8).contains(&version) {
+        return Err(format(format!(
+            "{name}: unsupported TRG version {version}, expected 6..=8"
+        )));
+    }
+    let needed = package_block_size
+        .checked_add(skin_block_size)
+        .ok_or_else(|| format(format!("{name}: TRG block sizes overflow")))?;
+    let body = data
+        .get(TRG_HEADER..)
+        .filter(|body| body.len() >= needed)
+        .ok_or_else(|| format(format!("{name}: TRG body is truncated")))?;
+    let plain = if is_encrypted {
+        if build != BUILD {
+            return Err(format(format!("{name} is from build {build}, not {BUILD}")));
+        }
+        let aligned = needed.next_multiple_of(16);
+        let mut plain = body
+            .get(..aligned)
+            .ok_or_else(|| format(format!("{name}: encrypted TRG body is truncated")))?
+            .to_vec();
+        decrypt(&mut plain, &key(build), &iv_trg(name));
+        plain
+    } else {
+        body[..needed].to_vec()
+    };
+
+    let skin_block = &plain[package_block_size..needed];
+    let mut skins = BTreeMap::new();
+    let mut cursor = 0usize;
+    for _ in 0..skin_count {
+        let skin_start = cursor;
+        let header = skin_block
+            .get(cursor..cursor + SKIN_HEADER)
+            .ok_or_else(|| format(format!("{name}: TRG skin header is truncated")))?;
+        let asset_ptr = i64::from_le_bytes(header[0..8].try_into().expect("eight bytes"));
+        let skin_guid = u64::from_le_bytes(header[8..16].try_into().expect("eight bytes"));
+        let asset_count = usize::from(u16::from_le_bytes(
+            header[36..38].try_into().expect("two bytes"),
+        ));
+        cursor += SKIN_HEADER;
+        if asset_ptr == 0 {
+            continue;
+        }
+        // TACTLib advances `skinStream.Position` to `skinStart + m_assetPtr` and reads the
+        // asset array inline without resetting back to `skinStart + SKIN_HEADER`.
+        let offset = isize::try_from(asset_ptr)
+            .map_err(|_| format(format!("{name}: TRG skin asset pointer out of range")))?;
+        cursor = skin_start
+            .checked_add_signed(offset)
+            .ok_or_else(|| format(format!("{name}: TRG skin asset pointer underflow")))?;
+        let assets_end = cursor
+            .checked_add(asset_count * SKIN_ASSET)
+            .filter(|&end| end <= skin_block.len())
+            .ok_or_else(|| format(format!("{name}: TRG skin assets run past skin block")))?;
+        let mut pairs = Vec::with_capacity(asset_count);
+        for chunk in skin_block[cursor..assets_end].chunks_exact(SKIN_ASSET) {
+            let src = u64::from_le_bytes(chunk[0..8].try_into().expect("eight bytes"));
+            let dst = u64::from_le_bytes(chunk[8..16].try_into().expect("eight bytes"));
+            pairs.push((src, dst));
+        }
+        cursor = assets_end;
+        skins.insert(skin_guid, pairs);
+    }
+    Ok(skins)
+}
+
 fn decrypt(data: &mut [u8], key: &[u8; 32], iv: &[u8; 16]) {
     let cipher = Aes256::new(GenericArray::from_slice(key));
     let mut previous = *iv;
@@ -152,6 +256,19 @@ fn iv(name: &str) -> [u8; 16] {
     for (position, byte) in iv.iter_mut().enumerate() {
         *byte = KEY_TABLE[signed_mod(index.into(), 512)];
         index += if digest[6] & 1 != 0 { 37 } else { start % 61 };
+        *byte ^= digest[signed_mod(i64::from(index) - position as i64, 20)];
+    }
+    iv
+}
+
+fn iv_trg(name: &str) -> [u8; 16] {
+    let digest = Sha1::digest(name.as_bytes());
+    let mut iv = [0; 16];
+    let start = 2 * u32::from(digest[7]);
+    let mut index = start;
+    for (position, byte) in iv.iter_mut().enumerate() {
+        *byte = KEY_TABLE[signed_mod(index.into(), 512)];
+        index += start % 61;
         *byte ^= digest[signed_mod(i64::from(index) - position as i64, 20)];
     }
     iv
@@ -251,5 +368,71 @@ mod tests {
         );
         assert_eq!(assets[0].ckey, [1; 16]);
         assert!(content_manifest(&file, "Win_SPWin_RDEV_LenUS_EExt.cmf").is_err());
+    }
+
+    #[test]
+    fn reads_an_encrypted_trg_skin_table_with_advancing_cursor() {
+        let name = "Win_SPWin_RDEV_EExt.trg";
+        let package_block = vec![0xAAu8; 12];
+        let mut skin_block = Vec::new();
+        // Skin 1: 2 assets immediately following its 40-byte header (asset_ptr = 40).
+        let mut header1 = [0u8; SKIN_HEADER];
+        header1[0..8].copy_from_slice(&(SKIN_HEADER as i64).to_le_bytes());
+        header1[8..16].copy_from_slice(&0x0650_0000_0000_0001u64.to_le_bytes());
+        header1[36..38].copy_from_slice(&2u16.to_le_bytes());
+        skin_block.extend_from_slice(&header1);
+        for (src, dst) in [
+            (0x0FA0_0000_0000_0010u64, 0x0FA0_0000_0000_0011u64),
+            (0x0FA0_0000_0000_0020u64, 0x0FA0_0000_0000_0021u64),
+        ] {
+            let mut asset = [0u8; SKIN_ASSET];
+            asset[0..8].copy_from_slice(&src.to_le_bytes());
+            asset[8..16].copy_from_slice(&dst.to_le_bytes());
+            skin_block.extend_from_slice(&asset);
+        }
+        // Skin 2: asset_ptr == 0 (skipped, advances cursor by SKIN_HEADER only).
+        let mut header2 = [0u8; SKIN_HEADER];
+        header2[8..16].copy_from_slice(&0x0650_0000_0000_0002u64.to_le_bytes());
+        skin_block.extend_from_slice(&header2);
+        // Skin 3: 1 asset following 8 bytes of padding (asset_ptr = 48).
+        let mut header3 = [0u8; SKIN_HEADER];
+        header3[0..8].copy_from_slice(&((SKIN_HEADER + 8) as i64).to_le_bytes());
+        header3[8..16].copy_from_slice(&0x0650_0000_0000_0003u64.to_le_bytes());
+        header3[36..38].copy_from_slice(&1u16.to_le_bytes());
+        skin_block.extend_from_slice(&header3);
+        skin_block.extend_from_slice(&[0u8; 8]);
+        let mut asset3 = [0u8; SKIN_ASSET];
+        asset3[0..8].copy_from_slice(&0x0FA0_0000_0000_0030u64.to_le_bytes());
+        asset3[8..16].copy_from_slice(&0x0FA0_0000_0000_0031u64.to_le_bytes());
+        skin_block.extend_from_slice(&asset3);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&package_block);
+        body.extend_from_slice(&skin_block);
+        body.resize(body.len().next_multiple_of(16), 0);
+        encrypt(&mut body, &key(BUILD), &iv_trg(name));
+
+        let mut header = [0u8; TRG_HEADER];
+        header[4..8].copy_from_slice(&BUILD.to_le_bytes());
+        header[28..32].copy_from_slice(&(package_block.len() as i32).to_le_bytes());
+        header[32..36].copy_from_slice(&3i32.to_le_bytes());
+        header[36..40].copy_from_slice(&(skin_block.len() as i32).to_le_bytes());
+        header[60..64].copy_from_slice(&((TRG_ENCRYPTED << 8) | 7).to_le_bytes());
+
+        let mut file = header.to_vec();
+        file.extend_from_slice(&body);
+        let skins = resource_graph_skins(&file, name).unwrap();
+        assert_eq!(skins.len(), 2);
+        assert_eq!(
+            skins[&0x0650_0000_0000_0001],
+            vec![
+                (0x0FA0_0000_0000_0010, 0x0FA0_0000_0000_0011),
+                (0x0FA0_0000_0000_0020, 0x0FA0_0000_0000_0021),
+            ]
+        );
+        assert_eq!(
+            skins[&0x0650_0000_0000_0003],
+            vec![(0x0FA0_0000_0000_0030, 0x0FA0_0000_0000_0031)]
+        );
     }
 }

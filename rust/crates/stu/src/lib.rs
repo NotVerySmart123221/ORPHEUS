@@ -95,12 +95,73 @@ impl Object {
     pub fn class_name(&self) -> Option<&'static str> {
         Types::get().class(self.class).map(|class| class.name)
     }
+
+    /// Whether this object's class is `ancestor` or derives from it.
+    pub fn is_a(&self, ancestor: u32) -> bool {
+        Types::get().is_a(self.class, ancestor)
+    }
+
+    /// A GUID field by name, returning `0` when absent or not a GUID.
+    pub fn guid(&self, name: &str) -> u64 {
+        match self.get(name) {
+            Some(Value::Guid(guid)) => *guid,
+            _ => 0,
+        }
+    }
+
+    /// An integer field by name as `i64`.
+    pub fn i64(&self, name: &str) -> Option<i64> {
+        match self.get(name) {
+            Some(Value::Int(value)) => Some(*value),
+            Some(Value::UInt(value)) => i64::try_from(*value).ok(),
+            _ => None,
+        }
+    }
+
+    /// An integer field by name as `u64`.
+    pub fn u64(&self, name: &str) -> Option<u64> {
+        match self.get(name) {
+            Some(Value::UInt(value)) => Some(*value),
+            Some(Value::Int(value)) => u64::try_from(*value).ok(),
+            _ => None,
+        }
+    }
+
+    /// A float field by name as `f32`.
+    pub fn f32(&self, name: &str) -> Option<f32> {
+        match self.get(name) {
+            Some(Value::Float(value)) => Some(*value as f32),
+            _ => None,
+        }
+    }
+
+    /// A string field by name.
+    pub fn str(&self, name: &str) -> Option<&str> {
+        match self.get(name) {
+            Some(Value::String(value)) => Some(value.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl Asset {
     /// The first instance, which DataTool treats as the asset's root.
     pub fn root(&self) -> Option<&Object> {
         self.instances.first()?.as_ref()
+    }
+
+    /// The first instance whose class is `class` or derives from it (TankLib's `GetInstance<T>()`).
+    pub fn instance(&self, class: u32) -> Option<&Object> {
+        self.instances_of(class).next()
+    }
+
+    /// Every instance whose class is `class` or derives from it (TankLib's `GetInstances<T>()`).
+    pub fn instances_of(&self, class: u32) -> impl Iterator<Item = &Object> {
+        let types = Types::get();
+        self.instances
+            .iter()
+            .filter_map(Option::as_ref)
+            .filter(move |object| types.is_a(object.class, class))
     }
 
     /// The instance a value refers to.
