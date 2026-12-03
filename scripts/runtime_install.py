@@ -75,7 +75,7 @@ def import_stock_models(graph, directory):
     return points, bones
 
 
-def _orpheus_derive(root, game, out_dir, *only):
+def _orpheus_derive(root, game, out_dir, *only, extra_args=()):
     override = os.environ.get("ORPHEUS_DERIVE_BIN")
     if override:
         command = [str(Path(override).resolve(strict=True))]
@@ -90,6 +90,7 @@ def _orpheus_derive(root, game, out_dir, *only):
     args = [*command, str(game), str(out_dir)]
     if only:
         args.extend(["--only", ",".join(only)])
+    args.extend(map(str, extra_args))
     subprocess.run(args, cwd=root, check=True)
 
 
@@ -380,31 +381,18 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
     enriched = None
     if not wheel_assets or any(not (data / name).is_file() for name in ENRICHED_CATALOGS):
         text, speech = voice_locales(game, VERSION, user_locale())
-        project = ROOT / "scripts/tools/enriched_catalog/EnrichedCatalog.csproj"
-        movers_file = data / "game_movers_174.json"
-        map_defaults = ROOT / "rust/src/map_environment_defaults.json"
+        map_defaults = ROOT / "rust/crates/assets/data/map_environment_defaults.json"
         def export_enriched(out):
-            helper = sdk_tool(project, scratch, tool.parent)
-            subprocess.run(
-                [*helper, str(game), text, speech, str(movers_file), str(map_defaults), str(out)],
-                check=True,
-            )
-        schema = variant([project, *project.parent.glob("*.cs"), movers_file, map_defaults])
-        enriched = checkpoint(raw / f"enriched-{text}-{speech}-{schema}", export_enriched)
+            _orpheus_derive(ROOT, game, out, "enriched", extra_args=("--aux-wheel", out))
+        enriched = checkpoint(raw / f"enriched-rust-v1-{text}-{speech}-{variant([map_defaults])}", export_enriched)
         for name in ENRICHED_CATALOGS:
             if not (data / name).is_file():
-                use(enriched / name)
+                use(enriched / "data" / name)
     if not (data / "retail_templates.json").is_file():
         if not (data / "extracted_maps.json").is_file():
             raise ValueError("Cannot synthesize lobby templates without data/extracted_maps.json")
-        from runtime_lobby_templates import write_lobby_templates
-        count = write_lobby_templates(
-            data / "schemas_174.json",
-            data,
-            data / "retail_templates.json",
-            xml_075=xml / "075",
-        )
-        print(f"Synthesized {count} clean-room lobby template messages.", flush=True)
+        _orpheus_derive(ROOT, game, view, "lobby_templates")
+        print("Synthesized clean-room lobby template messages in pure Rust.", flush=True)
     if need_queues:
         paths = {p.name: p for p in data.iterdir()}
         paths.setdefault("game_queues_174.json", data / "game_queues_174.json")
@@ -514,9 +502,8 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
     if not anchors:
         hero_table = data / "game_heroes_174.json"
         def export_models(out):
-            helper = sdk_tool(ROOT / "scripts/tools/model_anchors/ModelAnchors.csproj", scratch, tool.parent)
-            subprocess.run([*helper, str(game), str(hero_table), str(out)], check=True)
-        models = checkpoint(raw / f"models-{variant([hero_table])}", export_models)
+            _orpheus_derive(ROOT, game, out, extra_args=("--aux-models", out))
+        models = checkpoint(raw / f"models-rust-v1-{variant([hero_table])}", export_models)
         count, bones = import_stock_models(graph, models)
         print(f"Imported {count} attachment positions and {bones} reference bone transforms.", flush=True)
     if not wheel_assets:

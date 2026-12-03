@@ -10,10 +10,13 @@
 pub mod arcade_cards;
 pub mod cache;
 pub mod client;
+pub mod enriched;
 pub mod guid_names;
 pub mod heroes;
 mod install;
 pub mod lists;
+pub mod lobby_templates;
+pub mod model;
 pub mod resource_keys;
 pub mod status_scripts;
 pub mod voice;
@@ -125,6 +128,14 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "voice",
         derive: voice::derive,
+    },
+    Derivation {
+        name: "enriched",
+        derive: enriched::derive,
+    },
+    Derivation {
+        name: "lobby_templates",
+        derive: lobby_templates::derive,
     },
 ];
 

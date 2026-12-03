@@ -109,6 +109,35 @@ impl Object {
         }
     }
 
+    /// A GUID or unsigned integer field by name, returning `0` when absent.
+    pub fn u64_or_guid(&self, name: &str) -> u64 {
+        match self.get(name) {
+            Some(Value::Guid(v) | Value::UInt(v)) => *v,
+            Some(Value::Int(v)) => u64::try_from(*v).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// A 3-float vector field (`teVec3`, `teVec3A`, `teColorRGB`).
+    pub fn vec3(&self, name: &str) -> Option<[f32; 3]> {
+        match self.get(name) {
+            Some(Value::Floats(values)) if values.len() >= 3 => {
+                Some([values[0], values[1], values[2]])
+            }
+            _ => None,
+        }
+    }
+
+    /// A 4-float quaternion/vector field (`teQuat`, `teVec4`, `teColorRGBA`).
+    pub fn quat(&self, name: &str) -> Option<[f32; 4]> {
+        match self.get(name) {
+            Some(Value::Floats(values)) if values.len() >= 4 => {
+                Some([values[0], values[1], values[2], values[3]])
+            }
+            _ => None,
+        }
+    }
+
     /// An integer field by name as `i64`.
     pub fn i64(&self, name: &str) -> Option<i64> {
         match self.get(name) {

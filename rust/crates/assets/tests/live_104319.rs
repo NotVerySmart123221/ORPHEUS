@@ -4,8 +4,8 @@
 use std::{fs, path::PathBuf};
 
 use orpheus_assets::{
-    Difference, Install, arcade_cards, build, client, diff, heroes, lists, resource_keys,
-    status_scripts, voice,
+    Difference, Install, arcade_cards, build, client, diff, enriched, heroes, lists,
+    lobby_templates, model, resource_keys, status_scripts, voice,
 };
 use prost_reflect::DescriptorPool;
 
@@ -25,9 +25,9 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
 
     let install = Install::open_any_locale(&game_dir).unwrap();
     let written = build(&install, temp.path()).unwrap();
-    assert_eq!(written.len(), 15);
+    assert_eq!(written.len(), 24);
 
-    // Exact byte/JSON-value oracle parity across all 11 directly matching files.
+    // Exact byte/JSON-value oracle parity across all 19 directly matching files.
     for relative in [
         client::LOBBY_SCHEMAS,
         client::GAME_SCHEMAS,
@@ -40,6 +40,14 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         heroes::GAME_STATS,
         voice::PLAYER_VOICE,
         voice::VOICE_EFFECTS,
+        enriched::EMOTE_ALIASES,
+        enriched::EMOTE_BLEND_TREES,
+        enriched::EMOTE_DURATIONS,
+        enriched::EMOTE_SCALAR_TRACKS,
+        enriched::GREETING_DURATIONS,
+        enriched::COMBAT_HURT_VOLUMES,
+        enriched::COMBAT_VOICE,
+        enriched::MAP_ENVIRONMENT,
     ] {
         let output = orpheus_assets::Output {
             path: relative.into(),
@@ -164,4 +172,71 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         derived_keys.contains_key("1A3"),
         "expected static-key-decrypted 1A3 resource key in pure-Rust output"
     );
+
+    // Verify clean-room `data/retail_templates.json` matches the oracle once the 2 static-key
+    // map headers (0EEE, 0F14) and 1 static-key Genji OWL skin (5058) are stripped.
+    let mut rt_val: serde_json::Value = serde_json::from_slice(
+        &fs::read(temp.path().join(lobby_templates::RETAIL_TEMPLATES)).unwrap(),
+    )
+    .unwrap();
+    let mut stripped_maps = 0usize;
+    let mut stripped_skin = false;
+    for row in rt_val["server"].as_array_mut().unwrap() {
+        let msg_id = row[1].as_u64().unwrap_or(0);
+        if msg_id == 20505 {
+            let maps = row[2]["+0xA8"].as_array_mut().unwrap();
+            let before = maps.len();
+            maps.retain(|v| {
+                !matches!(
+                    v.as_u64(),
+                    Some(0x0790_0000_0000_0EEE | 0x0790_0000_0000_0F14)
+                )
+            });
+            stripped_maps = before - maps.len();
+        } else if msg_id == 24900 {
+            for store in row[2]["+0x98"].as_array_mut().unwrap() {
+                let entries = store["+0x0"].as_array_mut().unwrap();
+                let before = entries.len();
+                entries.retain(|e| e["+0x0"].as_u64() != Some(0x0250_0000_0000_5058));
+                if entries.len() < before {
+                    stripped_skin = true;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        stripped_maps, 2,
+        "expected 2 static-key map headers in 20505"
+    );
+    assert!(stripped_skin, "expected static-key Genji OWL skin in 24900");
+    assert_eq!(
+        diff(
+            &orpheus_assets::Output::json(lobby_templates::RETAIL_TEMPLATES, &rt_val),
+            &oracle_dir
+        )
+        .unwrap(),
+        Difference::Same,
+        "oracle mismatch for {}",
+        lobby_templates::RETAIL_TEMPLATES
+    );
+
+    // Verify auxiliary stock model anchors/skeletons (32 heroes) and wheel metadata.
+    let model_outputs = model::derive_stock_models(&install).unwrap();
+    assert_eq!(model_outputs.len(), 2);
+    let anchors_doc: serde_json::Value = serde_json::from_slice(&model_outputs[0].bytes).unwrap();
+    let skeletons_doc: serde_json::Value = serde_json::from_slice(&model_outputs[1].bytes).unwrap();
+    assert_eq!(anchors_doc["bodies"].as_object().unwrap().len(), 32);
+    assert_eq!(skeletons_doc["bodies"].as_object().unwrap().len(), 32);
+    for (body, rig) in skeletons_doc["bodies"].as_object().unwrap() {
+        assert!(
+            !rig["bones"].as_array().unwrap().is_empty(),
+            "empty skeleton for {body}"
+        );
+    }
+    let wheel_outputs = enriched::derive_wheel_assets(&install).unwrap();
+    assert_eq!(wheel_outputs.len(), 2);
+    let cats_doc: serde_json::Value = serde_json::from_slice(&wheel_outputs[0].bytes).unwrap();
+    let tex_doc: serde_json::Value = serde_json::from_slice(&wheel_outputs[1].bytes).unwrap();
+    assert!(!cats_doc["assets"].as_object().unwrap().is_empty());
+    assert!(!tex_doc["assets"].as_object().unwrap().is_empty());
 }
