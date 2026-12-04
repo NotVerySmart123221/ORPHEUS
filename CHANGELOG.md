@@ -4,6 +4,15 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Add a Wine/Proton `PAGE_EXECUTE_WRITECOPY` fallback for the `gallery_preview`
+  and `gallery_roster` `.text` hooks in `relay/` when `PAGE_EXECUTE_READWRITE`
+  fails with `ERROR_INVALID_PARAMETER` (`87`) on a committed `MEM_MAPPED` RX
+  page, leaving native Windows (`!g_isWine`) unchanged. Verified via MinGW-w64
+  `-Wall -Wextra -Werror` build, local failure-injection tests, and live
+  `1.74.0.0.104319` (`enUS`) Proton runs (all three hooks installed via `XWC`,
+  Hero Gallery normal previews and NPC roster/previews verified without
+  crashes). Not verified: Windows MSVC, Steam Deck, `GE-Proton`, and other
+  untested Proton versions.
 - Harden `gallery_preview` and `gallery_roster` `.text` hook installation in
   `relay/` by checking `FlushInstructionCache` and restore `VirtualProtect`
   results, tracking `indeterminate` states without freeing published

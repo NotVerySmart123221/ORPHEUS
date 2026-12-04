@@ -80,19 +80,21 @@ inline void absolute_jump(uint8_t* code, uintptr_t target) {
 
 template <size_t Size>
 inline gallery_patch::PatchOutcome replace_entry(uintptr_t address, uintptr_t destination,
-                                                 const uint8_t (&original)[Size]) {
+                                                 const uint8_t (&original)[Size],
+                                                 bool allow_wine_xwc) {
     static_assert(Size >= 8, "Atomic entry patch");
     uint8_t expected[8];
     std::memcpy(expected, original, 8);
     uint8_t bytes[8] = {0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90};
     gallery_roster::rel32(bytes + 1, address + 1, destination);
-    return gallery_roster::patch_aligned8(address, expected, bytes);
+    return gallery_roster::patch_aligned8(address, expected, bytes, allow_wine_xwc);
 }
 
 // Install the display filter before enabling resource substitution. If the
 // second entry changes concurrently, keep the first hook's executable storage
 // alive; its constructor trampoline remains a valid native fallback.
-inline gallery_roster::InstallResult install(uintptr_t base, uintptr_t end) {
+inline gallery_roster::InstallResult install(uintptr_t base, uintptr_t end,
+                                             bool allow_wine_xwc = false) {
     using gallery_roster::Install;
     if (end < base || end - base < 0x323FFB1)
         return {Install::failed, "preview image bounds", ERROR_BAD_EXE_FORMAT};
@@ -129,27 +131,37 @@ inline gallery_roster::InstallResult install(uintptr_t base, uintptr_t end) {
     }
     runtime().base = base;
     runtime().original_constructor = reinterpret_cast<Constructor>(code + 32);
-    const auto ctor_out = replace_entry(base + constructor_rva, reinterpret_cast<uintptr_t>(code + 16), constructor);
+    const auto ctor_out = replace_entry(base + constructor_rva, reinterpret_cast<uintptr_t>(code + 16),
+                                        constructor, allow_wine_xwc);
     if (!ctor_out.succeeded()) {
         if (!ctor_out.applied && !ctor_out.indeterminate()) {
             VirtualFree(code, 0, MEM_RELEASE);
         }
         const auto state = (ctor_out.applied || ctor_out.indeterminate())
             ? Install::indeterminate : Install::failed;
-        const char* fail_stage = !ctor_out.applied
-            ? (!ctor_out.restore_ok && ctor_out.rwx_ok ? "preview constructor restore" : "preview constructor exchange")
-            : (!ctor_out.flush_ok ? "preview constructor cache flush" : "preview constructor restore");
+        const char* fail_stage = ctor_out.unexpected_prev
+            ? "preview constructor unexpected protection"
+            : (!ctor_out.applied
+                   ? (!ctor_out.restore_ok && (ctor_out.rwx_ok || ctor_out.xwc_ok)
+                          ? "preview constructor restore" : "preview constructor exchange")
+                   : (!ctor_out.flush_ok ? "preview constructor cache flush" : "preview constructor restore"));
         return {state, fail_stage, ctor_out.error, ctor_out, {}, true, false};
     }
-    const auto expr_out = replace_entry(base + expression_rva, reinterpret_cast<uintptr_t>(code), expression);
+    const auto expr_out = replace_entry(base + expression_rva, reinterpret_cast<uintptr_t>(code),
+                                        expression, allow_wine_xwc);
     if (!expr_out.succeeded()) {
         // Constructor is already published; never free code or roll back.
-        const char* fail_stage = !expr_out.applied
-            ? (!expr_out.restore_ok && expr_out.rwx_ok ? "preview expression restore" : "preview expression exchange")
-            : (!expr_out.flush_ok ? "preview expression cache flush" : "preview expression restore");
+        const char* fail_stage = expr_out.unexpected_prev
+            ? "preview expression unexpected protection"
+            : (!expr_out.applied
+                   ? (!expr_out.restore_ok && (expr_out.rwx_ok || expr_out.xwc_ok)
+                          ? "preview expression restore" : "preview expression exchange")
+                   : (!expr_out.flush_ok ? "preview expression cache flush" : "preview expression restore"));
         return {Install::indeterminate, fail_stage, expr_out.error, ctor_out, expr_out, true, true};
     }
-    return {Install::installed, "preview complete", ERROR_SUCCESS, ctor_out, expr_out, true, true};
+    return {Install::installed,
+            (ctor_out.used_xwc() || expr_out.used_xwc()) ? "preview complete (xwc)" : "preview complete",
+            ERROR_SUCCESS, ctor_out, expr_out, true, true};
 }
 
 } // namespace gallery_preview

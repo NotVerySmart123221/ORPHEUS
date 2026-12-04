@@ -316,9 +316,10 @@ static const char* installStateName(gallery_roster::Install s) {
 }
 
 static void logPatchOutcome(const char* label, const gallery_patch::PatchOutcome& o) {
-    L("[gallery] %s: rwx=%d(err=%lu) prev=0x%lx cas=%d flush=%d(err=%lu) restore=%d(err=%lu)",
+    L("[gallery] %s: rwx=%d(err=%lu) xwc_try=%d xwc=%d(err=%lu) prev=0x%lx unexp_prev=%d cas=%d flush=%d(err=%lu) restore=%d(err=%lu)",
       label, o.rwx_ok ? 1 : 0, (unsigned long)o.rwx_err,
-      (unsigned long)o.previous_prot,
+      o.xwc_attempted ? 1 : 0, o.xwc_ok ? 1 : 0, (unsigned long)o.xwc_err,
+      (unsigned long)o.previous_prot, o.unexpected_prev ? 1 : 0,
       o.applied ? 1 : 0, o.flush_ok ? 1 : 0, (unsigned long)o.flush_err,
       o.restore_ok ? 1 : 0, (unsigned long)o.restore_err);
 }
@@ -379,7 +380,7 @@ static DWORD WINAPI worker(LPVOID){
     auto preview = galleryReadyToInstall ? gallery_roster::Install::waiting : gallery_roster::Install::failed;
     for (int loop = 0;; ++loop) {
         if (preview == gallery_roster::Install::waiting && loop % 20 == 0) {
-            const auto result = gallery_preview::install(g_base, g_imgHi);
+            const auto result = gallery_preview::install(g_base, g_imgHi, g_isWine);
             preview = result.state;
             if (preview != gallery_roster::Install::waiting) {
                 L("[gallery] NPC preview resources %s: stage=%s error=%lu",
@@ -390,7 +391,7 @@ static DWORD WINAPI worker(LPVOID){
         }
         if (gallery == gallery_roster::Install::waiting &&
             preview == gallery_roster::Install::installed && loop % 20 == 0) {
-            const auto result = gallery_roster::install(g_base, g_imgHi);
+            const auto result = gallery_roster::install(g_base, g_imgHi, g_isWine);
             gallery = result.state;
             if (gallery != gallery_roster::Install::waiting) {
                 L("[gallery] NPC roster extension %s: stage=%s error=%lu",
