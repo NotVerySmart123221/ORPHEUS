@@ -1624,6 +1624,7 @@ fn paused_room_keeps_keepalive_disconnect_and_packet_budget_sane_without_busy_sp
     // Advance 6 global ticks (two SEND_EVERY intervals): exactly 2 frames should be sent,
     // carrying the Pong reliable reply and preserving the frozen sim_tick on the wire.
     let mut frames_received = 0;
+    let mut bare_acks_received = 0;
     let mut pong_seen = false;
     for _ in 0..6 {
         now += TICK_PERIOD;
@@ -1635,8 +1636,13 @@ fn paused_room_keeps_keepalive_disconnect_and_packet_budget_sane_without_busy_sp
                 .recv(&mut bytes)
                 .map(|count| client.cipher.open(&bytes[..count]).unwrap())
         } {
-            frames_received += 1;
             assert!(client.window.accept(packet.seq));
+            if packet.kind == KIND_CONTROL && packet.payload.is_empty() {
+                assert_eq!(packet.flags, ACK);
+                bare_acks_received += 1;
+                continue;
+            }
+            frames_received += 1;
             let mut reader = BitReader::new(&packet.payload);
             let wire_tick = reader.var_a().unwrap();
             assert_eq!(
@@ -1651,6 +1657,10 @@ fn paused_room_keeps_keepalive_disconnect_and_packet_budget_sane_without_busy_sp
             }
         }
     }
+    assert!(
+        bare_acks_received >= 1,
+        "expected immediate bare ACK for ping payload"
+    );
     assert_eq!(
         frames_received, 2,
         "paused room must honor SEND_EVERY packet budget (2 frames across 6 ticks)"

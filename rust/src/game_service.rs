@@ -50,6 +50,7 @@ use crate::{
 
 mod peer;
 mod room;
+mod room_thread;
 mod state;
 mod worker;
 
@@ -70,6 +71,7 @@ use room::{
     FaultRecord, Player, Room, RoomError, RoomMember, RoomStage, RoomWorld, WorkerError,
     WorldStart, guard_room,
 };
+use room_thread::RoomThreadPool;
 use state::State;
 use worker::{
     GAME_SOCKET, INPUT_PER_PEER, INPUT_PER_TURN, RECEIVE_BATCH, REQUESTS, WorkerOptions,

@@ -100,6 +100,9 @@ impl Client {
 }
 
 pub fn messages(schemas: &Schemas, packet: &Packet) -> Vec<crate::game_messages::ReliableMessage> {
+    if packet.kind == KIND_CONTROL && packet.flags == ACK && packet.payload.is_empty() {
+        return Vec::new();
+    }
     assert_eq!(packet.kind, KIND_FRAME);
     let mut reader = BitReader::new(&packet.payload);
     reader.var_a().unwrap();
@@ -348,6 +351,9 @@ fn read_projectile_escape(reader: &mut BitReader<'_>, short: usize, middle: usiz
 }
 
 pub fn world_records(schemas: &Schemas, packet: &Packet) -> Vec<WorldRecord> {
+    if packet.kind == KIND_CONTROL && packet.flags == ACK && packet.payload.is_empty() {
+        return Vec::new();
+    }
     let mut reader = BitReader::new(&packet.payload);
     let tick = reader.var_a().unwrap();
     read_channel(&mut reader, schemas).unwrap();

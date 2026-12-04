@@ -20,6 +20,7 @@ pub(super) struct State {
     pub(super) timing: Option<WorkerTiming>,
     pub(super) links: GameConnections,
     pub(super) rooms: HashMap<MatchId, Room>,
+    pub(super) room_threads: RoomThreadPool,
     pub(super) routes: HashMap<u32, MatchId>,
     pub(super) order: IndexMap<u32, ()>,
     pub(super) next_connection: u32,
@@ -73,6 +74,7 @@ impl State {
             timing: None,
             links: GameConnections::default(),
             rooms: HashMap::new(),
+            room_threads: RoomThreadPool::default(),
             routes: HashMap::new(),
             order: IndexMap::new(),
             next_connection: 1,
@@ -240,6 +242,7 @@ impl State {
             self.routes.insert(ticket.conn, id);
         }
         self.next_connection = next;
+        self.room_threads.ensure(id);
         self.rooms.insert(id, room);
         Ok(tickets)
     }
@@ -289,6 +292,7 @@ impl State {
         }
         // Detach first. Cleanup never calls back into the damaged simulation.
         let retired = self.rooms.remove(&id);
+        self.room_threads.remove(&id);
         for connection in connections {
             self.links.revoke(connection);
             self.routes.remove(&connection);
@@ -872,6 +876,7 @@ impl State {
                 .is_some_and(|room| room.members.is_empty())
             {
                 self.rooms.remove(&id);
+                self.room_threads.remove(&id);
             }
         }
         Ok(())
@@ -901,6 +906,7 @@ impl State {
         if result.is_none() {
             return Ok(());
         }
+        let had_control = received.control.is_some();
         if let Some(control) = received.control {
             match control {
                 Ok(control) => {
@@ -930,6 +936,21 @@ impl State {
         if received.closed {
             eprintln!("game peer {connection:08X} closed by client");
             return self.retire(connection);
+        }
+        if received.payload.is_some() && !had_control {
+            if let Ok(bare_ack) = self.links.send_bare_ack(connection) {
+                if let Err(error) = send(socket, bare_ack) {
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionRefused
+                    ) {
+                        return Err(WorkerError::Transport(error));
+                    }
+                }
+            }
         }
         if received.admitted {
             self.order.insert(connection, ());
@@ -1168,21 +1189,35 @@ impl State {
             }
             // Preserve the existing global phase order: movement, projectiles,
             // respawn/history, then loading and delivery.
+            // Dispatch independent rooms in parallel across their dedicated per-room OS threads.
             let ids: Vec<_> = self.rooms.keys().copied().collect();
+            let mut bot_pending = Vec::with_capacity(ids.len());
             for id in ids {
                 let (simulate, room_tick, room_now, _) =
                     room_tick_plan(&room_plans, id, tick, now, drain, send_frames);
                 if !simulate {
                     continue;
                 }
-                self.room_work(id, RoomStage::Bots, None, |room| {
-                    room.advance_custom_mode(room_now)?;
-                    if let Some(world) = &mut room.world {
-                        world.scene.step_bots(room_tick, &world.patrol)?;
-                    }
-                    room.advance_mines(room_tick, room_now)?;
-                    Ok(())
-                })?;
+                if let Some(room) = self.rooms.remove(&id) {
+                    let rx =
+                        self.room_threads
+                            .ensure(id)
+                            .dispatch(room, RoomStage::Bots, move |room| {
+                                room.advance_custom_mode(room_now)?;
+                                if let Some(world) = &mut room.world {
+                                    world.scene.step_bots(room_tick, &world.patrol)?;
+                                }
+                                room.advance_mines(room_tick, room_now)?;
+                                Ok(())
+                            });
+                    bot_pending.push((id, rx));
+                }
+            }
+            for (id, rx) in bot_pending {
+                if let Ok((room, result)) = rx.recv() {
+                    self.rooms.insert(id, room);
+                    self.finish(id, RoomStage::Bots, None, result)?;
+                }
             }
             let connections: Vec<_> = self.order.keys().copied().collect();
             let schemas = Arc::clone(&self.schemas);
@@ -1275,15 +1310,28 @@ impl State {
                 })?;
             }
             let ids: Vec<_> = self.rooms.keys().copied().collect();
+            let mut finish_pending = Vec::with_capacity(ids.len());
             for id in ids {
                 let (simulate, room_tick, room_now, _) =
                     room_tick_plan(&room_plans, id, tick, now, drain, send_frames);
                 if !simulate {
                     continue;
                 }
-                let result = self.room_work(id, RoomStage::FinishTick, None, |room| {
-                    room.finish_simulation(room_tick, room_now)
-                })?;
+                if let Some(room) = self.rooms.remove(&id) {
+                    let rx = self.room_threads.ensure(id).dispatch(
+                        room,
+                        RoomStage::FinishTick,
+                        move |room| room.finish_simulation(room_tick, room_now),
+                    );
+                    finish_pending.push((id, rx));
+                }
+            }
+            for (id, rx) in finish_pending {
+                let Ok((room, raw_result)) = rx.recv() else {
+                    continue;
+                };
+                self.rooms.insert(id, room);
+                let result = self.finish(id, RoomStage::FinishTick, None, raw_result)?;
                 if let Some(recorder) = &self.career_recorder {
                     if let Some(room) = self.rooms.get_mut(&id) {
                         if let Some(world) = &mut room.world {

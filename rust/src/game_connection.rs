@@ -291,6 +291,19 @@ impl GameConnections {
             .transmit(packet)
     }
 
+    /// Seal an immediate bare ACK control packet for an active peer without
+    /// waiting for the next 16ms command-frame tick.
+    pub fn send_bare_ack(&mut self, connection: u32) -> Result<Outgoing, TransmitError> {
+        self.sender(connection)
+            .ok_or(TransmitError::UnknownPeer)?
+            .transmit(Packet {
+                conn: connection,
+                kind: KIND_CONTROL,
+                flags: ACK,
+                ..Packet::default()
+            })
+    }
+
     /// Begin the leave grace period once, preserving its original deadline.
     pub fn begin_leaving(&mut self, connection: u32, now: Duration) -> bool {
         let Some(Connection {
@@ -781,5 +794,26 @@ mod tests {
         assert_eq!(address, server_address);
         let response = client_cipher.open(&buffer[..length]).unwrap();
         assert_eq!((response.flags, response.ack), (SYN | ACK, 1));
+    }
+
+    #[test]
+    fn bare_ack_acknowledges_payload_immediately() {
+        let (mut game, client, addr, _) = setup();
+        let syn = game
+            .receive(&datagram(&client, 0, SYN, &[]), addr, secs(1))
+            .unwrap();
+        assert!(syn.control.is_some());
+        let frame = game
+            .receive(&datagram(&client, 1, ACK, &[0xAA, 0xBB]), addr, secs(2))
+            .unwrap();
+        assert!(frame.control.is_none());
+        assert_eq!(frame.payload.as_deref(), Some(&[0xAA, 0xBB][..]));
+
+        let bare_ack = game.send_bare_ack(CONN).unwrap();
+        let opened = client.open(&bare_ack.datagram).unwrap();
+        assert_eq!(opened.kind, KIND_CONTROL);
+        assert_eq!(opened.flags, ACK);
+        assert!(opened.payload.is_empty());
+        assert_eq!(opened.ack, 2);
     }
 }

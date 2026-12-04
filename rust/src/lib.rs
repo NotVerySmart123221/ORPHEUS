@@ -66,6 +66,8 @@ mod game_timing;
 pub mod lobby_practice;
 #[cfg(test)]
 mod lobby_session_sim_tests;
+#[cfg(test)]
+pub(crate) mod lockstep;
 mod map_environment;
 pub mod match_scene;
 #[cfg(feature = "lua-mods")]

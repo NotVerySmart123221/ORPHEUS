@@ -75,7 +75,13 @@ pub(super) fn run(
     // An oversized datagram must never be accepted as a truncated valid one.
     let mut buffer = [0; 65_536];
     let mut socket_ready = false;
+    let mut timer_guard: Option<orpheus_launcher::HighResTimerGuard> = None;
     while !stopping.load(Ordering::Acquire) {
+        if state.rooms.is_empty() {
+            timer_guard = None;
+        } else if timer_guard.is_none() {
+            timer_guard = Some(orpheus_launcher::HighResTimerGuard::acquire());
+        }
         let measure_turn = state.timing.is_some() && state.world_started();
         let request_start = measure_turn.then(Instant::now);
         let mut handled = 0;

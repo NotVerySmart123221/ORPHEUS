@@ -2,11 +2,17 @@
 //! and locale resolver for ORPHEUS.
 //!
 //! `unsafe` is strictly prohibited everywhere except the Windows `kernel32.dll`
-//! `LoadLibraryW` injection FFI boundary in `win_inject`.
+//! `LoadLibraryW` injection FFI boundary in `win_inject` and the `winmm.dll`
+//! 1ms timer resolution boundary in `win_timer`.
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win_inject;
+
+#[cfg_attr(windows, allow(unsafe_code))]
+mod win_timer;
+
+pub use win_timer::HighResTimerGuard;
 
 use std::{
     env, fs, io,
