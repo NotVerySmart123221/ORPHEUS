@@ -113,6 +113,24 @@ const LISTS: [(&str, &str); 3] = [
 ];
 
 pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
+    derive_with_progress(
+        install,
+        out,
+        crate::ProgressCtx {
+            step_index: 1,
+            total_steps: 1,
+            step_name: "graphs",
+            sink: &crate::NoopProgress,
+        },
+    )
+}
+
+pub fn derive_with_progress(
+    install: &Install,
+    out: &Path,
+    progress: crate::ProgressCtx<'_>,
+) -> Result<Vec<Output>> {
+    progress.report(0, 8, "modes & spawners");
     let assets = Assets::new(install);
     let selected_maps = load_selected_maps(out)?;
     let heroes_doc = read_json(&out.join(GAME_HEROES))?;
@@ -170,6 +188,7 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     }
 
     // 4. Base BFS graph closure
+    progress.report(1, 8, "base graph closure");
     for root in ROOT_GRAPHS {
         queue.push_back(root);
     }
@@ -204,6 +223,7 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     root_graphs.extend(&mode_roots);
 
     // 5. Placed map objective/room graph roots closure
+    progress.report(2, 8, "map & status graphs");
     let map_roots: BTreeSet<u64> = maps::map_graph_roots(install)?
         .into_iter()
         .map(u64::from)
@@ -222,6 +242,7 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     }
 
     // 7. Possessable alternate bodies closure -> `possessable_graph_dependencies`
+    progress.report(3, 8, "possessables & projectiles");
     let mut possessable_edges: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     import_possessable_entities(
         &assets,
@@ -244,12 +265,15 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     )?;
 
     // 9. Junkenstein encounter overlay
+    progress.report(4, 8, "encounter overlays");
     let junkenstein = prepare_junkenstein(&assets, &bodies, &mut graphs, &mut missing)?;
 
     // 10. Stock model hardpoints & reference bone transforms on the 32 bodies
+    progress.report(5, 8, "32 model skeletons");
     attach_stock_models(install, &mut bodies)?;
 
     // 11. Wheel asset_categories and asset_textures
+    progress.report(6, 8, "wheel & rulesets");
     let (asset_categories, asset_textures) = load_wheel_assets(install)?;
 
     // 12. Mode rulesets (7 modes from .0C5 / .075 / .0C6)
@@ -289,14 +313,17 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
     bundle.insert("asset_textures".into(), asset_textures);
 
     let mut bundle_val = Json::Object(bundle);
+    progress.report(7, 8, "target tags & gzip");
     apply_target_tags_and_component92(&assets, &mut bundle_val)?;
 
     let text = serde_json::to_vec(&bundle_val).expect("JSON values serialize");
     let mut encoder = GzEncoder::new(Vec::new(), Compression::new(9));
     encoder.write_all(&text)?;
+    let bytes = encoder.finish()?;
+    progress.report(8, 8, GAME_GRAPHS);
     Ok(vec![Output {
         path: GAME_GRAPHS.into(),
-        bytes: encoder.finish()?,
+        bytes,
     }])
 }
 

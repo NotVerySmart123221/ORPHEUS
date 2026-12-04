@@ -92,6 +92,24 @@ fn entity_chunk_guid(map_guid: u64) -> u64 {
 }
 
 pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
+    derive_with_progress(
+        install,
+        out,
+        crate::ProgressCtx {
+            step_index: 1,
+            total_steps: 1,
+            step_name: "collision",
+            sink: &crate::NoopProgress,
+        },
+    )
+}
+
+pub fn derive_with_progress(
+    install: &Install,
+    out: &Path,
+    progress: crate::ProgressCtx<'_>,
+) -> Result<Vec<Output>> {
+    progress.report(0, 1, "loading map catalogs");
     let (game_maps, collision_keys, collision_props) = load_map_catalogs(install, out)?;
     let map_table = game_maps
         .as_object()
@@ -162,11 +180,14 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
         }
     }
 
+    let total_jobs = jobs.len().max(1);
+    progress.report(0, total_jobs, "compressing map .col");
     let workers = thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(4)
         .min(jobs.len().max(1));
     let next = AtomicUsize::new(0);
+    let completed = AtomicUsize::new(0);
     let results: Vec<Mutex<Option<Result<Output>>>> =
         (0..jobs.len()).map(|_| Mutex::new(None)).collect();
 
@@ -174,6 +195,7 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
         for _ in 0..workers {
             let jobs_ref = &jobs;
             let next_ref = &next;
+            let completed_ref = &completed;
             let results_ref = &results;
             scope.spawn(move || {
                 loop {
@@ -187,6 +209,8 @@ pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
                         bytes,
                     });
                     *results_ref[idx].lock().expect("result lock") = Some(res);
+                    let done = completed_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress.report(done, total_jobs, path.as_str());
                 }
             });
         }

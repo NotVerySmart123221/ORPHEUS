@@ -491,6 +491,7 @@ try {
     }
 
     if ((-not $NoBuild) -and $NeedsServerBuild) {
+        Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[1/5] Building release orpheus_server..." -PercentComplete 10
         $BuildBins = @("--bin", "orpheus_server")
         Write-Host "[1/5] Building release orpheus_server (inspector + lua-mods)..." -ForegroundColor Yellow
         & cargo build --locked --release --features "inspector,lua-mods" @BuildBins
@@ -500,6 +501,7 @@ try {
     } elseif (-not (Test-Path -LiteralPath $ServerExe)) {
         throw "Release binary not found at $ServerExe (re-run without -NoBuild to compile)."
     } else {
+        Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[1/5] Using release binary" -PercentComplete 20
         Write-Host "[1/5] Using release binary: $ServerExe" -ForegroundColor Green
     }
 
@@ -512,6 +514,7 @@ try {
         if ($Repack -and (Test-Path -LiteralPath (Join-Path $RuntimeDir "derived.txt") -PathType Leaf)) {
             Remove-Item -LiteralPath (Join-Path $RuntimeDir "derived.txt") -Force -ErrorAction SilentlyContinue
         }
+        Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[2/5] Deriving 1.74 runtime pack in pure Rust..." -PercentComplete 35
         Write-Host "[2/5] Deriving or refreshing 1.74 runtime pack in pure Rust from: $InstallRoot" -ForegroundColor Yellow
         $DeriveArgs = @("--check-runtime-graphs", "--game", $InstallRoot, "--runtime", $RuntimeDir)
         if ($Locale -and $Locale -ne "auto" -and $Locale -ne "none") {
@@ -546,6 +549,7 @@ try {
         throw "Runtime directory not found: $RuntimeDir`nRe-run with:`n  .\scripts\PLAY_ORPHEUS.cmd -GameExe $BuildHintTarget`nFor an existing pack, pass -RuntimeDir <prepared-pack>."
     }
 
+    Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[3/5] Running runtime preflight..." -PercentComplete 60
     Write-Host "[3/5] Running unified runtime preflight (--check-runtime)..." -ForegroundColor Yellow
     & $ServerExe --check-runtime --runtime $RuntimeDir
     if ($LASTEXITCODE -ne 0) {
@@ -601,6 +605,7 @@ try {
     }
 
     # Resolve local Overwatch.exe and owwfd_relay.dll
+    Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[4/5] Resolving client executable & TLS relay DLL..." -PercentComplete 80
     $ResolvedGame = Resolve-OrpheusGameExecutable -AllowDialog:$true
 
     $ResolvedRelay = Resolve-OrBuildRelayDll -ExplicitRelay $RelayDll

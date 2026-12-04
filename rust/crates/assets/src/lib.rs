@@ -24,6 +24,7 @@ pub mod maps;
 pub mod model;
 pub mod movers;
 pub mod navigation;
+pub mod progress;
 pub mod prop_shapes;
 pub mod queues;
 pub mod resource_keys;
@@ -43,6 +44,31 @@ pub use install::{
     Install, detect_preferred_locales, guid_from_parts, guid_hex, guid_name, guid_type,
     install_root, locate_client_program,
 };
+pub use progress::{
+    NoopProgress, ProgressEvent, ProgressSink, RenderMode, StageProgress, TerminalProgress,
+};
+
+/// Scoped context passed to derivations that report fine-grained sub-item progress.
+#[derive(Clone, Copy)]
+pub struct ProgressCtx<'a> {
+    pub step_index: usize,
+    pub total_steps: usize,
+    pub step_name: &'static str,
+    pub sink: &'a dyn ProgressSink,
+}
+
+impl<'a> ProgressCtx<'a> {
+    pub fn report(&self, sub_done: usize, sub_total: usize, detail: impl Into<String>) {
+        self.sink.on_progress(ProgressEvent {
+            step_index: self.step_index,
+            total_steps: self.total_steps,
+            step_name: self.step_name,
+            sub_done,
+            sub_total,
+            detail: detail.into(),
+        });
+    }
+}
 
 /// One derived file: its relative path inside the runtime pack and its bytes.
 pub struct Output {
@@ -196,21 +222,47 @@ const MANIFEST_SCHEMA: &str = "orpheus-runtime-copy-v1";
 /// Run every registered derivation, write its outputs under `out`, and emit
 /// `manifest.json` (`orpheus-runtime-copy-v1`) covering every written payload.
 pub fn build(install: &Install, out: &Path) -> Result<Vec<PathBuf>> {
+    build_with_progress(install, out, &NoopProgress)
+}
+
+/// Run every registered derivation with live progress reporting to `sink`,
+/// write outputs under `out`, and emit `manifest.json`.
+pub fn build_with_progress(
+    install: &Install,
+    out: &Path,
+    sink: &dyn ProgressSink,
+) -> Result<Vec<PathBuf>> {
     let names: Vec<&str> = DERIVATIONS.iter().map(|d| d.name).collect();
-    let written = build_selected(install, out, &names)?;
-    write_manifest(out, &written)?;
+    let total_steps = names.len() + 1;
+    let written = build_selected_with_progress(install, out, &names, total_steps, sink)?;
+    write_manifest_with_progress(out, &written, total_steps, total_steps, sink)?;
     Ok(written)
 }
 
-fn write_manifest(out: &Path, written: &[PathBuf]) -> Result<()> {
+fn write_manifest_with_progress(
+    out: &Path,
+    written: &[PathBuf],
+    step_index: usize,
+    total_steps: usize,
+    sink: &dyn ProgressSink,
+) -> Result<()> {
+    let ctx = ProgressCtx {
+        step_index,
+        total_steps,
+        step_name: "manifest",
+        sink,
+    };
+    let total = written.len().max(1);
+    ctx.report(0, total, MANIFEST);
     let mut hashes: BTreeMap<String, String> = BTreeMap::new();
-    for path in written {
+    for (idx, path) in written.iter().enumerate() {
         let rel = path
             .strip_prefix(out)
             .map_err(|_| asset_error(format!("output escapes pack root: {}", path.display())))?;
         let key = rel.to_string_lossy().replace('\\', "/");
         let bytes = fs::read(path)?;
         hashes.insert(key, format!("{:x}", Sha256::digest(&bytes)));
+        ctx.report(idx + 1, total, MANIFEST);
     }
     let manifest = serde_json::json!({
         "schema": MANIFEST_SCHEMA,
@@ -224,6 +276,16 @@ fn write_manifest(out: &Path, written: &[PathBuf]) -> Result<()> {
 
 /// Run only the named derivations in dependency order and write their outputs under `out`.
 pub fn build_selected(install: &Install, out: &Path, names: &[&str]) -> Result<Vec<PathBuf>> {
+    build_selected_with_progress(install, out, names, names.len().max(1), &NoopProgress)
+}
+
+fn build_selected_with_progress(
+    install: &Install,
+    out: &Path,
+    names: &[&str],
+    total_steps: usize,
+    sink: &dyn ProgressSink,
+) -> Result<Vec<PathBuf>> {
     for &requested in names {
         if !DERIVATIONS.iter().any(|d| d.name == requested) {
             return Err(asset_error(format!("unknown derivation {requested:?}")));
@@ -231,11 +293,32 @@ pub fn build_selected(install: &Install, out: &Path, names: &[&str]) -> Result<V
     }
     let mut written = Vec::new();
     let mut list = String::new();
+    let mut step_index = 0usize;
     for derivation in DERIVATIONS {
         if !names.contains(&derivation.name) {
             continue;
         }
-        for output in (derivation.derive)(install, out)? {
+        step_index += 1;
+        let ctx = ProgressCtx {
+            step_index,
+            total_steps,
+            step_name: derivation.name,
+            sink,
+        };
+        let outputs = match derivation.name {
+            "heroes" => heroes::derive_with_progress(install, out, ctx)?,
+            "enriched" => enriched::derive_with_progress(install, out, ctx)?,
+            "collision" => collision::derive_with_progress(install, out, ctx)?,
+            "navigation" => navigation::derive_with_progress(install, out, ctx)?,
+            "graphs" => graphs::derive_with_progress(install, out, ctx)?,
+            _ => {
+                ctx.report(0, 1, "");
+                let out_vec = (derivation.derive)(install, out)?;
+                ctx.report(1, 1, "");
+                out_vec
+            }
+        };
+        for output in outputs {
             let path = write_output(out, &output)?;
             written.push(path);
             list.push_str(&format!("{}\t{}\n", derivation.name, output.path));

@@ -285,16 +285,21 @@ fn resolve_or_derive_runtime(
                 usage_error("cannot determine default runtime cache directory; pass --runtime")
             })?;
         }
-        let status = orpheus_assets::cache::ensure_pack_auto(game, preferred_locale, runtime)
-            .map_err(|error| io::Error::other(format!("runtime derivation failed: {error}")))?;
+        let progress = orpheus_assets::TerminalProgress::stderr();
+        let status = orpheus_assets::cache::ensure_pack_auto_with_progress(
+            game,
+            preferred_locale,
+            runtime,
+            &progress,
+        )
+        .map_err(|error| io::Error::other(format!("runtime derivation failed: {error}")))?;
         if status.rebuilt {
-            println!(
-                "Derived 104319 runtime pack ({}/{}) at {} (key {}).",
+            progress.finish(&format!(
+                "Derived 104319 runtime ({}/{}, key {})",
                 status.locale,
                 status.speech_locale,
-                status.pack.display(),
                 orpheus_assets::cache::DERIVATIONS_KEY,
-            );
+            ));
         }
         return Ok(true);
     }
@@ -303,19 +308,21 @@ fn resolve_or_derive_runtime(
     }
     if let Some(game) = orpheus_assets::cache::discover_game_install(None) {
         if let Some(default_rt) = orpheus_assets::cache::default_runtime_dir() {
-            let status =
-                orpheus_assets::cache::ensure_pack_auto(&game, preferred_locale, &default_rt)
-                    .map_err(|error| {
-                        io::Error::other(format!("runtime derivation failed: {error}"))
-                    })?;
+            let progress = orpheus_assets::TerminalProgress::stderr();
+            let status = orpheus_assets::cache::ensure_pack_auto_with_progress(
+                &game,
+                preferred_locale,
+                &default_rt,
+                &progress,
+            )
+            .map_err(|error| io::Error::other(format!("runtime derivation failed: {error}")))?;
             if status.rebuilt {
-                println!(
-                    "Derived 104319 runtime pack ({}/{}) at {} (key {}).",
+                progress.finish(&format!(
+                    "Derived 104319 runtime ({}/{}, key {})",
                     status.locale,
                     status.speech_locale,
-                    status.pack.display(),
                     orpheus_assets::cache::DERIVATIONS_KEY,
-                );
+                ));
             }
             *runtime = default_rt;
             return Ok(true);

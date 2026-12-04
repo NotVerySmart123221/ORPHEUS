@@ -40,13 +40,33 @@ const SIZE_OFFSET: usize = 0x5E;
 
 /// Derive both `data/navigation/<XXXX>.json.gz` (77 maps) and
 /// `data/aicells/<XXXX>.bin.gz` (78 maps) from every map's `0x12` chunk.
-pub fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
-    let mut outputs = Vec::new();
-    for chunk in install
+pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
+    derive_with_progress(
+        install,
+        out,
+        crate::ProgressCtx {
+            step_index: 1,
+            total_steps: 1,
+            step_name: "navigation",
+            sink: &crate::NoopProgress,
+        },
+    )
+}
+
+pub fn derive_with_progress(
+    install: &Install,
+    _out: &Path,
+    progress: crate::ProgressCtx<'_>,
+) -> Result<Vec<Output>> {
+    let chunks: Vec<u64> = install
         .guids(MAP_CHUNK)
         .into_iter()
         .filter(|&guid| ((guid >> 32) as u16) == NAVIGATION_KIND)
-    {
+        .collect();
+    let total = chunks.len().max(1);
+    progress.report(0, total, "0x12 nav chunks");
+    let mut outputs = Vec::new();
+    for (idx, chunk) in chunks.into_iter().enumerate() {
         let index = chunk & 0xFFFF_FFFF;
         let data = install.raw(chunk)?;
 
@@ -89,6 +109,7 @@ pub fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
                 bytes: encoder.finish()?,
             });
         }
+        progress.report(idx + 1, total, format!("{index:04X}"));
     }
     Ok(outputs)
 }

@@ -12,8 +12,8 @@ use std::{
 use orpheus_casc::{BuildInfo, install_root};
 
 use crate::{
-    Install, MANIFEST, Result, asset_error, build, install::detect_preferred_locales,
-    locate_client_program,
+    Install, MANIFEST, NoopProgress, ProgressSink, Result, asset_error, build_with_progress,
+    install::detect_preferred_locales, locate_client_program,
 };
 
 /// Target retail build number.
@@ -148,6 +148,16 @@ pub fn ensure(install: &Path, locale: &str, cache_root: &Path) -> Result<PathBuf
 
 /// Ensure `pack` is derived and matches the current install + code stamp.
 pub fn ensure_pack(install: &Path, locale: &str, pack: &Path) -> Result<()> {
+    ensure_pack_with_progress(install, locale, pack, &NoopProgress)
+}
+
+/// Ensure `pack` is derived with live progress reporting to `sink`.
+pub fn ensure_pack_with_progress(
+    install: &Path,
+    locale: &str,
+    pack: &Path,
+    sink: &dyn ProgressSink,
+) -> Result<()> {
     let expected = stamp(install, locale)?;
     let is_current = |dir: &Path| {
         dir.join(MANIFEST).is_file()
@@ -169,7 +179,7 @@ pub fn ensure_pack(install: &Path, locale: &str, pack: &Path) -> Result<()> {
         return Ok(());
     }
     let opened = Install::open(install, locale)?;
-    write_fresh_pack(&opened, parent, &name, pack, &expected)
+    write_fresh_pack(&opened, parent, &name, pack, &expected, sink)
 }
 
 /// Ensure `pack` is derived and up to date for `install`, automatically resolving
@@ -179,6 +189,17 @@ pub fn ensure_pack_auto(
     install: &Path,
     preferred_locale: Option<&str>,
     pack: &Path,
+) -> Result<PackStatus> {
+    ensure_pack_auto_with_progress(install, preferred_locale, pack, &NoopProgress)
+}
+
+/// Same as [`ensure_pack_auto`], streaming live derivation progress to `sink`
+/// whenever a rebuild is required.
+pub fn ensure_pack_auto_with_progress(
+    install: &Path,
+    preferred_locale: Option<&str>,
+    pack: &Path,
+    sink: &dyn ProgressSink,
 ) -> Result<PackStatus> {
     let (version, key) = read_build_identity(install)?;
     if let Some((locale, speech_locale)) =
@@ -218,7 +239,7 @@ pub fn ensure_pack_auto(
         }
     };
     let expected = format_stamp(&version, &key, opened.locale(), opened.speech_locale());
-    write_fresh_pack(&opened, parent, &name, pack, &expected)?;
+    write_fresh_pack(&opened, parent, &name, pack, &expected, sink)?;
     Ok(PackStatus {
         pack: pack.to_path_buf(),
         locale: opened.locale().to_owned(),
@@ -233,6 +254,7 @@ fn write_fresh_pack(
     name: &str,
     pack: &Path,
     expected_stamp: &str,
+    sink: &dyn ProgressSink,
 ) -> Result<()> {
     let prefix = format!("{name}.new.");
     for entry in fs::read_dir(parent)? {
@@ -243,7 +265,7 @@ fn write_fresh_pack(
     }
     let fresh = parent.join(format!("{prefix}{}", std::process::id()));
     fs::create_dir_all(&fresh)?;
-    build(opened, &fresh)?;
+    build_with_progress(opened, &fresh, sink)?;
     fs::write(fresh.join(STAMP), expected_stamp)?;
     remove_folder(pack)?;
     fs::rename(&fresh, pack)?;

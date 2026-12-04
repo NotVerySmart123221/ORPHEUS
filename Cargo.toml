@@ -196,3 +196,11 @@ opt-level = 2
 codegen-units = 256
 incremental = true
 debug = false
+
+[profile.gametest]
+inherits = "release"
+opt-level = 3
+codegen-units = 256
+incremental = true
+debug = false
+debug-assertions = true

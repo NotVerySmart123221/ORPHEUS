@@ -129,11 +129,33 @@ fn is_null_or_empty_array(value: Option<&Value>) -> bool {
 }
 
 pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
+    derive_with_progress(
+        install,
+        out,
+        crate::ProgressCtx {
+            step_index: 1,
+            total_steps: 1,
+            step_name: "enriched",
+            sink: &crate::NoopProgress,
+        },
+    )
+}
+
+pub fn derive_with_progress(
+    install: &Install,
+    out: &Path,
+    progress: crate::ProgressCtx<'_>,
+) -> Result<Vec<Output>> {
     let mut outputs = Vec::with_capacity(8);
+    progress.report(0, 4, "emotes & timings");
     outputs.extend(derive_emotes_and_timings(install)?);
+    progress.report(1, 4, "combat hurt volumes");
     outputs.push(derive_combat_hurt_volumes(install, out)?);
+    progress.report(2, 4, "combat voice");
     outputs.push(derive_combat_voice(install)?);
+    progress.report(3, 4, "map environment");
     outputs.push(derive_map_environment(install)?);
+    progress.report(4, 4, "enriched catalogs");
     Ok(outputs)
 }
 

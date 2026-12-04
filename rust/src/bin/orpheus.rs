@@ -18,10 +18,10 @@ use orpheus::{
     server::{Server, ServerConfig, bind_host},
 };
 use orpheus_assets::{
-    MANIFEST,
+    MANIFEST, StageProgress, TerminalProgress,
     cache::{
         BUILD, DERIVATIONS_KEY, default_runtime_dir, default_state_dir, discover_game_install,
-        ensure_pack_auto, is_pack_current, save_game_path,
+        ensure_pack_auto_with_progress, is_pack_current, save_game_path,
     },
     locate_client_program,
 };
@@ -274,15 +274,14 @@ fn resolve_runtime_pack(
                 )
             })?;
         }
-        let status = ensure_pack_auto(game, locale_filter, runtime)
+        let progress = TerminalProgress::stderr();
+        let status = ensure_pack_auto_with_progress(game, locale_filter, runtime, &progress)
             .map_err(|error| io::Error::other(format!("runtime derivation failed: {error}")))?;
         if status.rebuilt {
-            println!(
-                "Derived 104319 runtime pack ({}/{}) at {} (key {DERIVATIONS_KEY}).",
-                status.locale,
-                status.speech_locale,
-                status.pack.display()
-            );
+            progress.finish(&format!(
+                "Derived 104319 runtime ({}/{}, key {DERIVATIONS_KEY})",
+                status.locale, status.speech_locale
+            ));
         }
         return Ok(true);
     }
@@ -291,15 +290,17 @@ fn resolve_runtime_pack(
     }
     if let Some(game) = discover_game_install(None) {
         if let Some(default_rt) = default_runtime_dir() {
-            let status = ensure_pack_auto(&game, locale_filter, &default_rt)
-                .map_err(|error| io::Error::other(format!("runtime derivation failed: {error}")))?;
+            let progress = TerminalProgress::stderr();
+            let status =
+                ensure_pack_auto_with_progress(&game, locale_filter, &default_rt, &progress)
+                    .map_err(|error| {
+                        io::Error::other(format!("runtime derivation failed: {error}"))
+                    })?;
             if status.rebuilt {
-                println!(
-                    "Derived 104319 runtime pack ({}/{}) at {} (key {DERIVATIONS_KEY}).",
-                    status.locale,
-                    status.speech_locale,
-                    status.pack.display()
-                );
+                progress.finish(&format!(
+                    "Derived 104319 runtime ({}/{}, key {DERIVATIONS_KEY})",
+                    status.locale, status.speech_locale
+                ));
             }
             *runtime = default_rt;
             return Ok(true);
@@ -368,6 +369,8 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     })?;
     let _ = save_game_path(&game_install);
 
+    let stages = StageProgress::stderr(4);
+    stages.stage(1, "Checking / deriving 104319 runtime pack");
     resolve_runtime_pack(
         &mut opts.config.runtime,
         Some(&game_install),
@@ -387,12 +390,14 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let rpc_port = opts.config.rpc_port;
     let ai_script_configured = opts.config.ai_script.is_some();
     let debug_control_enabled = opts.config.debug_control;
+    stages.stage(2, "Starting local Battle.net / Lobby / Game server");
     let mut server = Server::start(opts.config)?;
     print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
 
     let repo_root = env::current_dir()
         .ok()
         .filter(|dir| dir.join("relay").is_dir());
+    stages.stage(3, "Resolving client TLS relay DLL");
     let launch_opts = LaunchOptions {
         game_install,
         relay_dll: opts.relay_dll,
@@ -404,6 +409,7 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
         repo_root,
     };
 
+    stages.stage(4, "Launching & injecting Overwatch.exe");
     let mut child = match launch_and_inject_client(&launch_opts) {
         Ok(child) => child,
         Err(error) => {
@@ -411,6 +417,7 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
             return Err(error);
         }
     };
+    stages.complete(&format!("Overwatch.exe (PID {}) running", child.id()));
     println!(
         "Overwatch.exe (PID {}) started. Close the game when finished.",
         child.id()

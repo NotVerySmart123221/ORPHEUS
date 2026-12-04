@@ -101,15 +101,35 @@ fn extract_stat_group(
     StatGroup { default, modes }
 }
 
-pub fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
+pub fn derive(install: &Install, out: &Path) -> Result<Vec<Output>> {
+    derive_with_progress(
+        install,
+        out,
+        crate::ProgressCtx {
+            step_index: 1,
+            total_steps: 1,
+            step_name: "heroes",
+            sink: &crate::NoopProgress,
+        },
+    )
+}
+
+pub fn derive_with_progress(
+    install: &Install,
+    _out: &Path,
+    progress: crate::ProgressCtx<'_>,
+) -> Result<Vec<Output>> {
     let hero_guids = install.guids(HERO_TYPE);
+    let total = hero_guids.len().max(1);
+    progress.report(0, total, "hero catalogs");
     let hero_assets = install.stu_all(&hero_guids);
 
     let mut game_heroes = BTreeMap::new();
     let mut hero_stats = BTreeMap::new();
     let mut used_stats = BTreeSet::new();
 
-    for (guid, result) in &hero_assets {
+    for (idx, (guid, result)) in hero_assets.iter().enumerate() {
+        progress.report(idx + 1, total, "");
         let Ok(asset) = result else {
             continue;
         };
