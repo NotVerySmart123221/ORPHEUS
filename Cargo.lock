@@ -1062,6 +1062,8 @@ dependencies = [
  "lzma-rust2",
  "orpheus-casc",
  "orpheus-collision",
+ "orpheus-runtime",
+ "orpheus-statescript",
  "orpheus-stu",
  "prost-reflect",
  "serde",

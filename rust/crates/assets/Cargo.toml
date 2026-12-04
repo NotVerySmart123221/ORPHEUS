@@ -23,6 +23,9 @@ sha2 = "0.10"
 sha2 = "0.10"
 
 [dev-dependencies]
+flate2 = "1.1"
 orpheus-collision = { path = "../collision" }
+orpheus-runtime = { path = "../runtime" }
+orpheus-statescript = { path = "../statescript" }
 prost-reflect = "0.16"
 tempfile = "3"

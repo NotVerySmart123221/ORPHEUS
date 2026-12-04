@@ -57,7 +57,7 @@ pub struct Class {
     pub hash: u32,
     pub size: u32,
     pub name: &'static str,
-    parent: Option<u32>,
+    pub parent: Option<u32>,
     fields: Vec<Field>,
 }
 
@@ -75,6 +75,10 @@ impl Types {
 
     pub fn class(&self, hash: u32) -> Option<&Class> {
         self.classes.get(&hash)
+    }
+
+    pub fn classes(&self) -> impl Iterator<Item = &Class> {
+        self.classes.values()
     }
 
     pub fn class_named(&self, name: &str) -> Option<&Class> {

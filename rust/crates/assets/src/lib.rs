@@ -10,8 +10,10 @@
 pub mod arcade_cards;
 pub mod cache;
 pub mod client;
+pub mod codecs;
 pub mod collision;
 pub mod enriched;
+pub mod graphs;
 pub mod guid_names;
 pub mod heroes;
 mod install;
@@ -20,6 +22,7 @@ pub mod lists;
 pub mod lobby_templates;
 pub mod maps;
 pub mod model;
+pub mod movers;
 pub mod navigation;
 pub mod prop_shapes;
 pub mod queues;
@@ -29,9 +32,12 @@ pub mod status_scripts;
 pub mod voice;
 
 use std::{
+    collections::BTreeMap,
     fmt, fs, io,
     path::{Path, PathBuf},
 };
+
+use sha2::{Digest, Sha256};
 
 pub use install::{
     Install, guid_from_parts, guid_hex, guid_name, guid_type, install_root, locate_client_program,
@@ -168,14 +174,51 @@ pub const DERIVATIONS: &[Derivation] = &[
         name: "junkenstein",
         derive: junkenstein::derive,
     },
+    Derivation {
+        name: "graphs",
+        derive: graphs::derive,
+    },
+    Derivation {
+        name: "movers",
+        derive: movers::derive,
+    },
+    Derivation {
+        name: "codecs",
+        derive: codecs::derive,
+    },
 ];
 
 pub const OUTPUTS: &str = "outputs.txt";
+pub const MANIFEST: &str = "manifest.json";
+const MANIFEST_SCHEMA: &str = "orpheus-runtime-copy-v1";
 
-/// Run every registered derivation and write its outputs under `out`.
+/// Run every registered derivation, write its outputs under `out`, and emit
+/// `manifest.json` (`orpheus-runtime-copy-v1`) covering every written payload.
 pub fn build(install: &Install, out: &Path) -> Result<Vec<PathBuf>> {
     let names: Vec<&str> = DERIVATIONS.iter().map(|d| d.name).collect();
-    build_selected(install, out, &names)
+    let written = build_selected(install, out, &names)?;
+    write_manifest(out, &written)?;
+    Ok(written)
+}
+
+fn write_manifest(out: &Path, written: &[PathBuf]) -> Result<()> {
+    let mut hashes: BTreeMap<String, String> = BTreeMap::new();
+    for path in written {
+        let rel = path
+            .strip_prefix(out)
+            .map_err(|_| asset_error(format!("output escapes pack root: {}", path.display())))?;
+        let key = rel.to_string_lossy().replace('\\', "/");
+        let bytes = fs::read(path)?;
+        hashes.insert(key, format!("{:x}", Sha256::digest(&bytes)));
+    }
+    let manifest = serde_json::json!({
+        "schema": MANIFEST_SCHEMA,
+        "sha256": hashes,
+    });
+    let mut bytes = serde_json::to_vec_pretty(&manifest).expect("manifest JSON serializes");
+    bytes.push(b'\n');
+    fs::write(out.join(MANIFEST), bytes)?;
+    Ok(())
 }
 
 /// Run only the named derivations in dependency order and write their outputs under `out`.

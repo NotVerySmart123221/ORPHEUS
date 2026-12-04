@@ -4,9 +4,9 @@
 use std::{fs, path::PathBuf};
 
 use orpheus_assets::{
-    Difference, Install, arcade_cards, build, client, diff, enriched, first_difference, heroes,
-    junkenstein, lists, lobby_templates, maps, model, queues, resource_keys, spawners,
-    status_scripts, voice,
+    Difference, Install, MANIFEST, arcade_cards, build, client, codecs, diff, enriched,
+    first_difference, graphs, heroes, junkenstein, lists, lobby_templates, maps, model, movers,
+    queues, resource_keys, spawners, status_scripts, voice,
 };
 use prost_reflect::DescriptorPool;
 
@@ -26,9 +26,9 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
 
     let install = Install::open_any_locale(&game_dir).unwrap();
     let written = build(&install, temp.path()).unwrap();
-    assert_eq!(written.len(), 31 + 190 + 77 + 78);
+    assert_eq!(written.len(), 31 + 190 + 77 + 78 + 3);
 
-    // Exact byte/JSON-value oracle parity across all 24 directly matching files.
+    // Exact byte/JSON-value oracle parity across all 26 directly matching files.
     for relative in [
         client::LOBBY_SCHEMAS,
         client::GAME_SCHEMAS,
@@ -53,6 +53,8 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         maps::COLLISION_KEYS,
         spawners::AI_SPAWNERS,
         queues::GAME_QUEUES,
+        movers::GAME_MOVERS,
+        codecs::STATESCRIPT_CODECS,
     ] {
         let output = orpheus_assets::Output {
             path: relative.into(),
@@ -409,4 +411,123 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
             "missing aicells/{map_hex}.bin.gz"
         );
     }
+
+    // Verify game_graphs_174.json.gz matches the oracle:
+    // - All 736 graphs, entities, mode_variables, mode_scripts, mode_rulesets,
+    //   status/possessable/projectile dependencies, persistent_projectiles,
+    //   asset_categories, asset_textures, roots, missing, and junkenstein
+    //   pairs/entities/player_target_tags match 100% with zero diffs.
+    // - `bodies` matches 100% up to sub-1e-20 f32 sin/cos noise (~9.8e-32) in
+    //   `model_hardpoints` reference bone matrices.
+    // - `junkenstein.added_graphs` only varies by build-order history (graph 564
+    //   is already present in `graphs` from status/possessable closure).
+    let read_gz_json = |path: PathBuf| -> serde_json::Value {
+        let raw = fs::read(&path).unwrap();
+        let mut text = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(raw.as_slice()), &mut text)
+            .unwrap();
+        serde_json::from_slice(&text).unwrap()
+    };
+    let derived_graphs = read_gz_json(temp.path().join(graphs::GAME_GRAPHS));
+    let oracle_graphs = read_gz_json(oracle_dir.join(graphs::GAME_GRAPHS));
+    for key in [
+        "version",
+        "roots",
+        "entities",
+        "missing",
+        "graphs",
+        "mode_variables",
+        "mode_scripts",
+        "mode_rulesets",
+        "status_graph_dependencies",
+        "possessable_graph_dependencies",
+        "persistent_projectiles",
+        "projectile_graph_dependencies",
+        "asset_categories",
+        "asset_textures",
+    ] {
+        assert_eq!(
+            first_difference(&derived_graphs[key], &oracle_graphs[key], key),
+            None,
+            "oracle mismatch in game_graphs_174.json.gz for {key}"
+        );
+    }
+    for key in ["pairs", "entities", "player_target_tags"] {
+        assert_eq!(
+            first_difference(
+                &derived_graphs["junkenstein"][key],
+                &oracle_graphs["junkenstein"][key],
+                key
+            ),
+            None,
+            "oracle mismatch in game_graphs_174.json.gz junkenstein.{key}"
+        );
+    }
+    assert!(
+        derived_graphs["junkenstein"]["added_graphs"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 24
+    );
+    fn assert_json_approx_eq(a: &serde_json::Value, b: &serde_json::Value, at: &str) {
+        use serde_json::Value::{Array, Object};
+        match (a, b) {
+            (Object(a), Object(b)) => {
+                assert_eq!(a.len(), b.len(), "key count mismatch at {at}");
+                for (k, v) in a {
+                    let other = b.get(k).unwrap_or_else(|| panic!("extra key {at}.{k}"));
+                    assert_json_approx_eq(v, other, &format!("{at}.{k}"));
+                }
+            }
+            (Array(a), Array(b)) => {
+                assert_eq!(a.len(), b.len(), "array len mismatch at {at}");
+                for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                    assert_json_approx_eq(x, y, &format!("{at}[{i}]"));
+                }
+            }
+            _ => match (a.as_f64(), b.as_f64()) {
+                (Some(x), Some(y)) => {
+                    assert!(
+                        (x - y).abs() <= 1e-20,
+                        "float mismatch at {at}: {x} vs {y} (diff={})",
+                        (x - y).abs()
+                    );
+                }
+                _ => assert_eq!(a, b, "value mismatch at {at}"),
+            },
+        }
+    }
+    assert_json_approx_eq(
+        &derived_graphs["bodies"],
+        &oracle_graphs["bodies"],
+        "bodies",
+    );
+
+    // Verify manifest.json covers every written payload with schema orpheus-runtime-copy-v1.
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join(MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest["schema"], "orpheus-runtime-copy-v1");
+    let sha256 = manifest["sha256"].as_object().unwrap();
+    assert_eq!(sha256.len(), written.len());
+    for key in [
+        graphs::GAME_GRAPHS,
+        movers::GAME_MOVERS,
+        codecs::STATESCRIPT_CODECS,
+        "collision/0688.col",
+        "collision/0688.rays.col",
+        "data/navigation/0688.json.gz",
+        "data/aicells/0688.bin.gz",
+    ] {
+        assert!(
+            sha256.contains_key(key),
+            "manifest.json missing expected entry {key}"
+        );
+    }
+
+    // Verify the pure-Rust derived pack passes runtime preflight and StateScript GraphStore loading.
+    orpheus_runtime::check_practice_runtime(temp.path())
+        .expect("pure-Rust derived pack must pass check_practice_runtime");
+    orpheus_statescript::script_graph::GraphStore::load(temp.path().join(graphs::GAME_GRAPHS))
+        .expect("pure-Rust derived game_graphs_174.json.gz must load in GraphStore");
 }
