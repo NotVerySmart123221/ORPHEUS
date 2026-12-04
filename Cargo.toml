@@ -140,6 +140,10 @@ path = "rust/tests/seismic_slam.rs"
 name = "server_bind_host"
 path = "rust/tests/server_bind_host.rs"
 
+[[test]]
+name = "source_line_limit"
+path = "rust/tests/source_line_limit.rs"
+
 [[bench]]
 name = "script_actions"
 path = "rust/benches/script_actions.rs"

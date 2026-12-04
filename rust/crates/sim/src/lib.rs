@@ -16,6 +16,7 @@ pub mod facing;
 pub mod hero_ability_rules;
 pub mod linked_aim;
 pub mod pipeline;
+pub mod pvp_rules;
 pub mod weapon_spread;
 
 #[cfg(test)]
@@ -23,9 +24,11 @@ mod dag_tests {
     #[test]
     fn sim_crate_has_zero_dependency_on_lobby() {
         let manifest = include_str!("../Cargo.toml");
-        assert!(
-            !manifest.contains("orpheus-lobby"),
-            "orpheus-sim must never depend on orpheus-lobby"
-        );
+        for forbidden in ["orpheus-lobby", "orpheus-bnet", "orpheus-casc"] {
+            assert!(
+                !manifest.contains(forbidden),
+                "orpheus-sim must never depend on {forbidden}"
+            );
+        }
     }
 }
