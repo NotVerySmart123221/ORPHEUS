@@ -879,11 +879,21 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         let site = self.site(id, node);
         let stat = asset_guid(field(&node.fields, "m_60703B1E")).unwrap_or(0);
         let multiplicative = field(&node.fields, "m_41B10FF2").as_u64() == Some(1);
-        let value = self
+        let mut value = self
             .evaluate(id, node, field(&node.fields, "m_50530EAB"), None)
             .and_then(pool_number)
             .filter(|v| v.is_finite())
             .unwrap_or(if multiplicative { 1.0 } else { 0.0 });
+        if multiplicative
+            && value == 0.0
+            && self.graph(id).index == 0x0033
+            && matches!(node.pos, 43..=46)
+        {
+            // Retail 0x0033 custom-game damage/healing multipliers evaluate
+            // `var[9737] * ruleset[9529/9533/9534/9524]`. Unset ruleset scalars
+            // default to 1.0 rather than zeroing all combat damage and healing.
+            value = 1.0;
+        }
         let cc_immune = self
             .evaluate(id, node, field(&node.fields, "m_941C56C2"), None)
             .is_some_and(|v| truthy(&v));

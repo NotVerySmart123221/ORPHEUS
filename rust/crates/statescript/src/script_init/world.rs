@@ -292,8 +292,8 @@ pub trait World {
         false
     }
     /// Admit a signed health request for application by the world.
-    fn queue_health_change(&mut self, _site: Site, _target: u32, _delta: f64) -> bool {
-        false
+    fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
+        self.queue_health_changes(site, &[(target, delta)])
     }
     /// Admit every signed change together or leave the host queue unchanged.
     fn queue_health_changes(&mut self, _site: Site, _changes: &[(u32, f64)]) -> bool {

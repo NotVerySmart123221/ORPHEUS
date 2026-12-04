@@ -76,12 +76,23 @@ struct RifleWorld(Arc<GraphStore>);
 
 impl World for RifleWorld {
     fn ruleset(&mut self, id: u32) -> Option<Value> {
-        match id {
+        crate::body_ruleset::get(
+            &self.0,
+            0x0230_0000_0000_0018,
+            crate::game_heroes::SOLDIER,
+            crate::body_ruleset::ActorKind::Player,
+            id,
+        )
+        .or(match id {
             0x2538 | 0x2819 | 0x32e8 => Some(Value::Float(1.0)),
             0x260f => Some(Value::Bool(true)),
             0x281a | 0x32e0 | 0x32e9 => Some(Value::Bool(false)),
             _ => None,
-        }
+        })
+    }
+
+    fn engine_setting(&self, _site: Site, key: u32) -> crate::script_expr::EngineSetting {
+        crate::body_ruleset::engine_setting(&self.0, 0x0230_0000_0000_0018, key)
     }
 
     fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
@@ -102,13 +113,88 @@ impl World for RifleWorld {
                 Some(Value::Entity(GAME_MODE_ENTITY))
             }
             "STU_D3EB8D87" | "STU_A77AC2AC" => Some(Value::Null),
-            "STU_4A101787" => Some(Value::Bool(false)),
+            "STU_4A101787" | "STU_F76C486C" | "STU_783B4CF0" | "STU_32E6E4D8" | "STU_AC829876"
+            | "STU_25ECB55F" | "STU_1ED4F039" | "STU_F7262B36" | "STU_E18C7DE7" => {
+                Some(Value::Bool(false))
+            }
+            "STU_FDBB0B67" => Some(Value::Float(1.0)),
             _ => None,
         }
     }
 
     fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
         None
+    }
+
+    fn body_scale(&mut self, _site: Site, _target: u32, _override_value: &Value) -> Option<f64> {
+        Some(1.0)
+    }
+
+    fn body_health(
+        &self,
+        _site: Site,
+        _kind: Option<crate::script_runtime::PoolKind>,
+        _maximum: bool,
+    ) -> Option<f64> {
+        Some(200.0)
+    }
+
+    fn temporary_shield_current(&self, _site: Site, _identifier: u64) -> Option<f64> {
+        Some(0.0)
+    }
+
+    fn has_target_tag(&self, _site: Site, _entity: u32, _tag: u64) -> Option<bool> {
+        Some(false)
+    }
+
+    fn body_on_fire(&mut self, _site: Site, _entity: u32) -> Option<crate::script_expr::OnFire> {
+        Some(crate::script_expr::OnFire::NoStats)
+    }
+
+    fn related_entity(
+        &mut self,
+        _site: Site,
+        _relation: crate::script_expr::EntityRelation,
+        _entity: u32,
+    ) -> Option<u32> {
+        Some(0)
+    }
+
+    fn admits_generic_player_runtime(&self, _site: Site) -> bool {
+        true
+    }
+
+    fn for_code_transport(&self, _site: Site) -> Option<bool> {
+        Some(false)
+    }
+
+    fn local_combat_context_available(&self, _site: Site) -> Option<bool> {
+        Some(false)
+    }
+
+    fn outline_context_available(&self, _site: Site) -> Option<bool> {
+        Some(false)
+    }
+
+    fn player_stats_available(&self, _site: Site) -> Option<bool> {
+        Some(false)
+    }
+
+    fn movement_sample(&self, _site: Site) -> Option<crate::script_init::MovementSample> {
+        Some(crate::script_init::MovementSample {
+            flags: 0,
+            air_ticks: 0,
+            pose_frame: None,
+        })
+    }
+
+    fn set_target_tag_effect(
+        &mut self,
+        _site: Site,
+        _effect: crate::script_init::TargetTagEffect,
+        _active: bool,
+    ) -> bool {
+        true
     }
 }
 
@@ -1055,7 +1141,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(rocket.definition, Some(0x0400_0000_0000_072c));
-        assert_eq!((rocket.speed, rocket.lifetime), (50.0, 2.0));
+        assert_eq!(
+            (rocket.speed, rocket.lifetime, rocket.max_distance),
+            (50.0, 5.0, Some(100.0))
+        );
         let direct = rocket.direct.unwrap();
         assert_eq!(
             (direct.amount, direct.loadout),
@@ -1159,7 +1248,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 (16480, 1, 0),
-                (16592, 1, 1),
+                (16591, 1, 1),
                 (16702, 1, 2),
                 (16813, 1, 3),
                 (16924, 1, 4),
@@ -1197,7 +1286,7 @@ mod tests {
             evaluate(node.field("m_FEC435C6").unwrap()),
             Ok(Value::Integer(180))
         );
-        assert!(component.take_shots().is_none());
+        assert_eq!(component.take_shots(), Some(Vec::new()));
     }
 
     #[test]

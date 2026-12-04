@@ -174,8 +174,16 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
         };
         let mut targets: Vec<u32> = if !drop_exited && !self.machine.owner_dead {
+            let site = self.site(key.instance, node);
             self.state(key)
-                .map(|state| state.tracked_targets.clone())
+                .map(|state| {
+                    state
+                        .tracked_targets
+                        .iter()
+                        .copied()
+                        .filter(|&entity| self.world.entity_alive(site, entity))
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()

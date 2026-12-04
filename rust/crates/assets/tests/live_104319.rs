@@ -95,58 +95,67 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
     }
 
     // `orpheus-casc` decrypts TACTLib's static [1.74] Salsa20 key (0x28B8_EBB4_62B8_3EEA),
-    // which DataTool `--skip-keys` skipped when producing the oracle pack. Verify the exact
-    // 2 bonus maps and 1 bonus OWL skin are present and every remaining entry matches 100%.
-    let mut maps_val: serde_json::Value =
-        serde_json::from_slice(&fs::read(temp.path().join(lists::EXTRACTED_MAPS)).unwrap())
-            .unwrap();
-    let maps_obj = maps_val.as_object_mut().unwrap();
-    for bonus in ["000000000EEE.09F", "000000000F14.09F"] {
-        assert!(
-            maps_obj.remove(bonus).is_some(),
-            "expected static-key-decrypted map {bonus}"
+    // which DataTool `--skip-keys` skipped when producing legacy oracle packs. If the oracle
+    // was built by pure-Rust `orpheus-assets`, it already matches 100% verbatim; otherwise
+    // verify the exact 2 bonus maps and 1 bonus OWL skin are present and everything else matches.
+    let maps_raw = orpheus_assets::Output {
+        path: lists::EXTRACTED_MAPS.into(),
+        bytes: fs::read(temp.path().join(lists::EXTRACTED_MAPS)).unwrap(),
+    };
+    if diff(&maps_raw, &oracle_dir).unwrap() != Difference::Same {
+        let mut maps_val: serde_json::Value = serde_json::from_slice(&maps_raw.bytes).unwrap();
+        let maps_obj = maps_val.as_object_mut().unwrap();
+        for bonus in ["000000000EEE.09F", "000000000F14.09F"] {
+            assert!(
+                maps_obj.remove(bonus).is_some(),
+                "expected static-key-decrypted map {bonus}"
+            );
+        }
+        assert_eq!(
+            diff(
+                &orpheus_assets::Output::json(lists::EXTRACTED_MAPS, &maps_val),
+                &oracle_dir
+            )
+            .unwrap(),
+            Difference::Same,
+            "oracle mismatch for {}",
+            lists::EXTRACTED_MAPS
         );
     }
-    assert_eq!(
-        diff(
-            &orpheus_assets::Output::json(lists::EXTRACTED_MAPS, &maps_val),
-            &oracle_dir
-        )
-        .unwrap(),
-        Difference::Same,
-        "oracle mismatch for {}",
-        lists::EXTRACTED_MAPS
-    );
 
-    let mut items_val: serde_json::Value =
-        serde_json::from_slice(&fs::read(temp.path().join(lists::EXTRACTED_ITEMS)).unwrap())
-            .unwrap();
-    let mut removed_bonus_skin = false;
-    for prog in items_val.as_object_mut().unwrap().values_mut() {
-        if let Some(other) = prog.get_mut("OtherUnlocks").and_then(|v| v.as_array_mut()) {
-            let before = other.len();
-            other.retain(|entry| {
-                entry.get("GUID").and_then(|g| g.as_str()) != Some("000000005058.0A5")
-            });
-            if other.len() < before {
-                removed_bonus_skin = true;
+    let items_raw = orpheus_assets::Output {
+        path: lists::EXTRACTED_ITEMS.into(),
+        bytes: fs::read(temp.path().join(lists::EXTRACTED_ITEMS)).unwrap(),
+    };
+    if diff(&items_raw, &oracle_dir).unwrap() != Difference::Same {
+        let mut items_val: serde_json::Value = serde_json::from_slice(&items_raw.bytes).unwrap();
+        let mut removed_bonus_skin = false;
+        for prog in items_val.as_object_mut().unwrap().values_mut() {
+            if let Some(other) = prog.get_mut("OtherUnlocks").and_then(|v| v.as_array_mut()) {
+                let before = other.len();
+                other.retain(|entry| {
+                    entry.get("GUID").and_then(|g| g.as_str()) != Some("000000005058.0A5")
+                });
+                if other.len() < before {
+                    removed_bonus_skin = true;
+                }
             }
         }
+        assert!(
+            removed_bonus_skin,
+            "expected static-key-decrypted OWL skin 000000005058.0A5"
+        );
+        assert_eq!(
+            diff(
+                &orpheus_assets::Output::json(lists::EXTRACTED_ITEMS, &items_val),
+                &oracle_dir
+            )
+            .unwrap(),
+            Difference::Same,
+            "oracle mismatch for {}",
+            lists::EXTRACTED_ITEMS
+        );
     }
-    assert!(
-        removed_bonus_skin,
-        "expected static-key-decrypted OWL skin 000000005058.0A5"
-    );
-    assert_eq!(
-        diff(
-            &orpheus_assets::Output::json(lists::EXTRACTED_ITEMS, &items_val),
-            &oracle_dir
-        )
-        .unwrap(),
-        Difference::Same,
-        "oracle mismatch for {}",
-        lists::EXTRACTED_ITEMS
-    );
 
     // Verify Battle.net FileDescriptorSet decodes cleanly and exposes all messages used by bnet_protocol.rs.
     let descriptors = fs::read(temp.path().join(client::BNET_DESCRIPTORS)).unwrap();
@@ -207,52 +216,58 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         "expected static-key-decrypted 1A3 resource key in pure-Rust output"
     );
 
-    // Verify clean-room `data/retail_templates.json` matches the oracle once the 2 static-key
-    // map headers (0EEE, 0F14) and 1 static-key Genji OWL skin (5058) are stripped.
-    let mut rt_val: serde_json::Value = serde_json::from_slice(
-        &fs::read(temp.path().join(lobby_templates::RETAIL_TEMPLATES)).unwrap(),
+    // Verify clean-room `data/retail_templates.json` matches the oracle verbatim when the oracle
+    // was built with static keys, or after stripping the 2 static-key map headers (0EEE, 0F14)
+    // and 1 static-key Genji OWL skin (5058) for legacy `--skip-keys` oracles.
+    let raw_rt_bytes = fs::read(temp.path().join(lobby_templates::RETAIL_TEMPLATES)).unwrap();
+    let mut rt_val: serde_json::Value = serde_json::from_slice(&raw_rt_bytes).unwrap();
+    let verbatim_rt = diff(
+        &orpheus_assets::Output::json(lobby_templates::RETAIL_TEMPLATES, &rt_val),
+        &oracle_dir,
     )
     .unwrap();
-    let mut stripped_maps = 0usize;
-    let mut stripped_skin = false;
-    for row in rt_val["server"].as_array_mut().unwrap() {
-        let msg_id = row[1].as_u64().unwrap_or(0);
-        if msg_id == 20505 {
-            let maps = row[2]["+0xA8"].as_array_mut().unwrap();
-            let before = maps.len();
-            maps.retain(|v| {
-                !matches!(
-                    v.as_u64(),
-                    Some(0x0790_0000_0000_0EEE | 0x0790_0000_0000_0F14)
-                )
-            });
-            stripped_maps = before - maps.len();
-        } else if msg_id == 24900 {
-            for store in row[2]["+0x98"].as_array_mut().unwrap() {
-                let entries = store["+0x0"].as_array_mut().unwrap();
-                let before = entries.len();
-                entries.retain(|e| e["+0x0"].as_u64() != Some(0x0250_0000_0000_5058));
-                if entries.len() < before {
-                    stripped_skin = true;
+    if verbatim_rt != Difference::Same {
+        let mut stripped_maps = 0usize;
+        let mut stripped_skin = false;
+        for row in rt_val["server"].as_array_mut().unwrap() {
+            let msg_id = row[1].as_u64().unwrap_or(0);
+            if msg_id == 20505 {
+                let maps = row[2]["+0xA8"].as_array_mut().unwrap();
+                let before = maps.len();
+                maps.retain(|v| {
+                    !matches!(
+                        v.as_u64(),
+                        Some(0x0790_0000_0000_0EEE | 0x0790_0000_0000_0F14)
+                    )
+                });
+                stripped_maps = before - maps.len();
+            } else if msg_id == 24900 {
+                for store in row[2]["+0x98"].as_array_mut().unwrap() {
+                    let entries = store["+0x0"].as_array_mut().unwrap();
+                    let before = entries.len();
+                    entries.retain(|e| e["+0x0"].as_u64() != Some(0x0250_0000_0000_5058));
+                    if entries.len() < before {
+                        stripped_skin = true;
+                    }
                 }
             }
         }
+        assert_eq!(
+            stripped_maps, 2,
+            "expected 2 static-key map headers in 20505"
+        );
+        assert!(stripped_skin, "expected static-key Genji OWL skin in 24900");
+        assert_eq!(
+            diff(
+                &orpheus_assets::Output::json(lobby_templates::RETAIL_TEMPLATES, &rt_val),
+                &oracle_dir
+            )
+            .unwrap(),
+            Difference::Same,
+            "oracle mismatch for {}",
+            lobby_templates::RETAIL_TEMPLATES
+        );
     }
-    assert_eq!(
-        stripped_maps, 2,
-        "expected 2 static-key map headers in 20505"
-    );
-    assert!(stripped_skin, "expected static-key Genji OWL skin in 24900");
-    assert_eq!(
-        diff(
-            &orpheus_assets::Output::json(lobby_templates::RETAIL_TEMPLATES, &rt_val),
-            &oracle_dir
-        )
-        .unwrap(),
-        Difference::Same,
-        "oracle mismatch for {}",
-        lobby_templates::RETAIL_TEMPLATES
-    );
 
     // Verify collision_props_174.json: `_source`, `maps`, `defs`, `modes` match 100%,
     // and every model in `models` has identical `ckey` and `size` (allowing an alternate

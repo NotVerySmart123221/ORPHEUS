@@ -397,7 +397,9 @@ fn gates_non_empty(condition: &Json, result: Variable) -> bool {
     let expr = &condition["m_expression"];
     condition["m_configVars"].is_null()
         && expr["m_fragments"].is_null()
-        && expr["m_D99EF254"] == serde_json::json!([0])
+        && expr["m_D99EF254"]
+            .as_array()
+            .is_some_and(|values| values.len() == 1 && values[0].as_f64() == Some(0.0))
         && expr["m_opcodes"] == serde_json::json!([8, 0, 6, 0, 36, 0])
         && expr["m_dynamicVars"]
             .as_array()

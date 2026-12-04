@@ -364,7 +364,7 @@ impl RoomSimulation {
             self.set_player_defenders(defenders);
         }
         let stock_launches = self.advance_stock_bots(queries, tick);
-        if !stock_launches.is_empty() {
+        if !stock_launches.is_empty() || !self.external_enemy_damage.is_empty() {
             self.activate_combat();
         }
         if !self.combat_active {
@@ -376,6 +376,7 @@ impl RoomSimulation {
             self.flush_health_events();
             return self.respawn_due(tick, now);
         }
+        let mut enemy_damage = std::mem::take(&mut self.external_enemy_damage);
         let states = self.checked_states()?;
         let has_enemies = states.iter().any(|state| state.enemy.is_some());
         let external_and_players = if has_enemies {
@@ -422,7 +423,6 @@ impl RoomSimulation {
         };
         let mut retired = Vec::new();
         let mut launched = Vec::new();
-        let mut enemy_damage = Vec::new();
         #[cfg(any(test, feature = "inspector"))]
         let mut recorded_rays = Vec::new();
         let witch_present = states

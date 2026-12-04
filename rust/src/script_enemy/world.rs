@@ -1233,7 +1233,16 @@ impl World for EnemyWorld<'_> {
         if self.binding.retired_entities.contains(&entity) {
             return None;
         }
-        self.forward(entity)
+        if let Some(forward) = self.forward(entity) {
+            return Some(forward);
+        }
+        self.binding
+            .roster
+            .as_deref()
+            .into_iter()
+            .flatten()
+            .find(|target| target.entity == entity)
+            .map(|_| [0.0, 0.0, 1.0])
     }
 
     fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
@@ -1276,8 +1285,14 @@ impl World for EnemyWorld<'_> {
     fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
         self.binding
             .spatial_frame
-            .as_deref()?
-            .actor_eye_position(entity)
+            .as_deref()
+            .and_then(|frame| frame.actor_eye_position(entity))
+            .or_else(|| {
+                (entity == self.binding.body).then(|| {
+                    let [x, y, z] = self.binding.pose.position;
+                    [x, y + 1.5, z]
+                })
+            })
     }
 
     fn targets_with_tag(&self, site: Site, tag: u64, excluded: u64) -> Option<Vec<u32>> {
@@ -1625,6 +1640,20 @@ impl World for EnemyWorld<'_> {
     }
 
     fn native(&mut self, site: Site, config: &Json) -> Option<Value> {
+        if site.entity == self.binding.body {
+            let yaw = f64::from(self.binding.pose.yaw) * std::f64::consts::TAU / 65_536.0;
+            let (sin, cos) = yaw.sin_cos();
+            let vector = match config.get("$").and_then(Json::as_str) {
+                Some("STU_021D01CD") | Some("STU_24087C9E") => Some([sin, 0.0, cos]),
+                Some("STU_66F3B89E") => Some([cos, 0.0, -sin]),
+                Some("STU_EE66D6C3") => Some([0.0, 1.0, 0.0]),
+                Some("STU_FC99C77E") => Some(self.binding.pose.position),
+                _ => None,
+            };
+            if let Some(vector) = vector {
+                return Some(Value::Vector(vector.map(|v| f64::from(v as f32))));
+            }
+        }
         if site.entity == self.binding.body
             && crate::script_expr::native_fields(config, &["m_entity", "m_filter"])
             && config["$"] == "STU_AC829876"
@@ -1777,6 +1806,8 @@ impl World for EnemyWorld<'_> {
         }
         if native_shape(config, "STU_A3DEF368", None) {
             Some(Value::Entity(GAME_MODE_ENTITY))
+        } else if native_shape(config, "STU_9622CAD6", None) {
+            Some(Value::Entity(0))
         } else if native_shape(config, "STU_37F20D24", Some("m_resourceKey"))
             && config.get("m_resourceKey").is_none_or(Json::is_null)
         {

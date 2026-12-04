@@ -27,20 +27,24 @@ fn handshake(client: &mut TcpStream) -> (Jam, Jam) {
     fn proof(first: &[u8], second: &[u8]) -> [u8; 32] {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
-        let mut mac = Hmac::<Sha256>::new_from_slice(&[0x55; 64]).unwrap();
+        let mut mac = Hmac::<Sha256>::new_from_slice(&[0; 32]).unwrap();
         mac.update(first);
         mac.update(second);
         mac.finalize().into_bytes().into()
     }
-    let mut challenge = [0u8; 65];
+    client.write_all(b"HELLO PRO CLIENT\0").unwrap();
+    let mut hello = [0; 17];
+    client.read_exact(&mut hello).unwrap();
+    assert_eq!(&hello, b"HELLO PRO SERVER\0");
+    let nonce = [0x83; 40];
+    client.write_all(&nonce).unwrap();
+    let mut challenge = [0; 65];
     client.read_exact(&mut challenge).unwrap();
-    let nonce = [0x11u8; 40];
+    let mut answer = [0; 40];
     let client_proof = proof(&nonce[8..], &challenge[33..]);
-    let mut reply = Vec::new();
-    reply.extend_from_slice(&client_proof);
-    reply.extend_from_slice(&nonce);
-    client.write_all(&reply).unwrap();
-    let mut state = [0u8; 33];
+    answer[8..].copy_from_slice(&client_proof);
+    client.write_all(&answer).unwrap();
+    let mut state = [0; 324];
     client.read_exact(&mut state).unwrap();
     let server_proof = proof(&challenge[33..], &nonce[8..]);
     assert_eq!(&state[..32], &server_proof);
@@ -148,7 +152,7 @@ fn native_server_logs_in_saved_profile_and_loads_practice_over_udp() {
     );
 
     let mut tcp = TcpStream::connect(lobby).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let (mut tx, rx) = handshake(&mut tcp);
     let groups = [
         IN_CONNECT,
@@ -180,10 +184,11 @@ fn native_server_logs_in_saved_profile_and_loads_practice_over_udp() {
             let mut replies = Vec::new();
             let mut buf = [0; 8192];
             let timeout = if expected.contains(&(HANDOFF, 7, HANDOFF_MESSAGE)) {
-                Duration::from_secs(15)
+                Duration::from_secs(30)
             } else {
-                Duration::from_secs(5)
+                Duration::from_secs(10)
             };
+            tcp.set_read_timeout(Some(timeout)).unwrap();
             let limit = Instant::now() + timeout;
             let handoff = schemas.header(HANDOFF, 7, HANDOFF_MESSAGE).unwrap();
             while replies.len() < expected.len() {
@@ -777,7 +782,7 @@ fn native_server_logs_in_saved_profile_and_loads_practice_over_udp() {
             }
             tcp.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
             let handoff = read(&mut tcp, &[(HANDOFF, 7, HANDOFF_MESSAGE)]);
-            tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
             let ticket = read_ticket(&handoff[0].1);
             let mut udp = Client::new(server.game_addr(), &ticket);
             udp.handshake();
@@ -980,7 +985,7 @@ fn native_server_logs_in_saved_profile_and_loads_practice_over_udp() {
         drop(tcp);
     }
     let mut tcp = TcpStream::connect(lobby).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let (mut tx, rx) = handshake(&mut tcp);
     jam_framing::send_frame(&mut tcp, &mut tx, &announcement).unwrap();
     for (crc, wire, id, fields) in [

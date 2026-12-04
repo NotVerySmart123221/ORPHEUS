@@ -129,7 +129,13 @@ impl RoomSimulation {
         now: Duration,
     ) -> Result<(), CombatError> {
         self.step_health_packs_and_jump_pads(tick, now)?;
-        if self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP) {
+        #[cfg(test)]
+        let allow_practice_spawn_heal = !self.disable_practice_spawn_heal;
+        #[cfg(not(test))]
+        let allow_practice_spawn_heal = true;
+        if self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
+            && allow_practice_spawn_heal
+        {
             let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
             let wires: Vec<u32> = self.players_by_wire.keys().copied().collect();
             for wire in wires {

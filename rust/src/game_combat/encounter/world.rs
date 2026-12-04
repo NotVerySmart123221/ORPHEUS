@@ -335,6 +335,12 @@ impl World for EncounterWorld<'_> {
             return Some(Value::Entity(GAME_MODE_ENTITY));
         }
         if site.entity == GAME_MODE_ENTITY
+            && site.graph == 0x180a
+            && native_shape(config, "STU_DAAE1875", None)
+        {
+            return Some(Value::Entity(0));
+        }
+        if site.entity == GAME_MODE_ENTITY
             && site.graph == 0x0cc0
             && config["$"] == "STU_B3E67A36"
             && crate::script_expr::native_fields(

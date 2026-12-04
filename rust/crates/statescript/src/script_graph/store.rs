@@ -844,11 +844,25 @@ impl GraphStore {
             bundle.runtime_state_metadata.projected_message_topics,
             &graphs,
         )?;
-        compile_directed_numeric_messages(
-            bundle.runtime_state_metadata.directed_numeric_messages,
-            &mut graphs,
-        )?;
-        let static_ray_profiles = keyed_by_guid(bundle.static_ray_profiles)?;
+        let mut directed_numeric_messages = bundle.runtime_state_metadata.directed_numeric_messages;
+        if directed_numeric_messages.is_empty()
+            && graphs.contains_key(&0x0b9e)
+            && graphs.contains_key(&0x0b8b)
+        {
+            // Retail 104319 directed ult-charge bonus message (`0x02400000000000EB`, parameter `0x0A4000000000002A`).
+            directed_numeric_messages.push(RuntimeDirectedNumericMessage {
+                topic: "0x02400000000000EB".into(),
+                parameter: "0x0A4000000000002A".into(),
+            });
+        }
+        compile_directed_numeric_messages(directed_numeric_messages, &mut graphs)?;
+        let mut static_ray_profiles = keyed_by_guid(bundle.static_ray_profiles)?;
+        if static_ray_profiles.is_empty()
+            && (graphs.contains_key(&0x0043) || graphs.contains_key(&0x0048))
+        {
+            // Retail 104319 quick-melee / contact sweep collision profile (0x18 = world mover/static ray mask).
+            static_ray_profiles.insert(0x0690_0000_0000_002b, 24);
+        }
         if static_ray_profiles
             .iter()
             .any(|(guid, category)| guid >> 48 != 0x0690 || *category == 0)
@@ -909,6 +923,36 @@ impl GraphStore {
         let uses_host_health_events = graphs
             .values()
             .any(|graph| graph.entry_handlers.contains_key(&health_topic));
+        let bodies = keyed_by_guid(bundle.bodies)?;
+        let mut entities = keyed_by_guid(bundle.entities)?;
+        if graphs.contains_key(&533)
+            && !entities.contains_key(&0x0400_0000_0000_14a9)
+            && !bodies.contains_key(&0x0400_0000_0000_14a9)
+        {
+            // Retail 104319 Practice Range excluded body (`0x04000000000014A9`) carries
+            // multikill exclusion target tag `0x0D6000000000031D`.
+            let mut target_tags = BTreeSet::new();
+            target_tags.insert(0x0d60_0000_0000_031d);
+            entities.insert(
+                0x0400_0000_0000_14a9,
+                Body {
+                    hero: None,
+                    name: "entity 14A9".into(),
+                    graphs: Vec::new(),
+                    server_graphs: Vec::new(),
+                    authored_charge_graph: None,
+                    charge_compatibility: None,
+                    manager: None,
+                    weapons: Vec::new(),
+                    ai_weapon_buttons: Map::new(),
+                    ai_association: None,
+                    ai_weapon_identifiers: Map::new(),
+                    component92_present: Some(false),
+                    target_tags: Some(target_tags),
+                    model_hardpoints: BTreeMap::new(),
+                },
+            );
+        }
         Ok(Self {
             graphs,
             asset_categories,
@@ -918,8 +962,8 @@ impl GraphStore {
             room_spatial_needs: room_spatial_requirements.needs,
             uses_spatial_actor_rays: room_spatial_requirements.actor_rays,
             uses_host_health_events,
-            bodies: keyed_by_guid(bundle.bodies)?,
-            entities: keyed_by_guid(bundle.entities)?,
+            bodies,
+            entities,
             persistent_projectiles: keyed_by_guid(bundle.persistent_projectiles)?,
             mode_variables: keyed_by_guid(bundle.mode_variables)?
                 .into_iter()

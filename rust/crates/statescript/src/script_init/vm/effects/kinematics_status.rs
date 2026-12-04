@@ -1270,18 +1270,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
-        // Evaluate authored condition and follow true/false plugs when wired.
-        let cond_cfg = field(&node.fields, "m_condition");
-        if !cond_cfg.is_null() {
-            if let Some(cond) = self.evaluate(id, node, cond_cfg, Some(key)) {
-                let branch = if truthy(&cond) {
-                    "m_truePlug"
-                } else {
-                    "m_falsePlug"
-                };
-                self.follow(id, node, branch, Some(key), depth)?;
-            }
-        }
+        let generic_player = self.world.admits_generic_player_runtime(site);
         if let Some(msg) = node.game_message_id() {
             if let Some(params) = self.game_message_parameters(id, node)? {
                 let _ = self.world.route_game_message(site, msg, &params);
@@ -1332,9 +1321,23 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 let _ = self.evaluate(id, node, f, None);
             }
         }
+        let cond_cfg = field(&node.fields, "m_condition");
+        if generic_player && !cond_cfg.is_null() {
+            if let Some(cond) = self.evaluate(id, node, cond_cfg, Some(key)) {
+                let plug_name = if script_expr::truthy(&cond) {
+                    "m_truePlug"
+                } else {
+                    "m_falsePlug"
+                };
+                if node.links(plug_name).next().is_some() {
+                    self.follow(id, node, plug_name, Some(key), depth)?;
+                }
+            }
+        }
         // Arm authored duration timers when no parent-owned/position timer was already armed
         // and the state has an `m_onFinishedPlug` continuation.
-        if crate::script_init::shapes::parent_owned_graph_duration(node).is_none()
+        if generic_player
+            && crate::script_init::shapes::parent_owned_graph_duration(node).is_none()
             && crate::script_init::shapes::timed_position_duration(node).is_none()
             && node.links("m_onFinishedPlug").next().is_some()
         {
@@ -1352,12 +1355,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 if let Some(secs) = self
                     .evaluate(id, node, cfg, None)
                     .and_then(pool_number)
-                    .filter(|s| s.is_finite() && *s >= 0.0 && *s < 2_147_483.0)
+                    .filter(|s| s.is_finite() && *s > 0.0 && *s < 2_147_483.0)
                 {
-                    if secs == 0.0 {
-                        self.post(id, Event::Finish(key.raw))?;
-                    } else {
-                        let delay_ms = (secs * 1000.0).round() as u64;
+                    let delay_ms = (secs * 1000.0).round() as u64;
+                    if delay_ms > 0 {
                         self.post_after(id, delay_ms, Event::Timer(key.raw, 1))?;
                     }
                     break;

@@ -2623,6 +2623,10 @@ impl World for BodyWorld {
 
     fn admits_generic_player_runtime(&self, site: Site) -> bool {
         self.is_player_site(site)
+            && !matches!(
+                site.graph,
+                0x0ca5 | 0x0c87 | 0x0c8c | 0x0ca7 | 0x0cbc | 0x0ce0 | 0x0cf3 | 0x180a
+            )
     }
 
     fn accepts_client_self_message(&self, site: Site, topic: u64) -> bool {

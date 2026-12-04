@@ -798,14 +798,51 @@ mod tests {
         }
 
         let root = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
-        let replay = PathBuf::from(std::env::var_os("ORPHEUS_HURT_REPLAY").unwrap());
-        let replay: Replay = serde_json::from_slice(&fs::read(replay).unwrap()).unwrap();
-        assert!(!replay.samples.is_empty());
         let mut scene = SceneAssets::load(&root)
             .unwrap()
             .prepare(GameMap::practice_range())
             .unwrap();
         let (room, queries) = scene.bot_simulation();
+        let replay: Replay = if let Some(path) = std::env::var_os("ORPHEUS_HURT_REPLAY") {
+            let parsed: Replay = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert!(!parsed.samples.is_empty());
+            parsed
+        } else {
+            let target = room
+                .bodies()
+                .unwrap()
+                .find(|bot| bot.spawn.team == 1)
+                .expect("enemy practice bot");
+            let hurt = queries.hurt_pose(target.spawn.body, queries.target(target));
+            let head_y = hurt
+                .head_probe_height()
+                .expect("training bot has calibrated head probe");
+            let [x, y, z] = target.position;
+            let body_y = y + 1.0;
+            Replay {
+                target: target.entity,
+                samples: vec![
+                    Ray {
+                        frame: 1000,
+                        origin: [x - 8.0, head_y, z],
+                        direction: [1.0, 0.0, 0.0],
+                        critical: Some(true),
+                    },
+                    Ray {
+                        frame: 1001,
+                        origin: [x - 8.0, body_y, z],
+                        direction: [1.0, 0.0, 0.0],
+                        critical: Some(false),
+                    },
+                    Ray {
+                        frame: 1002,
+                        origin: [x - 8.0, head_y + 2.5, z],
+                        direction: [1.0, 0.0, 0.0],
+                        critical: None,
+                    },
+                ],
+            }
+        };
         let target = room
             .bodies()
             .unwrap()

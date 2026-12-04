@@ -656,6 +656,7 @@ fn prepared_fault_keeps_other_room_input_world_and_patrol_alive() {
     let factory = Arc::new(fixture_hitscan_factory(0.125));
     let prepare = || {
         let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+        scene.clear_scripted_bots_for_test();
         assert_eq!(
             scene.scripted_bots(),
             0,

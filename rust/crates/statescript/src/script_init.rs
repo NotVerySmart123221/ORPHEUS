@@ -286,6 +286,7 @@ pub struct Component {
     graphs: Arc<GraphStore>,
     machine: Machine,
     halted: bool,
+    status_children: std::collections::BTreeMap<u16, Vec<(u16, u32)>>,
 }
 
 impl Component {
@@ -473,6 +474,7 @@ impl Component {
             graphs,
             machine,
             halted: false,
+            status_children: std::collections::BTreeMap::new(),
         })
     }
 

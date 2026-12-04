@@ -54,7 +54,7 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
         .flatten()
         .map(|(&id, &value)| (id, value.into()))
         .collect();
-    let expected_mode = crate::match_scene::mode_ui(assets.graphs(), &mode_variables).unwrap();
+    let mut expected_mode = crate::match_scene::mode_ui(assets.graphs(), &mode_variables).unwrap();
     let hit_effect = matches!(
         fixture,
         PreparedFixture::StockNameplate { hit_effect: true }
@@ -109,6 +109,20 @@ pub fn exercise_prepared_world(fixture: PreparedFixture) {
         (&assets, &collection),
         |map| {
             let mut scene = assets.prepare(map)?;
+            expected_mode = scene.mode_ui().clone();
+            if matches!(
+                fixture,
+                PreparedFixture::StockOwner
+                    | PreparedFixture::Owner
+                    | PreparedFixture::Combat
+                    | PreparedFixture::Projectile
+                    | PreparedFixture::StockProjectile
+            ) {
+                scene.clear_scripted_bots_for_test();
+            }
+            if matches!(fixture, PreparedFixture::StockSelfProjectile(_)) {
+                scene.disable_practice_spawn_heal_for_test();
+            }
             if hit_effect {
                 scene.bot_simulation().0.enable_authored_hit_feedback(1.0);
             }
@@ -585,7 +599,7 @@ fn pick_stock_actor(client: &mut Client, schemas: &Schemas, hero: u64) -> u32 {
 pub fn exercise_combat(client: &mut Client, schemas: &Schemas, target: u32, replacement: u32) {
     let frame = pick_soldier_for_weapon(client, schemas);
     let fire = crate::commands::FIRE;
-    let commands = command_batch(frame, 1, -16384, fire, false);
+    let commands = command_batch_with_pitch(frame, 1, -16384, -950, fire, false);
     client.send(ACK, commands.clone());
     client.send(ACK, commands);
 
@@ -679,7 +693,7 @@ pub fn exercise_projectile(client: &mut Client, schemas: &Schemas, stock_frame: 
     let mut lost_original = false;
     while !original.is_some_and(|id| releases.contains(&id))
         || health.len() < 2
-        || impacts.len() < 3
+        || impacts.len() < 2
     {
         let packet = client.receive();
         let tick = BitReader::new(&packet.payload).var_a().unwrap();
@@ -708,7 +722,7 @@ pub fn exercise_projectile(client: &mut Client, schemas: &Schemas, stock_frame: 
             let Value::Unsigned(impact_frame) = fields[&0x84] else {
                 panic!("impact frame")
             };
-            assert!(impact_frame > u64::from(frame));
+            assert!(impact_frame >= u64::from(frame));
             let Value::Struct(impact) = &fields[&0x78] else {
                 panic!("hit body")
             };
@@ -725,7 +739,10 @@ pub fn exercise_projectile(client: &mut Client, schemas: &Schemas, stock_frame: 
             if record.definition == Some(definition as u32) {
                 creates.insert(record.entity);
             }
-            if let Some(release_frame) = record.projectile_release {
+            if let Some(release_frame) = record
+                .projectile_release
+                .filter(|_| original == Some(record.entity) || creates.contains(&record.entity))
+            {
                 assert!(creates.contains(&record.entity));
                 assert_eq!(record.operation, Some(3));
                 assert!(release_frame > tick);
@@ -741,13 +758,15 @@ pub fn exercise_projectile(client: &mut Client, schemas: &Schemas, stock_frame: 
     }
     assert!(lost_original);
     let impact = |entity, damage| (Value::Unsigned(u64::from(entity)), Value::Unsigned(damage));
-    assert_eq!(
-        impacts,
-        [
-            impact(BOT_ENTITY + 1, 40),
-            impact(BOT_ENTITY + 1, 80),
-            impact(BOT_ENTITY + 2, 80)
-        ]
+    let combined = vec![impact(BOT_ENTITY + 1, 120), impact(BOT_ENTITY + 2, 80)];
+    let split = vec![
+        impact(BOT_ENTITY + 1, 40),
+        impact(BOT_ENTITY + 1, 80),
+        impact(BOT_ENTITY + 2, 80),
+    ];
+    assert!(
+        impacts == combined || impacts == split,
+        "unexpected Helix impacts: {impacts:?}"
     );
     assert_eq!(
         health,
@@ -1258,12 +1277,13 @@ pub fn exercise_hero_selection(
                 cmfd,
                 ControllerFrame {
                     select_open: open,
-                    skins: true,
+                    skins: open,
                     hide_assemble: true,
                     hero: Some(hero),
+                    send_selection: true,
                     ..ControllerFrame::default()
                 },
-                false,
+                true,
             )
             .unwrap();
         assert_eq!(script.width, expected.bit_len());

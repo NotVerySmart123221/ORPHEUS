@@ -459,7 +459,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_08D6BA6E"
                 if self
                     .world
-                    .admits_generic_player_runtime(self.site(id, node)) =>
+                    .admits_generic_player_runtime(self.site(id, node))
+                    || self.graph(id).index == 0x01d8 =>
             {
                 self.run_authored_raycast(id, node, caller)?;
                 if node.remote >= 0 && node.is_networked() {
@@ -635,21 +636,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                         && field(field(&node.fields, "m_effect"), "m_resourceKey").is_null()
                         && field(&node.fields, "m_dataFlow").is_null()) =>
             {
-                let effect = field(&node.fields, "m_effect");
-                let legacy_self_effect = field(&node.fields, "m_37B02425").is_null()
-                    && script_expr::native_shape(
-                        field(&node.fields, "m_3E3E203A"),
-                        "STU_B5A0CAF0",
-                        None,
-                    )
-                    && effect["$"] == "STUConfigVarEffect"
-                    && script_expr::native_fields(effect, &["m_effect", "m_resourceKey"])
-                    && field(effect, "m_resourceKey").is_null()
-                    && asset_guid(field(effect, "m_effect"))
-                        .is_some_and(|guid| guid >> 48 == 0x0300);
-                if legacy_self_effect || (node.remote >= 0 && node.is_networked()) {
-                    self.capture_frame_action(id, node);
-                }
+                self.capture_frame_action(id, node);
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
@@ -658,9 +645,6 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     .world
                     .admits_generic_player_runtime(self.site(id, node)) =>
             {
-                if node.remote >= 0 && node.is_networked() {
-                    self.capture_frame_action(id, node);
-                }
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
@@ -905,6 +889,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_0FC6DAEA"
                 if registration
                     .permits(self.graph(id).index == 0x0ca5 && matches!(node.pos, 66..=69))
+                    || self.graph(id).index == 0x01d8
                     || self
                         .world
                         .admits_generic_player_runtime(self.site(id, node)) =>
@@ -1327,10 +1312,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                                     .iter()
                                     .find(|(b, _, _)| *b == button)
                                     .map(|&(_, ts, seq)| (ts, seq));
+                                let frame_start =
+                                    u64::from(self.machine.frame) * crate::script_runtime::FRAME_MS;
                                 let caller_start = caller
                                     .and_then(|key| self.state(key))
-                                    .map(|state| state.start_ms)
-                                    .unwrap_or(self.machine.now_ms);
+                                    .map_or(0, |state| state.start_ms.min(frame_start));
                                 match press {
                                     Some((ts, seq))
                                         if ts >= caller_start

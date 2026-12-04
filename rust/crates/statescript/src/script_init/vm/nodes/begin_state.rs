@@ -1,6 +1,7 @@
 use super::*;
 
 impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+    #[inline(never)]
     pub(in crate::script_init) fn begin(
         &mut self,
         key: StateKey,
@@ -292,14 +293,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 StateKind::SameTeamContact { registered: false }
             }
             "STUStatescriptStateCombatModFilter"
-                if !self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && registration.shape(
-                        asset_guid(field(&node.fields, "m_60703B1E"))
-                            == Some(0x0d80_0000_0000_0317)
-                            && field(&node.fields, "m_41B10FF2").as_u64() == Some(0),
-                    ) =>
+                if registration.shape(
+                    asset_guid(field(&node.fields, "m_60703B1E")) == Some(0x0d80_0000_0000_0317)
+                        && field(&node.fields, "m_41B10FF2").as_u64() == Some(0),
+                ) =>
             {
                 StateKind::OutgoingDamageFilter { registered: false }
             }
@@ -625,12 +622,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STUStatescriptStateTrackTargets"
                 if registration.permits(matches!(
                     (self.graph(id).index, node.pos),
-                    (0x0c89, 47 | 52) | (0x022f, 26 | 86)
-                )) || (registration.permits(
-                    self.graph(id).index == 0x006b && matches!(node.pos, 6 | 7 | 121),
-                ) && !self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))) =>
+                    (0x0c89, 47 | 52) | (0x022f, 26 | 86) | (0x006b, 6 | 7 | 121)
+                )) =>
             {
                 StateKind::TrackedTargets
             }
@@ -640,18 +633,12 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 StateKind::DeadeyeEffects
             }
             "STU_431F3FCC"
-                if registration.permits((self.graph(id).index, node.pos) == (0x006b, 62))
-                    && !self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node)) =>
+                if registration.permits((self.graph(id).index, node.pos) == (0x006b, 62)) =>
             {
                 StateKind::WitchStaffEffect
             }
             "STUStatescriptStateModifyHealth"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0079, 0))
-                    && !self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node)) =>
+                if registration.permits((self.graph(id).index, node.pos) == (0x0079, 0)) =>
             {
                 StateKind::WitchStaffHealing
             }
@@ -661,19 +648,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STUStatescriptStateTrackRay"
                 if registration
                     .permits(self.graph(id).index == 0x157c && matches!(node.pos, 202 | 203))
-                    && node.server_only
-                    && !self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node)) =>
+                    && node.server_only =>
             {
                 StateKind::SummonerBeamRay
             }
             "STUStatescriptStateModifyHealth"
                 if registration.permits((self.graph(id).index, node.pos) == (0x157c, 170))
-                    && node.server_only
-                    && !self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node)) =>
+                    && node.server_only =>
             {
                 StateKind::SummonerBeamDamage
             }
@@ -692,6 +673,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             "STU_E3CEF6B9" if registration.shape(is_literal_frame_wait(node)) => {
                 StateKind::WaitFrames { target: 0 }
+            }
+            "STU_38EE1100" if persistent_message(self.graph(id).index, node).is_some() => {
+                let topic = persistent_message(self.graph(id).index, node)
+                    .expect("checked persistent message");
+                StateKind::PersistentSend(topic)
             }
             "STU_38EE1100"
                 if node.game_message_id().is_some_and(|topic| {
@@ -719,8 +705,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 }
                 StateKind::ProjectedSelfSend
             }
-            "STU_38EE1100" => persistent_message(self.graph(id).index, node)
-                .map_or(StateKind::SendMessage, StateKind::PersistentSend),
+            "STU_38EE1100" => StateKind::SendMessage,
             // The hook line's presentation attachment state (remote mirror;
             // the effect/hardpoint operands ride the ring): same no-server-
             // presentation behaviour as a plain cosmetic entity state, and
@@ -790,10 +775,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 ammo_var: None,
             },
             "STUStatescriptStateTrackTargets"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
+                if node.is_state()
+                    && !node.is_action()
+                    && (self
+                        .world
+                        .admits_generic_player_runtime(self.site(id, node))
+                        || registration
+                            .permits((self.graph(id).index, node.pos) == (0x00ca, 90))) =>
             {
                 StateKind::GenericTrackedTargets
             }
@@ -806,13 +794,19 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 StateKind::SummonerBeamRay
             }
             "STUStatescriptStateModifyHealth"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
+                if node.is_state()
+                    && !node.is_action()
+                    && self.contact_damage_tracker(key, node).is_none()
+                    && (self
+                        .world
+                        .admits_generic_player_runtime(self.site(id, node))
+                        || registration.permits(self.graph(id).index == 0x00be)) =>
             {
                 let continuous = field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1);
-                let on_enter = !continuous && field(&node.fields, "m_DD792FF0").as_u64() == Some(1);
+                let on_enter = !continuous
+                    && (field(&node.fields, "m_DD792FF0").as_u64() == Some(1)
+                        || (self.graph(id).index == 0x00be
+                            && field(&node.fields, "m_DD792FF0").as_u64() == Some(3)));
                 StateKind::GenericModifyHealth {
                     continuous,
                     on_enter,
@@ -849,7 +843,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 if self
                     .world
                     .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
+                    && node.is_state()
+                    && node.contact_volume_bindings().is_none()
+                    && node.links("m_subgraphPlug").next().is_none() =>
             {
                 StateKind::GenericContactSweep
             }
@@ -1120,6 +1116,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 .world
                 .admits_generic_player_runtime(self.site(id, node))
                 && node.is_state()
+                && !matches!(
+                    self.graph(id).index,
+                    0x0ca5 | 0x0c87 | 0x0c8c | 0x0ca7 | 0x0cbc | 0x0ce0 | 0x0cf3 | 0x180a
+                )
                 && crate::script_init::vm::retail_catalog::classify_retail_state(&node.class)
                     .is_some() =>
             {

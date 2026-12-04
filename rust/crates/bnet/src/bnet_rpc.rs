@@ -316,8 +316,16 @@ mod tests {
     #[test]
     #[ignore = "requires the separately prepared Battle.net descriptor set"]
     fn connect_logon_and_referral_match_the_python_rpc_frames() {
-        let path = std::env::var_os("ORPHEUS_BNET_DESCRIPTORS").unwrap();
-        let protocol = Protocol::load(std::path::PathBuf::from(path)).unwrap();
+        let path = std::env::var_os("ORPHEUS_BNET_DESCRIPTORS")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("ORPHEUS_RUNTIME_DIR")
+                    .map(|dir| std::path::PathBuf::from(dir).join("bnet/descriptors.pb"))
+            })
+            .expect(
+                "set ORPHEUS_BNET_DESCRIPTORS or ORPHEUS_RUNTIME_DIR to the prepared descriptor set",
+            );
+        let protocol = Protocol::load(path).unwrap();
         let clock = Clock {
             server_epoch: 42,
             wall_millis: 1_700_000_000_123,

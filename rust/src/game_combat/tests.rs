@@ -3815,6 +3815,10 @@ fn repeated_rifle_hits_retire_and_respawn_only_the_hit_bot() {
             .unwrap()
             .is_none()
     );
+    context.tick = 1188 + crate::game_bots::BOT_RECORD_DELAY;
+    context.now = due + Duration::from_millis(u64::from(crate::game_bots::BOT_RECORD_DELAY) * 16);
+    bots.finish_tick(&queries, context.tick, context.now)
+        .unwrap();
     shot.command.frame = context.tick;
     assert!(
         bots.hitscan(&queries, shot, context, |visible| visible == next)

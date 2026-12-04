@@ -425,6 +425,7 @@ pub struct Bot {
     moved_tick: Option<u32>,
     last_tick: Option<u32>,
     records_from: Option<u32>,
+    hitbox_ready_from: Option<u32>,
     patrol_failed: bool,
     stunned_until: u32,
     velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
@@ -647,6 +648,7 @@ impl Bot {
             moved_tick: None,
             last_tick: None,
             records_from: None,
+            hitbox_ready_from: None,
             patrol_failed: false,
             stunned_until: 0,
             velocity_changes: Vec::new(),
@@ -1310,7 +1312,7 @@ impl Bot {
     }
 
     pub(crate) fn spawn_hitbox_ready(&self, tick: u32) -> bool {
-        !self.dead && self.records_from.is_none_or(|ready| tick >= ready)
+        !self.dead && self.hitbox_ready_from.is_none_or(|ready| tick >= ready)
     }
 
     pub(crate) fn set_ally_separation(&mut self, delta: [f64; 2]) {
@@ -1333,6 +1335,7 @@ impl Bot {
         });
         fresh.plans = self.plans.clone();
         fresh.records_from = Some(records_from);
+        fresh.hitbox_ready_from = Some(records_from);
         fresh
     }
 

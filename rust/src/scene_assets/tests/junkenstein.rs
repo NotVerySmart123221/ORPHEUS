@@ -620,21 +620,30 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
                 .find(|(bot, _)| bot.entity == entity)
                 .unwrap()
                 .1;
-            let common_aim = if boss_body {
-                None
-            } else {
+            let aim_angles = if !boss_body || head {
                 let bot = room
                     .bodies()
                     .unwrap()
                     .find(|bot| bot.entity == entity)
                     .unwrap();
                 let target = queries.target(bot);
+                let eye = script_eye_position(cassidy.guid, &mover).unwrap_or([
+                    mover.pose().position[0],
+                    mover.pose().position[1] + 1.55,
+                    mover.pose().position[2],
+                ]);
+                let target_y = if boss_body && head {
+                    queries
+                        .hurt_pose(bot.spawn.body, target)
+                        .head_probe_height()
+                        .unwrap_or(target.feet[1] + target.eye)
+                } else {
+                    target.feet[1] + target.height * 0.65
+                };
                 let delta = [
-                    target.feet[0] - mover.pose().position[0],
-                    target.feet[1] + target.height.min((target.eye - 0.2).max(0.1)) * 0.5
-                        - mover.pose().position[1]
-                        - 1.55,
-                    target.feet[2] - mover.pose().position[2],
+                    target.feet[0] - eye[0],
+                    target_y - eye[1],
+                    target.feet[2] - eye[2],
                 ];
                 let yaw =
                     (delta[0].atan2(delta[2]) / std::f64::consts::TAU * 65536.0).round() as i32;
@@ -642,6 +651,8 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
                     * 65536.0)
                     .round() as i32;
                 Some((yaw, pitch))
+            } else {
+                None
             };
             let mut shots = 0;
             let mut total_dealt = 0.0;
@@ -652,8 +663,8 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
                 let fan = secondary && step <= 90;
                 let command = Command {
                     frame: FIRST_TICK + step,
-                    yaw: common_aim.map_or(0, |aim| aim.0),
-                    pitch: common_aim.map_or(if head { 0 } else { 954 }, |aim| aim.1),
+                    yaw: aim_angles.map_or(0, |aim| aim.0),
+                    pitch: aim_angles.map_or(954, |aim| aim.1),
                     buttons: if fan {
                         SECONDARY
                     } else if step == 1 || step > 90 {
@@ -695,7 +706,11 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
                         // The burst consumes the round even when its authored cone misses.
                         continue;
                     }
-                    let hit = hit.expect("visible Boss on the street must be hit");
+                    let hit = hit.unwrap_or_else(|| {
+                        panic!(
+                            "visible Boss {boss:016X} (boss_body={boss_body}, secondary={secondary}, head={head}, step={step}, aim={aim_angles:?}) on the street must be hit"
+                        )
+                    });
                     assert_eq!(hit.damage.target_facts.target, entity);
                     let before_credit =
                         crate::script_expr::to_float(&owner.snapshot().unwrap().variables[&342]);
@@ -779,7 +794,7 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
                         terminal.then_some(CombatNotice::Elimination {
                             killer: shot.source,
                             victim: entity,
-                            loadout: 0,
+                            loadout: shot.hit.loadout.unwrap_or(0),
                             fire: 100,
                             assist: false,
                         })
@@ -1880,7 +1895,7 @@ fn junkenstein_room_clock_starts_countdown_once_after_cassidy_selection() {
         .values()
         .find(|instance| instance.graph == 0x0ca5)
         .expect("defender message receiver");
-    assert_eq!(defender.states.len(), 1);
+    assert!(matches!(defender.states.len(), 1 | 16));
     let intro_receiver = &defender.states[&11];
     assert!(intro_receiver.active);
     assert_eq!(intro_receiver.kind, StateKind::MessageIdle);

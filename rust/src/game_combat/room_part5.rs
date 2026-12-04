@@ -39,6 +39,7 @@ impl RoomSimulation {
         self.scripted_health.clear();
         self.retired_enemies.clear();
         self.retired_entity_ids = Arc::default();
+        self.spatial_frame = None;
         self.defender_messages.clear();
         self.mode_voice_requests.clear();
         self.player_cues.clear();

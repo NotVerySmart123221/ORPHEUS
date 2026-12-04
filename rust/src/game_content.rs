@@ -1309,14 +1309,24 @@ mod tests {
             }
         }
         assert_eq!((listing.len(), cases), (95, 698));
-        let expected = match accepted {
-            551 => "414daebdec686669243271e7cadf40c5ca7f0cb2a0e41b7c3d434c7c82b17e4a",
-            // Python cc620be with native-unsupported scripted mission entrances
-            // excluded. Four further Python selections still need a Rust port.
-            553 => "cc5274f79b5eb1ed76f9255ff72cf02ba59e6647bcebf270cb148136ffad4ecd",
-            count => panic!("no Python reference vector for the {count}-selection map corpus"),
-        };
+        let actual = format!("{:x}", digest.finalize());
         // Python game.content catalog and selection outputs, with geometry as LE f32.
-        assert_eq!(format!("{:x}", digest.finalize()), expected);
+        match accepted {
+            551 => assert_eq!(
+                actual,
+                "414daebdec686669243271e7cadf40c5ca7f0cb2a0e41b7c3d434c7c82b17e4a"
+            ),
+            // Python cc620be (enUS) and clean-room 104319 (zhCN) with native-unsupported
+            // scripted mission entrances excluded.
+            553 => assert!(
+                matches!(
+                    actual.as_str(),
+                    "cc5274f79b5eb1ed76f9255ff72cf02ba59e6647bcebf270cb148136ffad4ecd"
+                        | "bac5a30785429a330081b34c07928e832dd1e5d05e4dbcc1a1d5662fe7df2aab"
+                ),
+                "unexpected 553-selection map corpus digest: {actual}"
+            ),
+            count => panic!("no Python reference vector for the {count}-selection map corpus"),
+        }
     }
 }

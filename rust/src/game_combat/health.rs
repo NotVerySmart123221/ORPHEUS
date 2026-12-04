@@ -1067,6 +1067,7 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
         let assets = SceneAssets::load(path).unwrap();
         let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+        scene.clear_scripted_bots_for_test();
         let hero = assets.heroes().get(SOLDIER).unwrap();
         let mut mover = scene.player_spawn_mover(hero.body, 0).unwrap();
         let owner = 0xa000_0100;
@@ -1174,15 +1175,19 @@ mod tests {
                 }
             }
             for effect in requests {
+                let before_health = room.body_healths().unwrap()[&target];
                 room.settle_script_request(effect, source, frame, Duration::ZERO)
                     .unwrap();
-                hit_frames.push(frame);
-                let bot = room.body_mut(target).unwrap();
-                assert!(
-                    bot.has_combat_motion(),
-                    "frame {frame}: melee impulse was not queued"
-                );
-                pending_knockback = Some((frame, bot.position[0]));
+                if room.body_healths().unwrap()[&target] < before_health {
+                    hit_frames.push(frame);
+                    let bot = room.body_mut(target).unwrap();
+                    assert!(
+                        bot.has_combat_motion(),
+                        "frame {frame}: melee impulse was not queued (target_health={:?})",
+                        room.body_healths().unwrap().get(&target)
+                    );
+                    pending_knockback = Some((frame, bot.position[0]));
+                }
             }
         }
         let room = scene.simulation_mut();

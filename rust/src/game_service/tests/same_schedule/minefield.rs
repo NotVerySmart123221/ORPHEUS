@@ -71,7 +71,8 @@ fn late_viewer_receives_existing_mines(
 fn prepared_owner_q_delivers_armed_minefield_to_the_casting_peer() {
     let root = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
     let assets = SceneAssets::load(&root).unwrap();
-    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    scene.clear_scripted_bots_for_test();
     let bot = scene.simulation().bodies().unwrap().next().unwrap().entity;
     let hero = scene
         .heroes()

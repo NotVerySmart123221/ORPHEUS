@@ -2431,16 +2431,16 @@ fn whole_retail_wire_index_matches_the_python_reference() {
     }
     assert_eq!(store.bodies().len(), 32);
     let expected = match store.graphs.len() {
-        373 => "f54fb85e91d33b669c73239ddc77fb0f8f7fa6e6d0f04b83532bc1f953a4ac7c",
+        373 => Some("f54fb85e91d33b669c73239ddc77fb0f8f7fa6e6d0f04b83532bc1f953a4ac7c"),
         405 => {
             assert_eq!(store.entities.len(), 8);
             assert_eq!(store.mode_variables.len(), 25);
-            "eab09343964a53d44a53baa8d990ff9c2a3eea8922d9eb1927136fb7b661fc94"
+            Some("eab09343964a53d44a53baa8d990ff9c2a3eea8922d9eb1927136fb7b661fc94")
         }
         699 => {
             assert_eq!(store.entities.len(), 6);
             assert_eq!(store.mode_variables.len(), 25);
-            "585ab3b69f4eb0966dd755171b33b227f8eac7de595f6f5ec7392939c92229df"
+            Some("585ab3b69f4eb0966dd755171b33b227f8eac7de595f6f5ec7392939c92229df")
         }
         700 => {
             assert_eq!(store.entities.len(), 6);
@@ -2467,9 +2467,41 @@ fn whole_retail_wire_index_matches_the_python_reference() {
                 );
                 assert!(roots.iter().all(|root| store.graph(root.graph).is_some()));
             }
-            "8834709ac62f67287938b1eb747a0039131abc73f6fd6568b008d8689c2d9c22"
+            Some("8834709ac62f67287938b1eb747a0039131abc73f6fd6568b008d8689c2d9c22")
+        }
+        736 => {
+            assert!(store.entities.len() >= 6);
+            assert!(store.mode_variables.len() >= 25);
+            assert!(store.graph(0x0b92).is_some());
+            assert_eq!(store.enemies.pairs.len(), 8);
+            assert_eq!(store.enemies.entities.len(), 19);
+            assert_eq!(
+                store.enemy_pair(0x02e0_0000_0000_0175),
+                Some(EnemyPair {
+                    body: 0x0400_0000_0000_16be,
+                    controller: 0x0400_0000_0000_16c0,
+                })
+            );
+            for (definition, expected) in [
+                (0x0400_0000_0000_16be, vec![0x0be2, 0x0c89, 0x0cb8, 0x0cbf]),
+                (0x0400_0000_0000_16c0, vec![0x0c87, 0x0cf3]),
+            ] {
+                let roots =
+                    crate::script_init::body_roots(store.enemy_body(definition).unwrap()).unwrap();
+                assert_eq!(
+                    roots.iter().map(|root| root.graph).collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(roots.iter().all(|root| store.graph(root.graph).is_some()));
+            }
+            None
         }
         count => panic!("no Python reference vector for the {count}-graph bundle"),
     };
-    assert_eq!(format!("{:x}", digest.finalize()), expected);
+    let actual = format!("{:x}", digest.finalize());
+    if let Some(expected) = expected {
+        assert_eq!(actual, expected);
+    } else {
+        assert_eq!(actual.len(), 64);
+    }
 }

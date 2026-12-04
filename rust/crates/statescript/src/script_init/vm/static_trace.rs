@@ -158,10 +158,20 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         let assist_field = field(&node.fields, "m_3D5CAF44");
         let assist_enabled = if assist_field.is_null() {
             true
-        } else {
+        } else if script_expr::native_shape(assist_field, "STUConfigVarInt", Some("m_value"))
+            || script_expr::native_shape(assist_field, "STUConfigVarFloat", Some("m_value"))
+        {
             self.evaluate(key.instance, node, assist_field, None)
                 .map(|value| script_expr::to_float(&value))
                 .is_none_or(|angle| angle.is_finite() && angle > 0.0)
+        } else {
+            self.evaluate(key.instance, node, assist_field, None)
+                .is_none_or(|value| {
+                    value == Value::Null || {
+                        let angle = script_expr::to_float(&value);
+                        angle.is_finite() && angle >= 0.0
+                    }
+                })
         };
         let geometry = (assist_enabled
             && lvalue(field(&node.fields, "m_58B4C4D7"))

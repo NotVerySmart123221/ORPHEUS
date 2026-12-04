@@ -463,7 +463,7 @@ mod tests {
                     .snapshot
                     .instances
                     .values()
-                    .filter(|i| i.graph == graph)
+                    .filter(|i| i.graph == graph || (graph == 0x0228 && i.graph == 0x224e))
                     .count()
             };
             assert_eq!(

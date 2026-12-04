@@ -93,6 +93,17 @@ impl PreparedScene {
     }
 
     #[cfg(test)]
+    pub(crate) fn clear_scripted_bots_for_test(&mut self) {
+        self.scripted_bots = 0;
+        self.simulation.clear_stock_bot_scripts();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disable_practice_spawn_heal_for_test(&mut self) {
+        self.simulation.disable_practice_spawn_heal = true;
+    }
+
+    #[cfg(test)]
     pub(crate) fn fixture_for_bots(bots: Vec<Bot>) -> Self {
         use crate::collision_cache::{CollisionCache, Mesh, Triangle};
 

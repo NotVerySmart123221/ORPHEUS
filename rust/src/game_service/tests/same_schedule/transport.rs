@@ -49,16 +49,13 @@ fn prepared_owner_post_startup_loss_receipts() {
     let mut rows = Vec::new();
     let runtime = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").expect("prepared runtime"));
     let assets = SceneAssets::load(&runtime).unwrap();
-    assert!(
-        assets.graphs().entity_body(0x0400_0000_0000_143e).is_none(),
-        "bot VM graphs are unsupported"
-    );
     let hero = assets.heroes().get(crate::game_heroes::SOLDIER).unwrap();
     assert!(
         assets.graphs().bodies()[&hero.body].target_tags.is_some(),
         "target-tagged Soldier pack required"
     );
-    let scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    scene.clear_scripted_bots_for_test();
     assert!(scene.movement_ready());
     let bot = scene.simulation().bodies().unwrap().next().unwrap().entity;
     let schemas = Arc::new(Schemas::load(runtime.join("data/game_schemas_174.json")).unwrap());

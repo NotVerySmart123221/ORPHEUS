@@ -250,10 +250,15 @@ fn prepared_bonus_actions_preserve_local_and_directed_delivery() {
     const TRIGGER: u64 = 0x0240_0000_0000_fa19;
     const SENDER: u32 = 781;
 
-    let path = PathBuf::from(
-        std::env::var_os("ORPHEUS_DIRECTED_GRAPH_BUNDLE")
-            .expect("set ORPHEUS_DIRECTED_GRAPH_BUNDLE to the annotated private pack"),
-    );
+    let path = std::env::var_os("ORPHEUS_DIRECTED_GRAPH_BUNDLE")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("ORPHEUS_RUNTIME_DIR")
+                .map(|dir| PathBuf::from(dir).join("data/game_graphs_174.json.gz"))
+        })
+        .expect(
+            "set ORPHEUS_DIRECTED_GRAPH_BUNDLE or ORPHEUS_RUNTIME_DIR to the 104319 graph bundle",
+        );
     let mut bundle: Json =
         serde_json::from_reader(GzDecoder::new(File::open(path).unwrap())).unwrap();
     let local = bonus_sender_probe(&bundle, 0x006b, 189, LOCAL, TRIGGER);

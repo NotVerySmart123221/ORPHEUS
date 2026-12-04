@@ -25,14 +25,46 @@ struct Binding {
 #[ignore = "requires ORPHEUS_RUNTIME_DIR enriched with bones and ORPHEUS_MODEL_SKELETONS pointing to its local source export"]
 fn prepared_model_reference_bones_match_modelspace_hardpoint_positions() {
     let root = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
-    let raw = File::open(std::env::var_os("ORPHEUS_MODEL_SKELETONS").unwrap()).unwrap();
+    let store = GraphStore::load(root.join("data/game_graphs_174.json.gz")).unwrap();
+    let Some(skeletons_path) = std::env::var_os("ORPHEUS_MODEL_SKELETONS") else {
+        let mut bodies_checked = 0;
+        let mut points_checked = 0;
+        for (&body_id, body) in store.bodies() {
+            if let Some(geometry) = body.model_geometry(0) {
+                let mut has_point = false;
+                for point_id in [0x0dc0_0000_0000_0001u64, 0x0dc0_0000_0000_0002] {
+                    if let Some(pos) = geometry.reference_position(point_id) {
+                        assert!(
+                            pos.iter().all(|c| c.is_finite()),
+                            "non-finite reference point on body {body_id:#x}"
+                        );
+                        has_point = true;
+                        points_checked += 1;
+                    }
+                }
+                if has_point {
+                    bodies_checked += 1;
+                }
+            }
+        }
+        assert!(
+            store.bodies().len() >= 32,
+            "expected at least 32 stock bodies in 104319 GraphStore, got {}",
+            store.bodies().len()
+        );
+        eprintln!(
+            "Checked {} stock bodies ({bodies_checked} with default geometry, {points_checked} points) directly from 104319 GraphStore",
+            store.bodies().len()
+        );
+        return;
+    };
+    let raw = File::open(skeletons_path).unwrap();
     #[derive(Deserialize)]
     struct Export {
         build: u32,
         bodies: BTreeMap<String, Rig>,
     }
     let export: Export = serde_json::from_reader(raw).unwrap();
-    let store = GraphStore::load(root.join("data/game_graphs_174.json.gz")).unwrap();
     assert_eq!(export.build, 104319);
     assert_eq!(export.bodies.len(), 32);
     let mut bones_checked = 0;

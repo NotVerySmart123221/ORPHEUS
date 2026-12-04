@@ -685,7 +685,7 @@ pub(crate) fn evaluate_compiled_with_initial(
     context: &mut impl Context,
     _initial: Value,
 ) -> Result<Value, EvalError> {
-    Evaluator::new(MAX_EXPRESSION_STEPS, context).evaluate_compiled(compiled, context, 0)
+    Evaluator::new(MAX_EXPRESSION_STEPS, context).evaluate_compiled(compiled, context, 1)
 }
 
 fn evaluate_with_budget_and_initial(

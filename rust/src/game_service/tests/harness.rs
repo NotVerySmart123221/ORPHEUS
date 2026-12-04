@@ -84,10 +84,15 @@ impl Client {
 
     pub fn receive(&self) -> Packet {
         let mut bytes = [0; MAX_DATAGRAM];
-        let count = self.socket.recv(&mut bytes).unwrap();
-        let packet = self.cipher.open(&bytes[..count]).unwrap();
-        assert_eq!(packet.conn, self.connection);
-        packet
+        loop {
+            let count = self.socket.recv(&mut bytes).unwrap();
+            let packet = self.cipher.open(&bytes[..count]).unwrap();
+            assert_eq!(packet.conn, self.connection);
+            if packet.kind == KIND_CONTROL && packet.flags == ACK && packet.payload.is_empty() {
+                continue;
+            }
+            return packet;
+        }
     }
 
     pub fn handshake(&mut self) {

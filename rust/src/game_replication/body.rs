@@ -254,6 +254,13 @@ impl BodyScript {
             history.server_motion(command.frame, frame_us);
             self.server_camera_window = true;
         }
+        if step == BodyStep::Posed && mover.needs_owner_correction_at(command.frame) {
+            let history = self.corrections.get_or_insert_with(|| {
+                CorrectionHistory::new(self.id.entity, self.id.generation)
+                    .with_processed_at_spawn(self.processed_at_spawn.max(previously_processed))
+            });
+            history.server_motion(command.frame, frame_us.max(16_000));
+        }
         if let Some(history) = self
             .corrections
             .as_mut()
@@ -400,7 +407,9 @@ impl BodyScript {
         } else {
             let replace_initial =
                 matches!(self.unsent_delta, Some((_, DeltaKind::InitialOwner(_))));
-            let same_frame_refresh = self.frame > 0 && self.frame == self.stream.command_frame();
+            let same_frame_refresh = self.frame > 0
+                && self.frame == self.stream.command_frame()
+                && self.stream.pending().next().is_none();
             let Some(kind) = self
                 .stream
                 .owner_kind(self.frame, same_frame_refresh, replace_initial)

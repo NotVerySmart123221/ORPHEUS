@@ -487,6 +487,8 @@ pub(crate) struct RoomSimulation {
     team_member_counts: Option<crate::game_instance::TeamMemberCounts>,
     free_for_all: bool,
     map_guid: Option<u64>,
+    #[cfg(test)]
+    pub(crate) disable_practice_spawn_heal: bool,
     combat_voice: Arc<crate::combat_voice::CombatVoiceCatalog>,
     body_contact_sets: BTreeMap<u64, u16>,
     received_damage_feedback: bool,

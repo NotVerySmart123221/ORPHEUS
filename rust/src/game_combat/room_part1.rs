@@ -438,6 +438,16 @@ impl RoomSimulation {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn clear_stock_bot_scripts(&mut self) {
+        self.stock_bots = None;
+        for &entity in self.by_wire.values() {
+            if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
+                state.stock_script = None;
+            }
+        }
+    }
+
     pub(crate) fn seat_bots(&mut self, map: &crate::game_content::GameMap, player_count: usize) {
         if map.free_for_all {
             return;
@@ -631,6 +641,8 @@ impl RoomSimulation {
             team_member_counts: None,
             free_for_all: false,
             map_guid: None,
+            #[cfg(test)]
+            disable_practice_spawn_heal: false,
             combat_voice: Arc::default(),
             body_contact_sets: BTreeMap::new(),
             received_damage_feedback: false,

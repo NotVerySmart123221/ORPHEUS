@@ -345,11 +345,17 @@ mod tests {
                 [
                     (
                         513,
-                        "96c8620fdd4430e82bdf363c9f1d07dd405581ad7ffd68bda00e13926a9374c3",
+                        &[
+                            "96c8620fdd4430e82bdf363c9f1d07dd405581ad7ffd68bda00e13926a9374c3",
+                            "0c0ce0a50ff4842f5a7d24169180a873cc15d5e3270f704debb6e1780a3356f0",
+                        ][..],
                     ),
                     (
                         438,
-                        "8b2d19c3c9379c478ce04590af1633e8882ddde0fe26ced16112d1a5dcb62ee9",
+                        &[
+                            "8b2d19c3c9379c478ce04590af1633e8882ddde0fe26ced16112d1a5dcb62ee9",
+                            "731e5b4277f2ffc89732e53cd7436ac6dd0f2ca90c2eb8db61ac17ca9b52649a",
+                        ][..],
                     ),
                 ],
             ),
@@ -362,11 +368,17 @@ mod tests {
                 [
                     (
                         494,
-                        "4dbcdc55773344208c6cb95ea98d4d8efda57add102a373e4314b4547babe923",
+                        &[
+                            "4dbcdc55773344208c6cb95ea98d4d8efda57add102a373e4314b4547babe923",
+                            "3ac52b123a7c0f77bb31ad8810b3d15bf014019485525b2aea7b6d1445dce68a",
+                        ][..],
                     ),
                     (
                         419,
-                        "59330c72bf73f50b987fe7fe59cb4607e486f4582add1704cec5f035df24c0bf",
+                        &[
+                            "59330c72bf73f50b987fe7fe59cb4607e486f4582add1704cec5f035df24c0bf",
+                            "24988e635130ddf16ed68312d21f79ccab39d514e43e04d39f75ea256a1f2102",
+                        ][..],
                     ),
                 ],
             ),
@@ -376,10 +388,14 @@ mod tests {
                 instance.load(members[0].entity, RETAIL_QUANTA),
                 instance.update(members[2].entity),
             ];
-            for (message, (length, digest)) in messages.into_iter().zip(expected) {
+            for (message, (length, digests)) in messages.into_iter().zip(expected) {
                 let encoded = encode(&schemas, message.id, &message.fields).unwrap();
                 assert_eq!(encoded.as_bytes().len(), length);
-                assert_eq!(format!("{:x}", Sha256::digest(encoded.as_bytes())), digest);
+                let actual = format!("{:x}", Sha256::digest(encoded.as_bytes()));
+                assert!(
+                    digests.contains(&actual.as_str()),
+                    "unexpected instance digest for len {length}: {actual}"
+                );
             }
         }
     }

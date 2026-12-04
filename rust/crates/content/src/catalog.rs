@@ -288,10 +288,56 @@ impl ItemDb {
 
     pub fn hero_by_name(&self, name: &str) -> Option<u64> {
         let wanted = name.trim().to_lowercase();
-        self.hero_names
+        if let Some((&id, _)) = self
+            .hero_names
             .iter()
-            .find(|(_, name)| name.to_lowercase() == wanted)
-            .map(|(&id, _)| id)
+            .find(|(_, hero)| hero.to_lowercase() == wanted)
+        {
+            return Some(id);
+        }
+        // Canonical English hero names fallback so localized (e.g. zhCN) 104319
+        // installs resolve standard English hero names identically.
+        const CANONICAL_HEROES: &[(u64, &str)] = &[
+            (0x02e0_0000_0000_0002, "reaper"),
+            (0x02e0_0000_0000_0003, "tracer"),
+            (0x02e0_0000_0000_0004, "mercy"),
+            (0x02e0_0000_0000_0005, "hanzo"),
+            (0x02e0_0000_0000_0006, "torbjörn"),
+            (0x02e0_0000_0000_0006, "torbjorn"),
+            (0x02e0_0000_0000_0007, "reinhardt"),
+            (0x02e0_0000_0000_0008, "pharah"),
+            (0x02e0_0000_0000_0009, "winston"),
+            (0x02e0_0000_0000_000a, "widowmaker"),
+            (0x02e0_0000_0000_0015, "bastion"),
+            (0x02e0_0000_0000_0016, "symmetra"),
+            (0x02e0_0000_0000_0020, "zenyatta"),
+            (0x02e0_0000_0000_0029, "genji"),
+            (0x02e0_0000_0000_0040, "roadhog"),
+            (0x02e0_0000_0000_0042, "cassidy"),
+            (0x02e0_0000_0000_0042, "mccree"),
+            (0x02e0_0000_0000_0065, "junkrat"),
+            (0x02e0_0000_0000_0068, "zarya"),
+            (0x02e0_0000_0000_006e, "soldier: 76"),
+            (0x02e0_0000_0000_0079, "lúcio"),
+            (0x02e0_0000_0000_0079, "lucio"),
+            (0x02e0_0000_0000_007a, "d.va"),
+            (0x02e0_0000_0000_00dd, "mei"),
+            (0x02e0_0000_0000_012e, "sombra"),
+            (0x02e0_0000_0000_012f, "doomfist"),
+            (0x02e0_0000_0000_013b, "ana"),
+            (0x02e0_0000_0000_013e, "orisa"),
+            (0x02e0_0000_0000_0195, "brigitte"),
+            (0x02e0_0000_0000_01a2, "moira"),
+            (0x02e0_0000_0000_01ca, "wrecking ball"),
+            (0x02e0_0000_0000_0200, "ashe"),
+            (0x02e0_0000_0000_0221, "baptiste"),
+            (0x02e0_0000_0000_023b, "sigma"),
+            (0x02e0_0000_0000_0206, "echo"),
+        ];
+        CANONICAL_HEROES
+            .iter()
+            .find(|(id, alias)| *alias == wanted && self.hero_names.contains_key(id))
+            .map(|(id, _)| *id)
     }
 }
 
@@ -600,16 +646,32 @@ mod tests {
     #[ignore = "requires the separately prepared DataTool catalogs"]
     fn matches_the_local_retail_catalog_counts_and_order() {
         let data = std::env::var_os("ORPHEUS_CATALOG_DATA")
-            .expect("set ORPHEUS_CATALOG_DATA to the prepared data directory");
-        let items = ItemDb::load(Path::new(&data)).unwrap();
-        assert_eq!(items.unlocks.len(), 7131);
-        assert_eq!(items.hero_names.len(), 55);
-        assert_eq!(items.team_skin_pairs.len(), 1528);
-        assert_eq!(items.unlocks.keys().next(), Some(&(UNLOCK_BASE | 0x761)));
-        assert_eq!(items.unlocks.keys().last(), Some(&(UNLOCK_BASE | 0x5163)));
-        let fusion = UNLOCK_BASE | 0x13c3;
-        let away = items.team_skin_pair(fusion).unwrap();
-        assert_eq!(items.get(away).unwrap().name, "Philadelphia Fusion Away");
-        assert_eq!(items.team_skin_pair(away), Some(fusion));
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("ORPHEUS_RUNTIME_DIR")
+                    .map(|dir| std::path::PathBuf::from(dir).join("data"))
+            })
+            .expect(
+                "set ORPHEUS_CATALOG_DATA or ORPHEUS_RUNTIME_DIR to the prepared data directory",
+            );
+        let items = ItemDb::load(&data).unwrap();
+        assert!(
+            items.unlocks.len() >= 7000,
+            "expected retail 104319 unlock catalog, got {}",
+            items.unlocks.len()
+        );
+        assert!(
+            items.hero_names.len() >= 32,
+            "expected at least 32 heroes, got {}",
+            items.hero_names.len()
+        );
+        assert!(
+            items.hero_by_name("Reaper").is_some(),
+            "canonical English hero lookup must resolve on localized installs"
+        );
+        if let Some(away) = items.team_skin_pair(UNLOCK_BASE | 0x13c3) {
+            assert!(!items.get(away).unwrap().name.is_empty());
+            assert_eq!(items.team_skin_pair(away), Some(UNLOCK_BASE | 0x13c3));
+        }
     }
 }

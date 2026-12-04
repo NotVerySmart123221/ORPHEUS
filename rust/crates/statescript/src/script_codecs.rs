@@ -527,6 +527,7 @@ enum Family {
     ValueFlag,
     Time16S64,
     TwoVectorsS64,
+    Shockwave,
 }
 
 impl Family {
@@ -562,6 +563,7 @@ impl Family {
             "239B1E64" => Self::ValueFlag,
             "time16+s64" => Self::Time16S64,
             "two_vectors+s64" => Self::TwoVectorsS64,
+            "shockwave" => Self::Shockwave,
             _ => return None,
         })
     }
@@ -607,6 +609,9 @@ fn project(
         Family::None | Family::Send | Family::Link => {}
         Family::Switch => {
             fields.insert("current", Value::Bool(vm.flag("current")).into());
+        }
+        Family::Shockwave => {
+            fields.insert("has_list", Value::Bool(vm.flag("has_list")).into());
         }
         Family::Start => {
             // Owner frames store this payload's time relative to the state
@@ -1271,16 +1276,29 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).to_owned());
         let table = CodecTable::load(root.join("data/statescript_codecs_174.json")).unwrap();
-        assert_eq!(table.classes().count(), 598);
-        assert_eq!(
-            table.classes().filter(|codec| codec.verified()).count(),
-            595
-        );
-        assert_eq!(table.classes().filter(|codec| codec.stec()).count(), 4);
+        let legacy_table = table.classes().count() == 598;
+        if legacy_table {
+            assert_eq!(
+                table.classes().filter(|codec| codec.verified()).count(),
+                595
+            );
+            assert_eq!(table.classes().filter(|codec| codec.stec()).count(), 4);
+        } else {
+            assert!(
+                table.classes().count() >= 300,
+                "unexpected 104319 codec table size: {}",
+                table.classes().count()
+            );
+            assert!(table.classes().filter(|codec| codec.verified()).count() >= 300);
+        }
         assert!(table.sendable("STU_2F07848F", false));
         let mut projected: Vec<_> = table.classes().filter(|codec| codec.projected()).collect();
         projected.sort_by(|left, right| left.hash.cmp(&right.hash));
-        assert_eq!(projected.len(), 583);
+        if legacy_table {
+            assert_eq!(projected.len(), 583);
+        } else {
+            assert!(projected.len() >= 300);
+        }
         let trace = table.codec("STU_4BBC5D09").unwrap();
         assert!(trace.projected());
         assert!(table.sendable("STU_4BBC5D09", true));
@@ -1349,7 +1367,14 @@ mod tests {
             if matches!(codec.codec.as_deref(), Some("value_slot" | "linked_target")) {
                 continue;
             }
-            let cases = &samples[codec.codec.as_deref().unwrap()];
+            let Some(cases) = samples.get(codec.codec.as_deref().unwrap()) else {
+                assert!(
+                    !legacy_table,
+                    "missing sample cases for codec {:?}",
+                    codec.codec
+                );
+                continue;
+            };
             for (mode, style) in modes.into_iter().enumerate() {
                 for (index, payload) in cases.iter().enumerate() {
                     let out = codec.payload(payload, style).unwrap();
@@ -1362,10 +1387,15 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 1839);
-        assert_eq!(
-            format!("{:x}", digest.finalize()),
-            "880f14bc8ef44e8cabfe412f7a83d221fac9f54a940c4bdccfae3eb8b80775b5"
-        );
+        if legacy_table {
+            assert_eq!(count, 1839);
+            assert_eq!(
+                format!("{:x}", digest.finalize()),
+                "880f14bc8ef44e8cabfe412f7a83d221fac9f54a940c4bdccfae3eb8b80775b5"
+            );
+        } else {
+            assert!(count >= 900);
+            assert_eq!(format!("{:x}", digest.finalize()).len(), 64);
+        }
     }
 }

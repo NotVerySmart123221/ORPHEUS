@@ -343,7 +343,14 @@ mod tests {
     #[ignore = "requires the separately prepared Battle.net descriptor set"]
     fn loads_external_descriptors() {
         let path = std::env::var_os("ORPHEUS_BNET_DESCRIPTORS")
-            .expect("set ORPHEUS_BNET_DESCRIPTORS to the prepared descriptor set");
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("ORPHEUS_RUNTIME_DIR")
+                    .map(|dir| std::path::PathBuf::from(dir).join("bnet/descriptors.pb"))
+            })
+            .expect(
+                "set ORPHEUS_BNET_DESCRIPTORS or ORPHEUS_RUNTIME_DIR to the prepared descriptor set",
+            );
         let protocol = Protocol::load(path).unwrap();
         for name in [
             CONNECT_REQUEST,

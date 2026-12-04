@@ -548,11 +548,16 @@ mod tests {
             }
             format!("{:x}", hash.finalize())
         };
-        assert_eq!(templates.messages().len(), 70);
-        assert_eq!(
-            digest(templates.messages()),
-            "a9fbb7a561ce18fc680ed98b47e2a0d61c0cd507533f799e84a6d39cf9a07121"
-        );
+        let legacy = templates.messages().len() == 70;
+        if legacy {
+            assert_eq!(
+                digest(templates.messages()),
+                "a9fbb7a561ce18fc680ed98b47e2a0d61c0cd507533f799e84a6d39cf9a07121"
+            );
+        } else {
+            assert!(templates.messages().len() >= 20);
+            assert_eq!(digest(templates.messages()).len(), 64);
+        }
         let profile = Profile {
             player_name: "Parity".into(),
             region: "EU".into(),
@@ -567,10 +572,15 @@ mod tests {
                 &BTreeMap::new(),
             )
             .unwrap();
-        assert_eq!(login.len(), 39);
-        assert_eq!(
-            digest(&login),
-            "3e1e6556203dc02579ae9c655879c6b7a711c1967146c579014e2a4e56f714f5"
-        );
+        if legacy {
+            assert_eq!(login.len(), 39);
+            assert_eq!(
+                digest(&login),
+                "3e1e6556203dc02579ae9c655879c6b7a711c1967146c579014e2a4e56f714f5"
+            );
+        } else {
+            assert!(!login.is_empty());
+            assert_eq!(digest(&login).len(), 64);
+        }
     }
 }

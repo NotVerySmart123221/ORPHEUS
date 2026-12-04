@@ -657,7 +657,7 @@ fn exercise_final_blow_effect(projectile: bool) {
             .frame_actions
             .iter()
             .filter(|action| action.callout.serial > before);
-        assert_eq!(actions.count(), usize::from(tick > lethal_tick));
+        assert_eq!(actions.count(), usize::from(tick >= lethal_tick));
 
         let sequence = tick - FIRST_TICK;
         let (_, frame) = transmit(
@@ -667,7 +667,7 @@ fn exercise_final_blow_effect(projectile: bool) {
             tick,
             sequence,
         );
-        let delivered = tick != lethal_tick + 1;
+        let delivered = tick != lethal_tick;
         let report = egress.acknowledge(frame.sequence + 1, u64::from(delivered));
         if !delivered {
             assert!(report.packets.iter().flat_map(|packet| &packet.records).any(|record| {
@@ -675,10 +675,7 @@ fn exercise_final_blow_effect(projectile: bool) {
             }));
         }
         world.acknowledge(report, Duration::ZERO);
-        assert_eq!(
-            acknowledged(&world),
-            before + u32::from(tick > lethal_tick + 1)
-        );
+        assert_eq!(acknowledged(&world), before + u32::from(tick > lethal_tick));
     }
     assert!(world.owner_script_fault.is_none());
 }
@@ -1189,11 +1186,7 @@ fn prepared_practice_catalog_observes_input_survival_and_owner_egress() {
 fn prepared_stock_secondary_projectile_launches_from_a_fresh_body() {
     let runtime = std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap();
     let assets = SceneAssets::load(runtime).unwrap();
-    let hero = assets
-        .heroes()
-        .heroes()
-        .find(|hero| hero.name == "Zarya")
-        .unwrap();
+    let hero = assets.heroes().find_hero("Zarya").unwrap();
     let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
     let mut observation = InputObservation::default();
     let phases: &[InputPhase] = &[

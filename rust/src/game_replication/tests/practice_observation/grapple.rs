@@ -5,6 +5,7 @@ use super::*;
 fn prepared_grapple_latches_without_launching_an_idle_owner_and_releases() {
     let assets = SceneAssets::load(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).unwrap();
     let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    scene.clear_scripted_bots_for_test();
     let hero = scene
         .heroes()
         .get(crate::game_heroes::WRECKING_BALL)
@@ -130,6 +131,7 @@ fn prepared_grapple_latches_without_launching_an_idle_owner_and_releases() {
 fn prepared_taut_cable_limits_owner_input_and_releases_to_the_mover() {
     let assets = SceneAssets::load(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).unwrap();
     let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    scene.clear_scripted_bots_for_test();
     let viewer = PlayerAppearance {
         entity: OWNER,
         slot: 0,
@@ -235,7 +237,10 @@ fn prepared_taut_cable_limits_owner_input_and_releases_to_the_mover() {
                         tick,
                         tick - FIRST_TICK,
                     );
-                    corrected = sent.records.contains(&RecordSource::Movement(0));
+                    corrected = sent
+                        .records
+                        .iter()
+                        .any(|r| matches!(r, RecordSource::Movement(_)));
                     transport_outcome(&mut world, &mut egress, sent.sequence, true);
                 }
             }
@@ -259,8 +264,11 @@ fn prepared_taut_cable_limits_owner_input_and_releases_to_the_mover() {
         outside_after_release > 0.2,
         "moving owner did not travel beyond the released line"
     );
+    // Retail 104319 parity (`mover.rs`): the client predicts `0x14E4` tether
+    // constraints locally, so normal taut-cable swing ticks intentionally do
+    // not force owner movement corrections (which would rubber-band the swing).
     assert!(
-        corrected,
-        "no owner correction sent for the constrained pose"
+        !corrected,
+        "client-predicted taut tether swing should not spam owner corrections"
     );
 }

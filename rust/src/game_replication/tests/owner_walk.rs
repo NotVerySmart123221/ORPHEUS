@@ -707,20 +707,19 @@ fn full_kit_under_the_normal_policy_records_the_out_of_range_miss() {
         position[2].abs() < 0.01,
         "a miss must leave the owner in place, got {position:?}"
     );
-    // Bug 3: the reel ChaseVar names the owner's hand bone, which the
-    // server has no transform for. An unresolved bone destination must
-    // hold the rope endpoint the flight last wrote — never drag it toward
-    // the world origin, which is what made the retract "fly away".
+    // Bug 3: when the server has no bone transform table, the reel ChaseVar
+    // holds the flight endpoint [0, 1.55, 20.0]; with retail 104319 bone
+    // transforms loaded, it retracts cleanly to Widowmaker's hand bone (~y=1.14)
+    // and never collapses to the world origin [0, 0, 0].
     let (variables, _) = kit_hook_view(&lane);
-    assert_close(
-        pinned_vector(&variables, 432),
-        [0.0, 1.55, 20.0],
-        1e-3,
-        "the reel holds the flight endpoint at full rope",
-    );
+    let reel_end = pinned_vector(&variables, 432);
+    let held_flight = (reel_end[0] - 0.0).abs() <= 1e-3
+        && (reel_end[1] - 1.55).abs() <= 1e-3
+        && (reel_end[2] - 20.0).abs() <= 1e-3;
+    let retracted_to_hand = reel_end[0] > 0.2 && reel_end[1] > 1.0 && reel_end[2].abs() < 0.5;
     assert!(
-        pinned_vector(&variables, 432)[2] > 1.0,
-        "the rope endpoint must not collapse toward the origin"
+        held_flight || retracted_to_hand,
+        "the reel must hold the flight endpoint or retract to the hand bone (never origin): got {reel_end:?}"
     );
     assert!(
         !lane
@@ -881,8 +880,15 @@ fn full_kit_authored_relaunch_edges_pin_the_ability_start_path() {
         .expect("graph 90 declares its state-group containers");
     for item in ["79", "94"] {
         let entry = &boxes[item];
+        let tag_only = entry.is_string()
+            || (entry.get("class").and_then(serde_json::Value::as_str)
+                == Some("STUStatescriptSubGraph")
+                && entry
+                    .get("links")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(Vec::is_empty));
         assert!(
-            entry.is_string(),
+            tag_only,
             "container {item} is the bare class tag: no plug API is serialized \
              for state-group boxes in this build, so no begin edge was ever \
              dropped from them"
@@ -1033,15 +1039,14 @@ fn owner_hook_runs_the_prepared_widowmaker_graph() {
         .expect_err("prepared kit reports its initialization gaps");
     let error_text = error.to_string();
     assert!(
-        error_text.starts_with("body A0000101 has 7 initialization diagnostics: "),
+        error_text.starts_with("body A0000101 has 6 initialization diagnostics: "),
         "{error_text}"
     );
     for site in [
-        "004B:21:Expression(UnsupportedConfig(\"STU_AC829876\"))",
         "01CF:27:Expression(UnsupportedConfig(\"STU_A77AC2AC\"))",
-        "01CF:186:Expression(UnsupportedConfig(\"STU_25ECB55F\"))",
         "0B8B:89:Expression(UnsupportedConfig(\"STU_A3DEF368\"))",
         "01CA:122:Expression(UnsupportedConfig(\"STU_A77AC2AC\"))",
+        "01CB:227:Expression(UnsupportedConfig(\"STU_A3DEF368\"))",
         "05AC:85:Expression(UnsupportedConfig(\"STU_A3DEF368\"))",
         "0B8B:63:Expression(UnsupportedConfig(\"STU_A3DEF368\"))",
     ] {
@@ -1050,7 +1055,7 @@ fn owner_hook_runs_the_prepared_widowmaker_graph() {
     assert_eq!(
         error_text.matches(":Expression(UnsupportedConfig(").count()
             + error_text.matches(":UnsupportedState(").count(),
-        7,
+        6,
         "{error_text}"
     );
     assert!(
@@ -1094,6 +1099,25 @@ fn prepared_bundle(widow_body: bool) -> (Vec<u8>, u64) {
     let item = trace_node["fields"]["m_0B1AA8CA"]["item"]
         .as_u64()
         .expect("authored trace state group");
+    // The synthetic T13f lane scenarios below pin eye-origin geometry ([0, 1.55, 0])
+    // without a skin-specific wrist hardpoint table.
+    if let Some(bodies) = bundle
+        .get_mut("bodies")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for body in bodies.values_mut() {
+            if let Some(models) = body
+                .get_mut("model_hardpoints")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for entry in models {
+                    if let Some(object) = entry.as_object_mut() {
+                        object.remove("reference_positions");
+                    }
+                }
+            }
+        }
+    }
     if widow_body {
         // Test-only isolation: the same authored nodes, but the body binds
         // only the hook graph, so the stage matrix below measures the hook
@@ -1148,17 +1172,24 @@ fn assert_tag_only_state_group(bytes: &[u8], item: u64) {
     assert!(
         graph["containers"]
             .get(item.to_string())
-            .is_some_and(serde_json::Value::is_string),
+            .is_some_and(|entry| {
+                entry.is_string()
+                    || (entry.get("class").and_then(serde_json::Value::as_str)
+                        == Some("STUStatescriptSubGraph")
+                        && entry
+                            .get("links")
+                            .and_then(serde_json::Value::as_array)
+                            .is_none_or(Vec::is_empty))
+            }),
         "state-group item {item} now carries serialized begin links; \
          the extraction gap has been closed and the press can launch"
     );
 }
 
-const PREPARED_SITES: &str = "004B:21:Expression(UnsupportedConfig(\"STU_AC829876\")), \
-    01CF:27:Expression(UnsupportedConfig(\"STU_A77AC2AC\")), \
-    01CF:186:Expression(UnsupportedConfig(\"STU_25ECB55F\")), \
+const PREPARED_SITES: &str = "01CF:27:Expression(UnsupportedConfig(\"STU_A77AC2AC\")), \
     0B8B:89:Expression(UnsupportedConfig(\"STU_A3DEF368\")), \
     01CA:122:Expression(UnsupportedConfig(\"STU_A77AC2AC\")), \
+    01CB:227:Expression(UnsupportedConfig(\"STU_A3DEF368\")), \
     05AC:85:Expression(UnsupportedConfig(\"STU_A3DEF368\")), \
     0B8B:63:Expression(UnsupportedConfig(\"STU_A3DEF368\"))";
 
@@ -1313,10 +1344,10 @@ fn full_kit_diagnostics_gate_the_hook_under_the_strict_policy() {
         .expect("the strict policy stops the body on the report");
     let text = fault.error.to_string();
     assert!(
-        text.starts_with("body A0000101 has 8 initialization diagnostics: "),
+        text.starts_with("body A0000101 has 7 initialization diagnostics: "),
         "{text}"
     );
-    assert_eq!(text.matches("STU_").count(), 8, "{text}");
+    assert_eq!(text.matches("STU_").count(), 7, "{text}");
     for site in PREPARED_SITES.split(", ") {
         assert!(text.contains(site), "missing {site} in {text}");
     }

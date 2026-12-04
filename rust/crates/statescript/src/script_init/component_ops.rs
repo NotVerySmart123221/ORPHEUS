@@ -476,6 +476,8 @@ impl Component {
         if self.halted {
             return Err(InitFault::Halted);
         }
+        let existing: std::collections::BTreeSet<u16> =
+            self.machine.snapshot.instances.keys().copied().collect();
         let mut candidate = self.clone();
         let id = candidate.machine.next_instance_id(false)?;
         candidate.run(world, |vm| {
@@ -498,6 +500,17 @@ impl Component {
             )?;
             vm.run()
         })?;
+        let spawned_children: Vec<(u16, u32)> = candidate
+            .machine
+            .snapshot
+            .instances
+            .iter()
+            .filter(|&(&inst_id, _)| inst_id != id && !existing.contains(&inst_id))
+            .map(|(&inst_id, inst)| (inst_id, inst.graph))
+            .collect();
+        if !spawned_children.is_empty() {
+            candidate.status_children.insert(id, spawned_children);
+        }
         self.commit_status_change(candidate, graph)?;
         Ok(id)
     }
@@ -525,18 +538,41 @@ impl Component {
         if self.halted {
             return Err(InitFault::Halted);
         }
-        if !self
+        let has_primary = self
             .machine
             .snapshot
             .instances
             .get(&id)
-            .is_some_and(|instance| instance.graph == graph)
-        {
+            .is_some_and(|instance| instance.graph == graph);
+        let live_children: Vec<u16> = self
+            .status_children
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter(|&&(child_id, child_graph)| {
+                self.machine
+                    .snapshot
+                    .instances
+                    .get(&child_id)
+                    .is_some_and(|instance| instance.graph == child_graph)
+            })
+            .map(|&(child_id, _)| child_id)
+            .collect();
+        if !has_primary && live_children.is_empty() {
+            self.status_children.remove(&id);
             return Ok(());
         }
         let mut candidate = self.clone();
+        candidate.status_children.remove(&id);
         candidate.run(world, |vm| {
-            vm.destroy(id)?;
+            if has_primary {
+                vm.destroy(id)?;
+            }
+            for child_id in live_children {
+                if vm.machine.snapshot.instances.contains_key(&child_id) {
+                    vm.destroy(child_id)?;
+                }
+            }
             vm.run()
         })?;
         self.commit_status_change(candidate, graph)
