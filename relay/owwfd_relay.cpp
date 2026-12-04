@@ -38,6 +38,7 @@ static u16 g_relayPort=DEFAULT_RELAY_PORT;     // BGS WebSocket endpoint, separa
 static u64 g_base=0,g_imgHi=0; static FILE* g_log=nullptr; static CRITICAL_SECTION g_cs, g_mapCs;
 static u64 g_bsVA=0, g_sockVtOrig=0; static u64* g_sockVtHeap=nullptr; static u64* g_bsVtHeap=nullptr;
 static bool g_isWine=false;
+static HANDLE g_galleryOwnerMutex=nullptr;
 static volatile LONG g_swaps=0,g_send=0,g_recv=0,g_stateCalls=0,g_wsaInit=0,g_relayErr=0;
 
 // client-sock -> relay TCP socket (routed to the byte-stream's OWN target port)
@@ -305,6 +306,23 @@ static void scan(){
         a=rb+rs;
     }
 }
+static const char* installStateName(gallery_roster::Install s) {
+    switch (s) {
+        case gallery_roster::Install::installed: return "installed";
+        case gallery_roster::Install::indeterminate: return "indeterminate";
+        case gallery_roster::Install::failed: return "failed";
+        default: return "waiting";
+    }
+}
+
+static void logPatchOutcome(const char* label, const gallery_patch::PatchOutcome& o) {
+    L("[gallery] %s: rwx=%d(err=%lu) prev=0x%lx cas=%d flush=%d(err=%lu) restore=%d(err=%lu)",
+      label, o.rwx_ok ? 1 : 0, (unsigned long)o.rwx_err,
+      (unsigned long)o.previous_prot,
+      o.applied ? 1 : 0, o.flush_ok ? 1 : 0, (unsigned long)o.flush_err,
+      o.restore_ok ? 1 : 0, (unsigned long)o.restore_err);
+}
+
 static DWORD WINAPI worker(LPVOID){
     InitializeCriticalSection(&g_cs);InitializeCriticalSection(&g_mapCs);
     char portText[6] = {};
@@ -333,25 +351,52 @@ static DWORD WINAPI worker(LPVOID){
     IMAGE_DOS_HEADER* dos=(IMAGE_DOS_HEADER*)g_base;IMAGE_NT_HEADERS* nt=(IMAGE_NT_HEADERS*)(g_base+dos->e_lfanew);g_imgHi=g_base+nt->OptionalHeader.SizeOfImage;
     g_bsVA=g_base+BS_VT;
     L("==== owwfd_relay pid=%lu (plaintext pipe -> 127.0.0.1:%u) base=%016llX bsVt=%016llX imageSize=%llX wine=%d ====",GetCurrentProcessId(),g_relayPort,(unsigned long long)g_base,(unsigned long long)g_bsVA,(unsigned long long)(g_imgHi-g_base),g_isWine?1:0);
-    auto gallery = gallery_roster::Install::waiting;
-    auto preview = gallery_roster::Install::waiting;
+    bool galleryReadyToInstall = true;
+    {
+        wchar_t mtxName[64] = {};
+        swprintf(mtxName, 64, L"Local\\OrpheusGalleryInstaller_%lu", (unsigned long)GetCurrentProcessId());
+        g_galleryOwnerMutex = CreateMutexW(nullptr, FALSE, mtxName);
+        const DWORD mtxErr = GetLastError();
+        if (!g_galleryOwnerMutex || mtxErr == ERROR_ALREADY_EXISTS) {
+            L("[gallery] single-installer ownership denied (handle=%p err=%lu); skipping gallery hooks",
+              (void*)g_galleryOwnerMutex, (unsigned long)mtxErr);
+            galleryReadyToInstall = false;
+        } else {
+            HMODULE pinned = nullptr;
+            const bool pinned_ok = GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&worker), &pinned) != FALSE;
+            if (!pinned_ok) {
+                L("[gallery] module pin failed (err=%lu); skipping gallery hooks", (unsigned long)GetLastError());
+                galleryReadyToInstall = false;
+            } else {
+                L("[gallery] module pinned and single-installer mutex acquired");
+            }
+        }
+    }
+
+    auto gallery = galleryReadyToInstall ? gallery_roster::Install::waiting : gallery_roster::Install::failed;
+    auto preview = galleryReadyToInstall ? gallery_roster::Install::waiting : gallery_roster::Install::failed;
     for (int loop = 0;; ++loop) {
         if (preview == gallery_roster::Install::waiting && loop % 20 == 0) {
             const auto result = gallery_preview::install(g_base, g_imgHi);
             preview = result.state;
-            if (preview != gallery_roster::Install::waiting)
+            if (preview != gallery_roster::Install::waiting) {
                 L("[gallery] NPC preview resources %s: stage=%s error=%lu",
-                  preview == gallery_roster::Install::installed ? "installed" : "failed",
-                  result.stage, result.error);
+                  installStateName(preview), result.stage, (unsigned long)result.error);
+                if (result.has_primary) logPatchOutcome("preview.ctor", result.primary);
+                if (result.has_secondary) logPatchOutcome("preview.expr", result.secondary);
+            }
         }
         if (gallery == gallery_roster::Install::waiting &&
             preview == gallery_roster::Install::installed && loop % 20 == 0) {
             const auto result = gallery_roster::install(g_base, g_imgHi);
             gallery = result.state;
-            if (gallery != gallery_roster::Install::waiting)
+            if (gallery != gallery_roster::Install::waiting) {
                 L("[gallery] NPC roster extension %s: stage=%s error=%lu",
-                  gallery == gallery_roster::Install::installed ? "installed" : "failed",
-                  result.stage, result.error);
+                  installStateName(gallery), result.stage, (unsigned long)result.error);
+                if (result.has_primary) logPatchOutcome("roster.branch", result.primary);
+            }
         }
         scan();
         if (loop % 80 == 0)

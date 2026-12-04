@@ -4,6 +4,13 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- Harden `gallery_preview` and `gallery_roster` `.text` hook installation in
+  `relay/` by checking `FlushInstructionCache` and restore `VirtualProtect`
+  results, tracking `indeterminate` states without freeing published
+  trampolines, pinning the relay module from the worker thread, and guarding
+  against duplicate installations with a per-PID mutex. Verified via MinGW-w64
+  `-Wall -Wextra -Werror` build; Windows MSVC compilation and runtime remain
+  unverified.
 - Emit `CUSTOM_GAMES:23301` (`21286B49:23301`) selectable custom-game map lists
   from `extracted_maps.json` and populate unlock store `+0x16` lootbox category
   IDs from `LootBoxType` (`Base`..`Anniversary`/`Internal`, `-1` for non-lootbox

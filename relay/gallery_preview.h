@@ -79,26 +79,14 @@ inline void absolute_jump(uint8_t* code, uintptr_t target) {
 }
 
 template <size_t Size>
-inline bool replace_entry(uintptr_t address, uintptr_t destination,
-                          const uint8_t (&original)[Size], DWORD& error) {
+inline gallery_patch::PatchOutcome replace_entry(uintptr_t address, uintptr_t destination,
+                                                 const uint8_t (&original)[Size]) {
     static_assert(Size >= 8, "Atomic entry patch");
-    if (address % 8) { error = ERROR_INVALID_ADDRESS; return false; }
-    uint8_t bytes[] = {0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90};
+    uint8_t expected[8];
+    std::memcpy(expected, original, 8);
+    uint8_t bytes[8] = {0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90};
     gallery_roster::rel32(bytes + 1, address + 1, destination);
-    LONG64 expected, replacement;
-    std::memcpy(&expected, original, 8);
-    std::memcpy(&replacement, bytes, 8);
-    DWORD previous;
-    if (!VirtualProtect(reinterpret_cast<void*>(address), 8, PAGE_EXECUTE_READWRITE, &previous)) {
-        error = GetLastError(); return false;
-    }
-    const bool applied = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(address),
-                                                      replacement, expected) == expected;
-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(address), 8);
-    DWORD unused;
-    VirtualProtect(reinterpret_cast<void*>(address), 8, previous, &unused);
-    error = applied ? ERROR_SUCCESS : ERROR_RETRY;
-    return applied;
+    return gallery_roster::patch_aligned8(address, expected, bytes);
 }
 
 // Install the display filter before enabling resource substitution. If the
@@ -141,13 +129,27 @@ inline gallery_roster::InstallResult install(uintptr_t base, uintptr_t end) {
     }
     runtime().base = base;
     runtime().original_constructor = reinterpret_cast<Constructor>(code + 32);
-    if (!replace_entry(base + constructor_rva, reinterpret_cast<uintptr_t>(code + 16), constructor, error)) {
-        VirtualFree(code, 0, MEM_RELEASE);
-        return {Install::failed, "preview constructor exchange", error};
+    const auto ctor_out = replace_entry(base + constructor_rva, reinterpret_cast<uintptr_t>(code + 16), constructor);
+    if (!ctor_out.succeeded()) {
+        if (!ctor_out.applied && !ctor_out.indeterminate()) {
+            VirtualFree(code, 0, MEM_RELEASE);
+        }
+        const auto state = (ctor_out.applied || ctor_out.indeterminate())
+            ? Install::indeterminate : Install::failed;
+        const char* fail_stage = !ctor_out.applied
+            ? (!ctor_out.restore_ok && ctor_out.rwx_ok ? "preview constructor restore" : "preview constructor exchange")
+            : (!ctor_out.flush_ok ? "preview constructor cache flush" : "preview constructor restore");
+        return {state, fail_stage, ctor_out.error, ctor_out, {}, true, false};
     }
-    if (!replace_entry(base + expression_rva, reinterpret_cast<uintptr_t>(code), expression, error))
-        return {Install::failed, "preview expression exchange", error};
-    return {Install::installed, "preview complete", ERROR_SUCCESS};
+    const auto expr_out = replace_entry(base + expression_rva, reinterpret_cast<uintptr_t>(code), expression);
+    if (!expr_out.succeeded()) {
+        // Constructor is already published; never free code or roll back.
+        const char* fail_stage = !expr_out.applied
+            ? (!expr_out.restore_ok && expr_out.rwx_ok ? "preview expression restore" : "preview expression exchange")
+            : (!expr_out.flush_ok ? "preview expression cache flush" : "preview expression restore");
+        return {Install::indeterminate, fail_stage, expr_out.error, ctor_out, expr_out, true, true};
+    }
+    return {Install::installed, "preview complete", ERROR_SUCCESS, ctor_out, expr_out, true, true};
 }
 
 } // namespace gallery_preview
