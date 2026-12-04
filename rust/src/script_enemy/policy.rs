@@ -890,13 +890,13 @@ impl EnemyScripts {
         vitals: &Vitals,
         frame: u32,
     ) -> Result<(), String> {
-        if !is_junkenstein_mode(binding.mode)
-            || !crate::pve_encounter::host::common_corpse_due(
-                binding.hero,
-                vitals.death().map(|death| death.frame),
-                frame,
-            )
-        {
+        let lifecycle = crate::pve_encounter::host::CorpseLifecycleComponent::from_enemy(
+            self.body.graph_store(),
+            binding.pair.body,
+            &self.body,
+            &self.controller,
+        );
+        if !lifecycle.due(vitals.death().map(|death| death.frame), frame) {
             return Ok(());
         }
         let body = self

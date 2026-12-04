@@ -1,4 +1,16 @@
-//! Room-owned Junkenstein gate and encounter state inside `RoomSimulation`'s ECS world.
+//! Room-owned generic destructible objective and encounter state inside `RoomSimulation`'s ECS world.
+
+mod objective;
+mod world;
+
+#[cfg(test)]
+pub(crate) use self::objective::GateDamageStage;
+pub(crate) use self::objective::{
+    DestructibleObjectiveComponent, DestructibleObjectiveSchema, GateComponent, GateHandle,
+    GateHealth, GateRuntime, GateState, GateWorld, SpawnerWaveSystem,
+};
+pub(crate) use self::world::EncounterWorld;
+use self::world::EnemyCreator;
 
 use std::{collections::BTreeSet, io, sync::Arc};
 
@@ -7,18 +19,15 @@ use bevy_ecs::{component::Component, entity::Entity};
 use crate::{
     bits::BitWriter,
     collision_scene::CollisionScene,
-    game_bots::BotWalk,
     game_combat::{CombatError, RoomSimulation},
     game_heroes::HeroCatalog,
-    game_service::player_entity,
     mover_settings::{MoverCatalog, MoverSettings},
-    pve_encounter::messages::{DefenderMessage, POST_MATCH_PHASE},
+    pve_encounter::messages::POST_MATCH_PHASE,
     pve_encounter::spawn::SpawnSearches,
     scene_assets::{JunkensteinGate, SpawnAnchors},
     script_codecs::CodecTable,
-    script_expr::{EntityRelation, native_shape},
     script_graph::GraphStore,
-    script_init::{self, InitFault, Site, World},
+    script_init::{self, InitFault, Site},
     script_snapshot_wire::{
         COUNTDOWN_STATES, COUNTDOWN_VAR, CountdownFrame, ProjectedSnapshot, SceneProjection,
         SnapshotEncoder, encounter_countdown_delta, encounter_message_delta,
@@ -29,124 +38,6 @@ use crate::{
 };
 
 pub(crate) const ENCOUNTER_INSTANCE: u16 = 2;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum GateDamageStage {
-    Intact,
-    Stage1,
-    Stage2,
-    Stage3,
-    Destroyed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct GateHealth {
-    pub(crate) remaining: f64,
-    pub(crate) consumed: f64,
-    pub(crate) capacity: Option<f64>,
-    pub(crate) stage: GateDamageStage,
-    pub(crate) active_reaction: bool,
-}
-
-impl GateHealth {
-    pub(crate) fn from_snapshot(
-        snapshot: &script_init::Snapshot,
-        graphs: &GraphStore,
-        gate_graph: u32,
-    ) -> Self {
-        let remaining = snapshot
-            .variables
-            .get(&8571)
-            .map_or(1.0, crate::script_expr::to_float);
-        let consumed = snapshot
-            .variables
-            .get(&8569)
-            .map_or(0.0, crate::script_expr::to_float);
-        let capacity = snapshot
-            .resolved_bindings
-            .get(&(0, 7786))
-            .map(crate::script_expr::to_float)
-            .filter(|value| value.is_finite() && *value > 0.0);
-        let instance = snapshot.instances.get(&1);
-        let active_reaction = instance
-            .and_then(|inst| inst.states.get(&19))
-            .is_some_and(|state| state.active);
-        let destroyed = instance
-            .and_then(|inst| inst.states.get(&2))
-            .is_some_and(|state| {
-                state.active && state.kind == script_init::StateKind::BooleanSwitch(false)
-            })
-            || !remaining.is_finite()
-            || remaining <= 0.0;
-        let stage = if destroyed {
-            GateDamageStage::Destroyed
-        } else if let Some(stage) = instance.and_then(|inst| {
-            let graph = graphs.graph(gate_graph)?;
-            [
-                (22, GateDamageStage::Stage3),
-                (21, GateDamageStage::Stage2),
-                (20, GateDamageStage::Stage1),
-                (10, GateDamageStage::Intact),
-            ]
-            .into_iter()
-            .find_map(|(pos, stage)| {
-                let raw = graph.node(pos)?.state?;
-                inst.states
-                    .get(&raw)
-                    .is_some_and(|state| state.active)
-                    .then_some(stage)
-            })
-        }) {
-            stage
-        } else if remaining > 0.75 {
-            GateDamageStage::Intact
-        } else if remaining > 0.50 {
-            GateDamageStage::Stage1
-        } else if remaining > 0.25 {
-            GateDamageStage::Stage2
-        } else {
-            GateDamageStage::Stage3
-        };
-        Self {
-            remaining,
-            consumed,
-            capacity,
-            stage,
-            active_reaction,
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct GateState {
-    pub(crate) team: Option<i8>,
-    pub(crate) messages: Vec<crate::script_enemy::SceneMessage>,
-    pub(crate) voice_requests: Vec<crate::pve_encounter::voice::VoiceRequest>,
-    pub(crate) voice_variation: u64,
-}
-
-#[derive(Clone)]
-pub(crate) struct GateRuntime {
-    pub(crate) graphs: Arc<GraphStore>,
-    mode: u64,
-    pub(crate) codecs: Option<Arc<CodecTable>>,
-    pub(crate) script: script_init::Component,
-    pub(crate) state: GateState,
-    pub(crate) health: GateHealth,
-}
-
-#[derive(Component)]
-pub(crate) struct GateComponent {
-    pub(crate) definition: JunkensteinGate,
-    pub(crate) anchors: Arc<SpawnAnchors>,
-    pub(crate) runtime: Option<GateRuntime>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct GateHandle {
-    pub(crate) entity: Entity,
-    pub(crate) wire: u32,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum EncounterPhase {
@@ -231,454 +122,6 @@ pub(crate) struct EncounterRegistration {
     pub(crate) screens_complete: bool,
 }
 
-pub(crate) struct EncounterWorld<'a> {
-    pub(crate) graphs: &'a GraphStore,
-    pub(crate) mode: u64,
-    pub(crate) gate: &'a JunkensteinGate,
-    pub(crate) anchors: &'a SpawnAnchors,
-    pub(crate) gate_variables: &'a Variables,
-    pub(crate) bodies: &'a mut RoomSimulation,
-    pub(crate) creator: Option<EnemyCreator<'a>>,
-    pub(crate) result_action: &'a mut Option<Site>,
-    pub(crate) screens_complete: &'a mut bool,
-    pub(crate) team: u8,
-    pub(crate) difficulty: u64,
-}
-
-pub(crate) struct EnemyCreator<'a> {
-    pub(crate) graphs: &'a Arc<GraphStore>,
-    pub(crate) codecs: &'a Arc<CodecTable>,
-    pub(crate) catalog: Option<&'a crate::npc_catalog::NpcCatalog>,
-    pub(crate) heroes: &'a HeroCatalog,
-    pub(crate) movers: &'a MoverCatalog,
-    pub(crate) mode: u64,
-    pub(crate) mode_variables: Arc<Variables>,
-    pub(crate) tick: u32,
-}
-
-impl World for EncounterWorld<'_> {
-    fn engine_setting(&self, _site: Site, key: u32) -> crate::script_expr::EngineSetting {
-        crate::body_ruleset::engine_setting(self.graphs, self.mode, key)
-    }
-
-    fn is_victory_voice(&self, node: &crate::script_graph::Node) -> bool {
-        crate::pve_encounter::voice::victory_cue(node)
-    }
-
-    fn play_victory_voice(&mut self, site: Site, actor: &Value) -> Option<u64> {
-        use crate::pve_encounter::voice::{VICTORY_CUE, VoiceRequest, victory_line};
-
-        if (site.entity, site.graph, site.node) != (GAME_MODE_ENTITY, 0x0c8c, Some(221)) {
-            return None;
-        }
-        let hero = match *actor {
-            Value::Entity(entity) => self.bodies.encounter_enemy_hero(entity),
-            Value::Asset(hero) => Some(hero),
-            _ => None,
-        };
-        let (line, duration) = victory_line(hero);
-        self.bodies.queue_mode_voice(VoiceRequest {
-            anchor: GAME_MODE_ENTITY,
-            speaker: GAME_MODE_ENTITY,
-            stimulus: VICTORY_CUE,
-            line,
-        });
-        Some(duration)
-    }
-
-    fn queue_mode_action(&mut self, site: Site) -> bool {
-        if (site.entity, site.instance, site.graph)
-            != (GAME_MODE_ENTITY, ENCOUNTER_INSTANCE, 0x0c8c)
-        {
-            return false;
-        }
-        self.result_action.get_or_insert(site);
-        true
-    }
-
-    fn send_message(
-        &mut self,
-        _site: Site,
-        target: u32,
-        message: u64,
-        parameters: &Variables,
-    ) -> bool {
-        if target != self.gate.entity {
-            return false;
-        }
-        self.bodies
-            .queue_scene_message(crate::script_enemy::SceneMessage {
-                target,
-                message,
-                parameters: parameters.clone(),
-            });
-        true
-    }
-
-    fn route_game_message(&mut self, site: Site, message: u64, parameters: &Variables) -> bool {
-        use crate::pve_encounter::messages::{ENCOUNTER_RESULT, POST_MATCH_COMPLETE};
-
-        if let Some(request) = DefenderMessage::victory_view(site, message, parameters) {
-            return self.bodies.queue_defender_message(request);
-        }
-
-        if (site.entity, site.graph, site.node, message)
-            == (GAME_MODE_ENTITY, 0x180a, Some(28), POST_MATCH_COMPLETE)
-            && parameters.is_empty()
-        {
-            *self.screens_complete = true;
-            return true;
-        }
-
-        if (site.entity, site.graph, site.node, message)
-            == (GAME_MODE_ENTITY, 0x0c8c, Some(84), ENCOUNTER_RESULT)
-        {
-            if parameters.len() != 4
-                || ![0x3ae, 0x3ad, 0x3b4, 0x3b5]
-                    .into_iter()
-                    .all(|id| parameters.contains_key(&id))
-                || !self.bodies.queue_defender_message(DefenderMessage {
-                    target: None,
-                    source: site.entity,
-                    message,
-                    parameters: parameters.clone(),
-                })
-            {
-                return false;
-            }
-            self.bodies
-                .queue_scene_message(crate::script_enemy::SceneMessage {
-                    target: self.gate.entity,
-                    message,
-                    parameters: parameters.clone(),
-                });
-            self.bodies.queue_enemy_result(parameters);
-            return true;
-        }
-        // Defeat / gate-breach broadcast (`0x06AE`, e.g. from `0x0CDD:1`): deliver to
-        // both the Castle Gate (`0x0CA7` hides the destroyed gate via `STU_33A46033`)
-        // and Team 0 defenders (`0x0CA5`).
-        if site.entity == GAME_MODE_ENTITY && message == 0x0240_0000_0000_06ae {
-            self.bodies
-                .queue_scene_message(crate::script_enemy::SceneMessage {
-                    target: self.gate.entity,
-                    message,
-                    parameters: parameters.clone(),
-                });
-            let _ = self.bodies.queue_defender_message(DefenderMessage {
-                target: None,
-                source: site.entity,
-                message,
-                parameters: parameters.clone(),
-            });
-            return true;
-        }
-        site.entity == GAME_MODE_ENTITY
-            && parameters.is_empty()
-            && DefenderMessage::authored(site, message)
-                .is_some_and(|message| self.bodies.queue_defender_message(message))
-    }
-
-    fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
-        if (site.entity, site.graph, site.node, relation)
-            != (
-                GAME_MODE_ENTITY,
-                0x0cba,
-                Some(9),
-                EntityRelation::CurrentPossessor,
-            )
-        {
-            return None;
-        }
-        self.bodies.encounter_possessor(entity)
-    }
-
-    fn play_script(&mut self, site: Site, target: u32, request: script_init::PlayScript) -> bool {
-        self.bodies.queue_encounter_wave(site, target, request)
-    }
-
-    fn create_entity(
-        &mut self,
-        site: Site,
-        request: &script_init::EntityCreation,
-    ) -> Result<Option<u32>, String> {
-        if site.entity != GAME_MODE_ENTITY {
-            return Err("unsupported scene entity creation site".into());
-        }
-        let creator = self
-            .creator
-            .as_ref()
-            .ok_or("missing prepared enemy creation services")?;
-        let script_init::CreationKind::Hero { hero, .. } = &request.kind else {
-            return Err("encounter creation requires an authored hero".into());
-        };
-        let definition = crate::npc_catalog::encounter_definition(
-            creator.catalog,
-            creator.graphs,
-            creator.heroes,
-            *hero,
-        )
-        .map_err(|error| error.to_string())?;
-        let mover = creator.movers.for_body(Some(definition.body));
-        self.bodies
-            .create_enemy(crate::script_enemy::EnemySpawn {
-                graphs: Arc::clone(creator.graphs),
-                codecs: Arc::clone(creator.codecs),
-                definition: &definition,
-                request,
-                mode: creator.mode,
-                mode_variables: Arc::clone(&creator.mode_variables),
-                tick: creator.tick,
-                walk: BotWalk::from_mover(
-                    mover.run_forward,
-                    mover.accel_ground,
-                    mover.decel_ground_base,
-                ),
-                gate: Some(crate::script_enemy::EnemyGate {
-                    entity: self.gate.entity,
-                    position: self.gate.position,
-                }),
-            })
-            .map(Some)
-    }
-
-    fn creation_position(&mut self, entity: u32) -> Option<[f64; 3]> {
-        self.anchors.position(entity)
-    }
-
-    fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
-        if entity == self.gate.entity {
-            return Some(self.gate_variables.get(&id).cloned().unwrap_or(Value::Null));
-        }
-        None
-    }
-
-    fn static_target(&self, tag: u64) -> Option<u32> {
-        match self.anchors.targets(tag)? {
-            &[entity] => Some(entity),
-            _ => None,
-        }
-    }
-
-    fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
-        self.anchors.position(entity)
-    }
-
-    fn forward(&self, entity: u32) -> Option<[f64; 3]> {
-        self.anchors.forward(entity)
-    }
-
-    fn team_members(&self, team: u8) -> Option<u32> {
-        (team < 5).then_some(u32::from(team == self.team))
-    }
-
-    fn encounter_body_alive(&self, entity: u32) -> Option<bool> {
-        Some(self.bodies.encounter_body_alive(entity))
-    }
-
-    fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
-        if site.entity != GAME_MODE_ENTITY
-            || !matches!(
-                (site.graph, site.node, tag),
-                (0x0c8c, Some(59), 0x0d60_0000_0000_011e)
-                    | (0x0c8c, Some(61), 0x0d60_0000_0000_00f6)
-                    | (0x0c8c, Some(58), 0x0d60_0000_0000_0120)
-                    | (0x0c8c, Some(57), 0x0d60_0000_0000_00fa)
-            )
-        {
-            return None;
-        }
-        self.bodies.encounter_body_has_target_tag(entity, tag)
-    }
-
-    fn participant_targets(&self, site: Site, filter: &serde_json::Value) -> Option<Vec<u32>> {
-        let filter = filter.as_object()?;
-        let player_query = (site.graph, site.node) == (0x0c8c, Some(231));
-        let enemy_query = (site.graph, site.node) == (0x0cba, Some(56));
-        let masks = [
-            ("m_84065FD1", if player_query { 0x40000 } else { 1 }),
-            (
-                "m_1E14CCA8",
-                if player_query { 0x800000 } else { 0x1000000 },
-            ),
-            ("m_4EA686DB", 0x10),
-        ];
-        if site.entity != GAME_MODE_ENTITY
-            || !(player_query || enemy_query)
-            || self.team != 0
-            || filter
-                .get("m_B486603E")
-                .is_some_and(|value| !value.is_null())
-            || !masks.iter().all(|(key, value)| {
-                filter.get(*key).and_then(serde_json::Value::as_u64) == Some(*value)
-            })
-            || filter.iter().any(|(key, value)| {
-                key != "$"
-                    && !masks.iter().any(|(mask, _)| key == mask)
-                    && !value.is_null()
-                    && value.as_u64() != Some(0)
-            })
-        {
-            return None;
-        }
-        Some(if player_query {
-            let mut players: Vec<u32> = self
-                .bodies
-                .players_by_wire
-                .iter()
-                .filter_map(|(&wire, &entity)| {
-                    let state = self.bodies.world.get::<super::PlayerBodyState>(entity)?;
-                    (state.team == 0 && state.alive()).then_some(wire)
-                })
-                .collect();
-            if players.is_empty() {
-                vec![player_entity(0)]
-            } else {
-                players.sort_unstable();
-                players
-            }
-        } else {
-            self.bodies
-                .bodies()
-                .ok()?
-                .filter(|bot| bot.spawn.team == 1 && !bot.dead)
-                .map(|bot| bot.entity)
-                .collect()
-        })
-    }
-
-    fn native(&mut self, site: Site, config: &serde_json::Value) -> Option<Value> {
-        if native_shape(config, "STU_A3DEF368", None) {
-            return Some(Value::Entity(GAME_MODE_ENTITY));
-        }
-        if site.entity == GAME_MODE_ENTITY
-            && site.graph == 0x0cc0
-            && config["$"] == "STU_B3E67A36"
-            && crate::script_expr::native_fields(
-                config,
-                &["m_filter", "m_9C7BD8B8", "m_B486603E", "m_8B2A4DF3"],
-            )
-            && ["m_filter", "m_9C7BD8B8", "m_8B2A4DF3"]
-                .iter()
-                .all(|key| config[key].is_null())
-        {
-            let tag = crate::script_expr::target_tag_config(&config["m_B486603E"])?;
-            if matches!(
-                tag,
-                0x0d60_0000_0000_00fa
-                    | 0x0d60_0000_0000_00ff
-                    | 0x0d60_0000_0000_011e
-                    | 0x0d60_0000_0000_0120
-            ) {
-                let entity = self.anchors.targets(tag)?.first().copied().or_else(|| {
-                    self.bodies
-                        .bodies()
-                        .ok()?
-                        .map(|bot| bot.entity)
-                        .find(|&body| {
-                            self.bodies.encounter_body_has_target_tag(body, tag) == Some(true)
-                        })
-                });
-                return Some(Value::Entity(entity.unwrap_or(0)));
-            }
-        }
-        // Bind the queue input at the original difficulty assignment.
-        (site.entity == GAME_MODE_ENTITY
-            && site.graph == 0x0c8c
-            && site.node == Some(263)
-            && native_shape(config, "STU_7BD2CA19", Some("m_resourceKey"))
-            && config
-                .get("m_resourceKey")
-                .is_some_and(serde_json::Value::is_null))
-        .then_some(Value::Asset(self.difficulty))
-    }
-}
-
-pub(crate) struct GateWorld<'a> {
-    pub(crate) graphs: &'a GraphStore,
-    pub(crate) mode: u64,
-    pub(crate) entity: u32,
-    pub(crate) state: &'a mut GateState,
-    pub(crate) bodies: &'a RoomSimulation,
-    pub(crate) mode_variables: &'a Variables,
-}
-
-impl World for GateWorld<'_> {
-    fn engine_setting(&self, _site: Site, key: u32) -> crate::script_expr::EngineSetting {
-        crate::body_ruleset::engine_setting(self.graphs, self.mode, key)
-    }
-
-    fn native(&mut self, _site: Site, config: &serde_json::Value) -> Option<Value> {
-        native_shape(config, "STU_A3DEF368", None).then_some(Value::Entity(GAME_MODE_ENTITY))
-    }
-
-    fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
-        if entity == GAME_MODE_ENTITY {
-            Some(self.mode_variables.get(&id).cloned().unwrap_or(Value::Null))
-        } else {
-            None
-        }
-    }
-
-    fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
-        None
-    }
-
-    fn send_message(
-        &mut self,
-        _site: Site,
-        target: u32,
-        message: u64,
-        parameters: &Variables,
-    ) -> bool {
-        if target != GAME_MODE_ENTITY {
-            return false;
-        }
-        self.state.messages.push(crate::script_enemy::SceneMessage {
-            target,
-            message,
-            parameters: parameters.clone(),
-        });
-        true
-    }
-
-    fn assign_team(&mut self, site: Site, entity: u32, team: i8) -> bool {
-        if site.entity != self.entity || entity != self.entity {
-            return false;
-        }
-        self.state.team = Some(team);
-        true
-    }
-
-    fn gate_voice_cue(&self, node: &crate::script_graph::Node) -> Option<u64> {
-        crate::pve_encounter::voice::gate_cue(node)
-    }
-
-    fn play_gate_voice(&mut self, site: Site, stimulus: u64, attacker: Option<u32>) -> Option<u64> {
-        use crate::pve_encounter::voice::{VoiceRequest, gate_lines, select_line};
-
-        if site.entity != self.entity
-            || site.graph != 0x0ca7
-            || self.state.voice_requests.len() >= script_init::MAX_INIT_WORK
-        {
-            return None;
-        }
-        let attacker_hero = attacker.and_then(|entity| self.bodies.encounter_enemy_hero(entity));
-        let (line, duration_ms) = select_line(
-            gate_lines(stimulus, attacker_hero),
-            self.entity,
-            &mut self.state.voice_variation,
-        )?;
-        self.state.voice_requests.push(VoiceRequest {
-            anchor: self.entity,
-            speaker: GAME_MODE_ENTITY,
-            stimulus,
-            line,
-        });
-        Some(duration_ms)
-    }
-}
-
 impl RoomSimulation {
     pub(crate) fn register_junkenstein_gate(
         &mut self,
@@ -743,13 +186,12 @@ impl RoomSimulation {
                 "Junkenstein gate script did not initialize team 2",
             ));
         }
+        let schema = DestructibleObjectiveSchema::from_graph(&registration.graphs, gate_graph);
         let (health, phase, boss_pause) = {
             let gate_snapshot = registration
                 .gate_script
                 .snapshot()
-                .filter(|snapshot| {
-                    snapshot.initialization_complete() && snapshot.variables.contains_key(&8571)
-                })
+                .filter(|snapshot| schema.is_initialized(snapshot))
                 .ok_or(CombatError::InvalidEncounter(
                     "Junkenstein gate script did not initialize its health",
                 ))?;
@@ -779,6 +221,18 @@ impl RoomSimulation {
             script: registration.gate_script,
             state: registration.gate_state,
             health,
+            schema: schema.clone(),
+        };
+        let objective_component = DestructibleObjectiveComponent {
+            entity_wire: handle.wire,
+            graph: gate_graph,
+            schema,
+            health,
+        };
+        let wave_system = SpawnerWaveSystem {
+            active_spawners: 0,
+            total_spawned: 0,
+            boss_pause,
         };
         let encounter = EncounterComponent {
             voice_set,
@@ -802,10 +256,13 @@ impl RoomSimulation {
             boss_pause,
         };
         self.world
+            .entity_mut(handle.entity)
+            .insert(objective_component);
+        self.world
             .get_mut::<GateComponent>(handle.entity)
             .expect("validated gate entity")
             .runtime = Some(gate_runtime);
-        let entity = self.world.spawn(encounter).id();
+        let entity = self.world.spawn((encounter, wave_system)).id();
         self.encounter_entity = Some(entity);
         self.set_mode_voice_set(voice_set);
         self.mode_boss_pause = boss_pause;
@@ -969,7 +426,10 @@ impl RoomSimulation {
         };
         let final_runtime = if result.is_ok() {
             if let Some(snapshot) = runtime.script.snapshot() {
-                runtime.health = GateHealth::from_snapshot(snapshot, &runtime.graphs, gate_graph);
+                runtime.health =
+                    runtime
+                        .schema
+                        .sample_health(snapshot, &runtime.graphs, gate_graph);
             }
             runtime
         } else {
@@ -1773,7 +1233,10 @@ impl RoomSimulation {
         };
         if result.is_ok() {
             if let Some(snapshot) = runtime.script.snapshot() {
-                runtime.health = GateHealth::from_snapshot(snapshot, &runtime.graphs, gate_graph);
+                runtime.health =
+                    runtime
+                        .schema
+                        .sample_health(snapshot, &runtime.graphs, gate_graph);
             }
         }
         self.world

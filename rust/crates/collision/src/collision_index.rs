@@ -306,8 +306,11 @@ impl TriangleIndex {
         for number in self.grid.column(column) {
             let candidate = &self.triangles[number as usize];
             let [nx, ny, nz] = candidate.normal;
-            if candidate.triangle.mask & category == 0
-                || candidate.triangle.surface & excluded_surface != 0
+            if !crate::surface_mask::matches_category_mask(candidate.triangle.mask, category)
+                || !crate::surface_mask::admits_surface_flags(
+                    candidate.triangle.surface,
+                    excluded_surface,
+                )
                 || !candidate.bounds.overlaps(bounds)
                 || ny.abs() < min_normal_y
             {

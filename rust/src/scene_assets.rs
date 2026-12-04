@@ -75,7 +75,7 @@ use crate::{
 #[cfg(any(test, feature = "inspector"))]
 use crate::{debug_geometry::DebugGeometry, game_debug::Actor};
 
-pub(crate) const MOVER_CATEGORY: u16 = 0x18;
+pub(crate) const MOVER_CATEGORY: u16 = orpheus_physics::surface_mask::MOVER_CATEGORY;
 #[cfg(test)]
 const OWNER_PROBE_CONTROLLER: u32 = 0xa000_0100;
 
@@ -88,11 +88,7 @@ fn mover_category(map: &GameMap, team: u8) -> u16 {
 }
 
 pub(crate) fn mover_category_for_team(free_for_all: bool, team: u8) -> u16 {
-    match (free_for_all, team) {
-        (false, 0) => 0x08,
-        (false, 1) => 0x10,
-        _ => MOVER_CATEGORY,
-    }
+    orpheus_physics::surface_mask::mover_category_for_team(free_for_all, team)
 }
 
 fn is_practice_range(map: &GameMap) -> bool {

@@ -16,8 +16,8 @@ use crate::{
     mover_settings::MoverSettings,
 };
 
-const MOVER: u16 = 0x18;
-pub const NOT_GROUND: u16 = 1;
+const MOVER: u16 = crate::surface_mask::MOVER_CATEGORY;
+pub const NOT_GROUND: u16 = crate::surface_mask::NOT_GROUND;
 const DISC_RADIUS: f32 = 0.015;
 const FACE_REACH: f32 = 0.05;
 const FACE_SLACK: f32 = 1.192_092_9e-5;

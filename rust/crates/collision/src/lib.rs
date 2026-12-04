@@ -19,3 +19,4 @@ pub mod contact_triangle;
 pub mod contact_world;
 pub mod navigation;
 pub mod static_ray;
+pub mod surface_mask;

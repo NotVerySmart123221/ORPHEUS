@@ -513,7 +513,7 @@ impl ContactWorld {
         let mut max_fraction = 1.0;
         for id in self.query_precise(low, high, breakables) {
             let shape = self.shape(id).expect("shape from this world's query");
-            if shape.geometry.mask() & probe.category == 0 {
+            if !crate::surface_mask::matches_category_mask(shape.geometry.mask(), probe.category) {
                 continue;
             }
             let options = CastOptions {
