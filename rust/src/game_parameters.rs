@@ -9,7 +9,7 @@ use crate::{
 };
 
 pub const CLIENT_GAME_MESSAGE: u32 = 21616;
-pub(crate) const CLIENT_WHEEL_ACTION: u32 = 21608;
+pub const CLIENT_WHEEL_ACTION: u32 = 21608;
 const WHEEL_USE: u64 = 0x0240_0000_0000_1313;
 pub const PICK_HERO: u64 = 0x0240_0000_0000_1361;
 pub const OPEN_OR_CLOSE: u64 = 0x0240_0000_0000_1360;
@@ -22,35 +22,35 @@ const WHEEL_SELECTION: u64 = 0x0240_0000_0000_02a3;
 
 /// Retail 1.74 wheel action GUIDs (matches `script_expr/wheel_slots.json`).
 #[cfg(feature = "lua-mods")]
-pub(crate) const EMOTE_WHEEL_ACTIONS: [u64; 4] = [
+pub const EMOTE_WHEEL_ACTIONS: [u64; 4] = [
     0x0a90_0000_0000_0172,
     0x0a90_0000_0000_01a1,
     0x0a90_0000_0000_01a0,
     0x0a90_0000_0000_019f,
 ];
 #[cfg(feature = "lua-mods")]
-pub(crate) const VOICELINE_WHEEL_ACTIONS: [u64; 4] = [
+pub const VOICELINE_WHEEL_ACTIONS: [u64; 4] = [
     0x0a90_0000_0000_016f,
     0x0a90_0000_0000_019d,
     0x0a90_0000_0000_019c,
     0x0a90_0000_0000_019b,
 ];
 #[cfg(feature = "lua-mods")]
-pub(crate) const SPRAY_WHEEL_ACTIONS: [u64; 4] = [
+pub const SPRAY_WHEEL_ACTIONS: [u64; 4] = [
     0x0a90_0000_0000_0173,
     0x0a90_0000_0000_01a5,
     0x0a90_0000_0000_01a4,
     0x0a90_0000_0000_01a3,
 ];
 #[cfg(feature = "lua-mods")]
-pub(crate) const GREETING_WHEEL_ACTION: u64 = 0x0a90_0000_0000_016b;
+pub const GREETING_WHEEL_ACTION: u64 = 0x0a90_0000_0000_016b;
 #[cfg(feature = "lua-mods")]
-pub(crate) const NEED_HEALING_WHEEL_ACTION: u64 = 0x0a90_0000_0000_016c;
+pub const NEED_HEALING_WHEEL_ACTION: u64 = 0x0a90_0000_0000_016c;
 #[cfg(feature = "lua-mods")]
-pub(crate) const THANKS_WHEEL_ACTION: u64 = 0x0a90_0000_0000_0171;
+pub const THANKS_WHEEL_ACTION: u64 = 0x0a90_0000_0000_0171;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ClientWheelAction {
+pub struct ClientWheelAction {
     action: u64,
     confirmed: bool,
     target: Option<u32>,
@@ -58,14 +58,14 @@ pub(crate) struct ClientWheelAction {
 
 impl ClientWheelAction {
     #[cfg(feature = "lua-mods")]
-    pub(crate) fn synthetic(action: u64) -> Self {
+    pub fn synthetic(action: u64) -> Self {
         Self {
             action,
             confirmed: true,
             target: None,
         }
     }
-    pub(crate) fn read(message: &Message) -> Option<Self> {
+    pub fn read(message: &Message) -> Option<Self> {
         if message.id != CLIENT_WHEEL_ACTION {
             return None;
         }
@@ -94,19 +94,19 @@ impl ClientWheelAction {
         })
     }
 
-    pub(crate) fn confirmed(self) -> bool {
+    pub fn confirmed(self) -> bool {
         self.confirmed
     }
 
-    pub(crate) fn asset(self) -> u64 {
+    pub fn asset(self) -> u64 {
         self.action
     }
 
-    pub(crate) fn target(self) -> Option<u32> {
+    pub fn target(self) -> Option<u32> {
         self.target
     }
 
-    pub(crate) fn into_local_message(self) -> RoomMessage {
+    pub fn into_local_message(self) -> RoomMessage {
         RoomMessage {
             id: WHEEL_SELECTION,
             parameters: Variables::from([
@@ -118,14 +118,14 @@ impl ClientWheelAction {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ClientWheelUse {
+pub struct ClientWheelUse {
     pub entity: u32,
     pub instance: u16,
     pub unlock: u64,
 }
 
 impl ClientWheelUse {
-    pub(crate) fn read(message: ClientGameMessage<'_>) -> Option<Self> {
+    pub fn read(message: ClientGameMessage<'_>) -> Option<Self> {
         if message.guid != WHEEL_USE {
             return None;
         }
@@ -143,7 +143,7 @@ impl ClientWheelUse {
         })
     }
 
-    pub(crate) fn into_local_message(self) -> RoomMessage {
+    pub fn into_local_message(self) -> RoomMessage {
         RoomMessage {
             id: WHEEL_USE,
             parameters: Variables::from([(0x053b, ScriptValue::Asset(self.unlock))]),
@@ -317,9 +317,8 @@ mod tests {
         ))
         .unwrap();
         let input = &fixture["input"];
-        let parse = |value: &serde_json::Value| {
-            crate::accounts::parse_guid(value.as_str().unwrap()).unwrap()
-        };
+        let parse =
+            |value: &serde_json::Value| orpheus_core::parse_guid(value.as_str().unwrap()).unwrap();
         let expected = ClientWheelUse {
             entity: u32::try_from(parse(&input["entity"])).unwrap(),
             instance: u16::try_from(input["instance"].as_u64().unwrap()).unwrap(),
@@ -452,7 +451,7 @@ mod tests {
 
     #[test]
     fn wheel_action_parses_optional_contextual_target_marker() {
-        use crate::jam_codec::Value as WireValue;
+        use orpheus_wire::jam_codec::Value as WireValue;
 
         let make = |marker| Message {
             id: CLIENT_WHEEL_ACTION,

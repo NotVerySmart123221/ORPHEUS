@@ -183,7 +183,7 @@ fn prepared_owner_holds_against_enemy_and_can_cross_an_ally() {
                 else {
                     continue;
                 };
-                assert_eq!(correct.update().movement.unwrap().position, pose.position);
+                assert_eq!(correct.pose().position, pose.position);
                 let (bytes, sent) = transmit(
                     &mut world,
                     Some(scene.simulation_mut()),

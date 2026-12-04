@@ -93,17 +93,23 @@ cd ORPHEUS
 Replace `"C:\Games\Overwatch"` with your local Overwatch 1.74 install folder:
 
 ```powershell
-# Recommended: double-click scripts\PLAY_ORPHEUS.cmd, or run from the repo root:
-.\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
+# Unified CLI: auto-derive 104319 runtime, start server, and launch Overwatch.exe
+cargo run --release --locked --features "inspector,lua-mods" --bin orpheus -- play --game "C:\Games\Overwatch"
 
-# Or derive / verify the 104319 runtime pack directly in pure Rust:
-cargo run --release --locked --bin orpheus_server -- --check-runtime-graphs --game "C:\Games\Overwatch"
+# Dedicated server only (auto-derives runtime when --game or saved game_path.txt is present)
+cargo run --release --locked --features "inspector,lua-mods" --bin orpheus -- serve --game "C:\Games\Overwatch"
+
+# Diagnose local install, ORPHEUS_DERIVATIONS_KEY cache, relay DLL, and ports
+cargo run --release --locked --bin orpheus -- doctor --game "C:\Games\Overwatch"
+
+# Derive / verify the 104319 runtime pack and StateScript GraphStore
+cargo run --release --locked --bin orpheus -- check-runtime --graphs --game "C:\Games\Overwatch"
+
+# Or double-click scripts\PLAY_ORPHEUS.cmd on Windows:
+.\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
 # Launch with the bundled ABI v2 Workshop Mod + Web 3D Viewer:
 .\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
-
-# Server-only mode (loopback):
-.\scripts\PLAY_ORPHEUS.cmd -ServerOnly
 ```
 
 **What happens automatically on first run (and after updates):**
@@ -179,11 +185,14 @@ flowchart LR
 
 | Path | Role |
 | --- | --- |
-| `rust/src/` | Main server binary (`orpheus_server`), lobby, match worker, replication, ECS combat (`game_combat/`), Lua Mod host (`mod_script.rs`), and HTTP 3D inspector (`debug_http.rs`) |
+| `rust/src/` (`orpheus`) | Unified CLI (`orpheus`: `play`/`serve`/`doctor`/`check-runtime`), `orpheus_server`, `orpheus_proton`, match worker, replication, ECS combat (`game_combat/`), Lua Mod host (`mod_script.rs`), and HTTP 3D inspector (`debug_http.rs`) |
+| `rust/crates/casc/`, `stu/`, `assets/` | Pure-Rust 104319 CASC storage reader (`orpheus-casc`), STUv1/v2 decoder (`orpheus-stu`), and full 379-file runtime derivation & `ORPHEUS_DERIVATIONS_KEY` cache manager (`orpheus-assets`) |
+| `rust/crates/core/`, `wire/`, `bnet/`, `content/` | Acyclic foundation (`orpheus-core`), JAM cipher/framing/handshake (`orpheus-wire`), local Battle.net RPC (`orpheus-bnet`), and catalogs/heroes/progression (`orpheus-content`) |
+| `rust/crates/lobby/` (`orpheus-lobby`) | Decoupled lobby session, accounts, collection, parties, ranked, custom rooms, templates, and match handoff (zero dependency on `sim`/`physics`/`statescript`) |
+| `rust/crates/physics/`, `collision/` | Unified 3D collision cache/ray/GJK solver (`orpheus-collision`), character mover/kinematics/posture, and `0x12` navigation chunk loader (`orpheus-physics`) |
 | `rust/crates/statescript/` (`orpheus-statescript`) | Portable StateScript graph loader, expression evaluator, codec tables, and decoupled VM core |
-| `rust/crates/wire/` (`orpheus-wire`) | JAM cipher, framing, codec readers/writers, game datagrams, commands |
-| `rust/crates/collision/` (`orpheus-collision`) | Collision cache reader, spatial triangle index, static rays, GJK/contact solver |
 | `rust/crates/runtime/` (`orpheus-runtime`) | Runtime manifest inventory, preflight checks, and `prepare_server_runtime` CLI |
+| `rust/crates/launcher/` (`orpheus-launcher`) | Cross-platform Overwatch 1.74 launcher, TLS relay builder/injector (sole OS `unsafe` boundary on Windows) |
 | `rust/scripts/mods/` | Bundled Lua 5.4 Workshop mods (`dance_party_workshop.lua`, `low_gravity_arena.lua`, `headshot_only_practice.lua`) and AI patrol scripts |
 | `rust/assets/inspector/` | Zero-dependency Web 3D Orbit + Top/Elevation Scene Viewer frontend (`index.html`, `debug.js`, `debug.css`) |
 | `fixtures/behavior/`, `scripts/` | JSON behavior fixtures, `setup_and_play.ps1` one-click launcher, and cross-language verifier scripts |

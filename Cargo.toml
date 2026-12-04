@@ -1,9 +1,15 @@
 [workspace]
 members = [
     "rust/crates/assets",
+    "rust/crates/bnet",
     "rust/crates/casc",
     "rust/crates/collision",
+    "rust/crates/content",
+    "rust/crates/core",
     "rust/crates/golden-trace",
+    "rust/crates/launcher",
+    "rust/crates/lobby",
+    "rust/crates/physics",
     "rust/crates/runtime",
     "rust/crates/statescript",
     "rust/crates/stu",
@@ -12,9 +18,15 @@ members = [
 default-members = [
     ".",
     "rust/crates/assets",
+    "rust/crates/bnet",
     "rust/crates/casc",
     "rust/crates/collision",
+    "rust/crates/content",
+    "rust/crates/core",
     "rust/crates/golden-trace",
+    "rust/crates/launcher",
+    "rust/crates/lobby",
+    "rust/crates/physics",
     "rust/crates/runtime",
     "rust/crates/statescript",
     "rust/crates/stu",
@@ -71,12 +83,20 @@ workspace = true
 path = "rust/src/lib.rs"
 
 [[bin]]
+name = "orpheus"
+path = "rust/src/bin/orpheus.rs"
+
+[[bin]]
 name = "orpheus_server"
 path = "rust/src/bin/orpheus_server.rs"
 
 [[bin]]
 name = "orpheus_proton"
 path = "rust/src/bin/orpheus_proton.rs"
+
+[[test]]
+name = "cli_unified"
+path = "rust/tests/cli_unified.rs"
 
 [[test]]
 name = "runtime_preflight"
@@ -121,12 +141,13 @@ harness = false
 
 [dev-dependencies]
 criterion = { version = "=0.7.0", default-features = false, features = ["cargo_bench_support"] }
+orpheus-physics = { path = "rust/crates/physics", features = ["inspector"] }
 
 [features]
 default = []
-lua-mods = ["dep:mlua"]
+lua-mods = ["dep:mlua", "orpheus-physics/lua-mods"]
 lua-debug = ["lua-mods"]
-inspector = ["dep:httparse", "orpheus-statescript/node-observations"]
+inspector = ["dep:httparse", "orpheus-statescript/node-observations", "orpheus-physics/inspector"]
 script-coverage = ["inspector", "orpheus-statescript/extended-node-observations"]
 
 [dependencies]
@@ -140,8 +161,14 @@ indexmap = { version = "2", features = ["serde"] }
 mio = { version = "1.1.1", features = ["net", "os-poll"] }
 mlua = { version = "=0.11.6", default-features = false, features = ["lua54", "vendored", "send"], optional = true }
 orpheus-assets = { path = "rust/crates/assets" }
+orpheus-bnet = { path = "rust/crates/bnet" }
 orpheus-casc = { path = "rust/crates/casc" }
 orpheus-collision = { path = "rust/crates/collision" }
+orpheus-content = { path = "rust/crates/content" }
+orpheus-core = { path = "rust/crates/core" }
+orpheus-launcher = { path = "rust/crates/launcher" }
+orpheus-lobby = { path = "rust/crates/lobby" }
+orpheus-physics = { path = "rust/crates/physics" }
 orpheus-runtime = { path = "rust/crates/runtime" }
 orpheus-statescript = { path = "rust/crates/statescript" }
 orpheus-wire = { path = "rust/crates/wire" }

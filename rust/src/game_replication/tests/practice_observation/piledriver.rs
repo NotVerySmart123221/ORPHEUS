@@ -111,7 +111,7 @@ fn prepared_piledriver_uses_capsule_ranges_and_corrects_enemy_owner() {
                     .unwrap()
                     .candidate(tick, true)
                     .expect("victim correction recorded");
-                assert_eq!(c.update().movement.unwrap().position, pos);
+                assert_eq!(c.pose().position, pos);
                 let (_, packet) = transmit(
                     &mut observer,
                     Some(scene.simulation_mut()),

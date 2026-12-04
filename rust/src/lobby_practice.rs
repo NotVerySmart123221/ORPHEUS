@@ -22,7 +22,7 @@ pub const CREATE_GAME: u32 = 24000;
 const MATCHMAKE: u32 = 0x1c6e_c712;
 const QUEUE: u32 = 0xb4f8_bc62;
 
-pub(crate) fn arcade_queue((crc, id, fields): &LobbyMessage) -> Option<(u64, &Fields)> {
+pub fn arcade_queue((crc, id, fields): &LobbyMessage) -> Option<(u64, &Fields)> {
     if (*crc, *id) != (MATCHMAKE, 44100) {
         return None;
     }
@@ -38,7 +38,7 @@ pub(crate) fn arcade_queue((crc, id, fields): &LobbyMessage) -> Option<(u64, &Fi
     Some((*card, key))
 }
 
-pub(crate) fn queue_unavailable(key: Fields) -> LobbyMessage {
+pub fn queue_unavailable(key: Fields) -> LobbyMessage {
     (
         QUEUE,
         44202,
@@ -223,7 +223,7 @@ pub fn dispatch_prepared(
     )
 }
 
-pub(crate) fn dispatch_scene(
+pub fn dispatch_scene(
     request: &LobbyMessage,
     login: &PreparedLogin,
     game: &GameService,
@@ -251,7 +251,7 @@ pub(crate) fn dispatch_scene(
     )
 }
 
-pub(crate) fn dispatch_junkenstein(
+pub fn dispatch_junkenstein(
     (map, rules, key): (GameMap, JunkensteinCard, Fields),
     login: &PreparedLogin,
     game: &GameService,
@@ -294,7 +294,7 @@ fn open_with_card(
         .map(|ticket| vec![ticket])
 }
 
-pub(crate) fn player_card(
+pub fn player_card(
     login: &PreparedLogin,
     assets: &SceneAssets,
     collection: &Collection,
@@ -342,7 +342,8 @@ fn release(game: &GameService, connection: u32, error: io::Error) -> io::Error {
 #[ignore = "requires an authorized 104319 lobby schema"]
 fn junkenstein_queue_messages_encode_against_retail_schema() {
     let runtime = std::path::PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
-    let schemas = crate::jam_codec::Schemas::load(runtime.join("data/schemas_174.json")).unwrap();
+    let schemas =
+        orpheus_wire::jam_codec::Schemas::load(runtime.join("data/schemas_174.json")).unwrap();
     let card = 0x0630_0000_0000_003c;
     let key = Fields::from([(0, Value::Struct(Fields::from([(0, Value::Unsigned(card))])))]);
     let request = (

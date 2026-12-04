@@ -1,0 +1,29 @@
+[package]
+name = "orpheus-lobby"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Decoupled lobby session, accounts, collection, parties, ranked, custom rooms, and match handoff for ORPHEUS 104319"
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast = "1"
+getrandom = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+orpheus-bnet = { path = "../bnet" }
+orpheus-content = { path = "../content" }
+orpheus-core = { path = "../core" }
+orpheus-runtime = { path = "../runtime" }
+orpheus-wire = { path = "../wire" }
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+
+[dev-dependencies]
+hmac = "0.12"

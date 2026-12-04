@@ -17,12 +17,11 @@ use crate::pvp_mode::{
 };
 use crate::room_primitives::{BarrierEntry, BarrierKind, SplineNode};
 
+pub use orpheus_content::{JUNKENSTEIN_ENDLESS, JUNKENSTEIN_REVENGE, JunkensteinCard};
 pub const PRACTICE_RANGE_MAP: u64 = 0x0800_0000_0000_0688;
 pub const PRACTICE_RANGE_MODE: u64 = 0x0230_0000_0000_0018;
 pub(crate) const TUTORIAL_MODE: u64 = 0x0230_0000_0000_0019;
 pub const JUNKENSTEIN_MAP: u64 = 0x0800_0000_0000_06c9;
-pub const JUNKENSTEIN_REVENGE: u64 = 0x0230_0000_0000_0003;
-pub const JUNKENSTEIN_ENDLESS: u64 = 0x0230_0000_0000_002a;
 pub(crate) const JUNKENSTEIN_GATE: u32 = 50;
 pub const SPAWN_SPACING: f64 = 1.5;
 
@@ -35,45 +34,6 @@ const SCRIPTED_LOADING_MODES: [u64; 5] = [
     0x0230_0000_0000_0025,
     0x0230_0000_0000_0043,
 ];
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct JunkensteinCard {
-    pub mode: u64,
-    pub players: u8,
-    pub difficulty: u64,
-    pub challenge: Option<u32>,
-}
-
-impl JunkensteinCard {
-    pub(crate) fn from_index(index: u32) -> Option<Self> {
-        let difficulty = match index {
-            0x3c | 0x43 => 0x195e,
-            0x3d | 0x44 => 0x195f,
-            0x4a | 0x49 | 0x16b..=0x170 => 0x26df,
-            0x3e | 0x45 => 0x1960,
-            _ => return None,
-        };
-        let challenge = match index {
-            0x16b => Some(0x7d53),
-            0x16c => Some(0x7d54),
-            0x16d => Some(0x7d60),
-            0x16e => Some(0x7d61),
-            0x16f => Some(0x7d62),
-            0x170 => Some(0x7d63),
-            _ => None,
-        };
-        let mode = match index {
-            0x43 | 0x44 | 0x49 | 0x45 => JUNKENSTEIN_ENDLESS,
-            _ => JUNKENSTEIN_REVENGE,
-        };
-        Some(Self {
-            mode,
-            players: if index == 0x16e { 3 } else { 4 },
-            difficulty: 0x0d80_0000_0000_0000 | difficulty,
-            challenge,
-        })
-    }
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct Spawn {

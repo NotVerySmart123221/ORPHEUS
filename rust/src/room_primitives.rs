@@ -15,8 +15,7 @@ use crate::{
     world::ANGLE_UNITS,
 };
 
-pub const SPECTATOR_TEAM: u8 = 3;
-pub(crate) const FREE_FOR_ALL_ROSTER_TEAM: u8 = 2;
+pub use orpheus_core::seat::{FREE_FOR_ALL_ROSTER_TEAM, SPECTATOR_TEAM, choose_seat};
 pub const MAP_ENTITY_BIT: u32 = 0x8000_0000;
 
 pub const DOOR_OPEN_ANIM: u16 = 0;
@@ -28,21 +27,6 @@ pub const GATE_DEBRIS_DELAY: f64 = 3.0;
 pub const FOLLOW_UP_GAP: f64 = 2.0;
 pub const CAPTURE_FOLLOW_UP_GAP: f64 = 3.5;
 pub const SCORE_FOLLOW_UP_GAP: f64 = 1.5;
-
-pub(crate) fn choose_seat(
-    capacity: u8,
-    requested: Option<u8>,
-    current: Option<u8>,
-    occupied: impl Fn(u8) -> bool,
-) -> Option<u8> {
-    let available = |slot| slot < capacity && !occupied(slot);
-    if let Some(slot) = requested {
-        return available(slot).then_some(slot);
-    }
-    current
-        .filter(|&slot| available(slot))
-        .or_else(|| (0..capacity).find(|&slot| available(slot)))
-}
 
 // ---------------------------------------------------------------------------
 // 1. ObbTrigger & ObbZone

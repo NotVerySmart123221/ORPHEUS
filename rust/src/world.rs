@@ -26,7 +26,7 @@ pub const SKIN_THEME: u8 = 0x40;
 
 pub const POOLS: usize = 16;
 
-pub const NO_INPUT: u32 = u32::MAX;
+pub use orpheus_core::{Movement, NO_INPUT};
 pub const CREATE_BASE: u32 = u32::MAX;
 pub const ANGLE_UNITS: f64 = 65536.0 / std::f64::consts::TAU;
 pub(crate) const GMP_STATS_FIELDS: usize = 45;
@@ -359,55 +359,6 @@ pub fn health(now: f32, most: f32, armour: f32, shields: f32) -> Component {
     .component()
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Movement {
-    pub position: [f64; 3],
-    pub yaw: i32,
-    /// Euler rotation of the entity. `pitch` is the separate aim word.
-    pub body_pitch: i32,
-    pub pitch: i32,
-    pub velocity: [f64; 3],
-    pub flags: u32,
-    /// Right, then forward.
-    pub throttles: [i8; 2],
-    /// Last command with throttles. None means this record's frame, NO_INPUT means never.
-    pub input_frame: Option<u32>,
-    pub input_throttles: [i8; 2],
-    pub air_ticks: u32,
-    pub gravity: f64,
-    pub frame: Option<u32>,
-    pub crouch_frame: Option<u32>,
-    pub spring: [i32; 2],
-    pub spring_speed: f64,
-    pub fall: f32,
-}
-
-impl Movement {
-    /// Observer records describe the pose at the outgoing packet's tick.
-    /// Express the pose's auxiliary command stamps on the room clock used
-    /// to sample it, independently of either client's command clock.
-    pub(crate) fn for_observer(mut self, sampled_at: u32) -> Self {
-        if let Some(command_frame) = self.frame.take() {
-            let room_frame = |frame: u32| {
-                if frame >= command_frame {
-                    sampled_at.saturating_add(frame - command_frame)
-                } else {
-                    sampled_at.saturating_sub(command_frame - frame)
-                }
-            };
-            self.input_frame = self.input_frame.map(|frame| {
-                if frame == NO_INPUT {
-                    NO_INPUT
-                } else {
-                    room_frame(frame)
-                }
-            });
-            self.crouch_frame = self.crouch_frame.map(room_frame);
-        }
-        self
-    }
-}
-
 fn quantize(value: f64) -> Result<i64, WorldError> {
     let steps = (value * POSITION_UNITS).round_ties_even();
     if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&steps) {
@@ -600,11 +551,7 @@ pub fn movement_record(state: &Movement, tick: Option<u32>) -> Result<BitWriter,
     Ok(out)
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SkinTheme {
-    pub guid: u64,
-    pub golden: bool,
-}
+pub use orpheus_content::SkinTheme;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Create {

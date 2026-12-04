@@ -8,3 +8,4 @@ pub mod game_link;
 pub mod jam_cipher;
 pub mod jam_codec;
 pub mod jam_framing;
+pub mod jam_handshake;

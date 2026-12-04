@@ -226,7 +226,7 @@ fn prepared_taut_cable_limits_owner_input_and_releases_to_the_mover() {
                     .and_then(|script| script.corrections.as_ref())
                     .and_then(|history| history.candidate(tick, true));
                 if let Some(candidate) = candidate {
-                    let wire_pose = candidate.update().movement.unwrap();
+                    let wire_pose = candidate.pose();
                     assert_eq!(wire_pose.position, pose.position);
                     let (_, sent) = transmit(
                         &mut world,

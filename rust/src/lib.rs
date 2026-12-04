@@ -2,30 +2,35 @@
 
 #![forbid(unsafe_code)]
 
-pub use orpheus_collision::{
+pub use orpheus_bnet::{bnet_protocol, bnet_rpc, bnet_service, bnet_session_key};
+pub use orpheus_content::{catalog, game_heroes};
+pub use orpheus_core::service_tcp;
+pub use orpheus_lobby::{
+    accounts, battle_tag_query, collection, lobby_arcade, lobby_celebrations, lobby_chat,
+    lobby_clock, lobby_custom_room, lobby_gallery, lobby_login, lobby_lootbox, lobby_menu,
+    lobby_mode_rules, lobby_party, lobby_passes, lobby_player_messages, lobby_presence,
+    lobby_ranked, lobby_session, lobby_transport, match_handoff, retail_templates,
+};
+pub use orpheus_physics::{
     collision_cache, collision_index, collision_scene, contact_body, contact_cache, contact_gjk,
     contact_hull, contact_manifolds, contact_math, contact_mesh, contact_round, contact_solver,
-    contact_triangle, contact_world, navigation, static_ray,
+    contact_triangle, contact_world, mover, mover_correction, mover_ground, mover_kinematics,
+    mover_modifiers, mover_posture, mover_settings, nav_chunks, navigation, static_ray,
 };
+pub use orpheus_runtime as runtime;
 pub use orpheus_statescript::{
     script_codecs, script_destination, script_entity_state, script_expr, script_graph, script_init,
     script_modifiers, script_runtime, script_voice, script_wire,
 };
-pub use orpheus_wire::{bits, commands, game_link, jam_cipher, jam_codec, jam_framing};
+pub use orpheus_wire::{
+    bits, commands, game_link, jam_cipher, jam_codec, jam_framing, jam_handshake,
+};
 
-pub mod accounts;
 mod actor_voice;
 #[cfg(feature = "lua-debug")]
 mod ai_script;
 mod anim_timing;
-pub mod battle_tag_query;
-pub mod bnet_protocol;
-pub mod bnet_rpc;
-pub mod bnet_service;
-pub mod bnet_session_key;
 mod body_ruleset;
-pub mod catalog;
-pub mod collection;
 pub mod combat_voice;
 #[cfg(any(test, feature = "inspector"))]
 mod debug_geometry;
@@ -42,7 +47,6 @@ pub mod game_content;
 pub mod game_controller;
 mod game_debug;
 pub mod game_egress;
-pub mod game_heroes;
 pub mod game_hitscan;
 pub mod game_ingress;
 pub mod game_instance;
@@ -57,38 +61,16 @@ pub mod game_service;
 pub mod game_stats;
 mod game_timing;
 mod hero_ability_rules;
-pub mod jam_handshake;
 mod linked_aim;
-pub mod lobby_arcade;
-pub mod lobby_celebrations;
-mod lobby_chat;
-pub mod lobby_clock;
-mod lobby_custom_room;
-mod lobby_gallery;
-pub mod lobby_login;
-mod lobby_lootbox;
-pub mod lobby_menu;
-pub mod lobby_mode_rules;
-pub mod lobby_party;
-pub mod lobby_passes;
-pub mod lobby_player_messages;
 pub mod lobby_practice;
-pub mod lobby_presence;
-pub mod lobby_ranked;
-pub mod lobby_session;
-pub mod lobby_transport;
+#[cfg(test)]
+mod lobby_session_sim_tests;
 mod map_environment;
-pub mod match_handoff;
 pub mod match_scene;
 #[cfg(feature = "lua-mods")]
 pub mod mod_script;
-pub mod mover;
-pub mod mover_correction;
-pub mod mover_ground;
-pub mod mover_kinematics;
-pub mod mover_modifiers;
-mod mover_posture;
-pub mod mover_settings;
+#[cfg(test)]
+mod mover_correction_tests;
 pub mod npc_catalog;
 #[cfg(feature = "inspector")]
 mod owner_trace;
@@ -97,10 +79,7 @@ pub mod projectile_flight;
 pub mod projectile_wire;
 mod pve_encounter;
 pub mod pvp_mode;
-pub mod retail_templates;
 pub mod room_primitives;
-mod weapon_spread;
-pub use orpheus_runtime as runtime;
 pub mod scene_assets;
 mod script_control;
 mod script_enemy;
@@ -110,6 +89,6 @@ mod script_player;
 pub mod script_snapshot_wire;
 pub mod script_stream;
 pub mod server;
-mod service_tcp;
 pub mod vitals;
+mod weapon_spread;
 pub mod world;

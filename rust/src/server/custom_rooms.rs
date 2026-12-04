@@ -14,15 +14,23 @@ use crate::{
     game_service::{GameService, MatchPlayer},
     jam_codec::{Fields, Value},
     lobby_custom_room::{
-        self, BROWSER, BROWSER_OUT, BROWSER_RESULTS, CustomRoom, Member, PreparedRoom, RoomAction,
-        browser_filter,
+        self, BROWSER, BROWSER_OUT, BROWSER_RESULTS, Capacity, CustomRoom, Member, Position,
+        RoomAction, browser_filter,
     },
     lobby_practice,
     lobby_session::{LobbySession, PreparedLogin},
     lobby_transport::LobbyMessage,
     match_handoff::{Handoff, LobbySeat, MATCH_LOBBY, enter_game, general_channel, match_channel},
+    pvp_mode::{CustomModeRules, SETTING_CAPTURE_SPEED, SETTING_PAYLOAD_SPEED},
     room_primitives::SPECTATOR_TEAM,
+    scene_assets::PreparedScene,
 };
+
+struct PreparedRoom {
+    scene: PreparedScene,
+    capacity: Capacity,
+    positions: BTreeMap<u64, Position>,
+}
 
 type RoomId = [u64; 2];
 type SessionId = u64;
@@ -487,11 +495,55 @@ impl CustomRooms {
 }
 
 fn prepare(room: &CustomRoom, lobby: &Lobby) -> Option<PreparedRoom> {
-    match room.prepare_match(&lobby.maps, &lobby.assets) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            eprintln!("Custom game could not prepare map: {error}");
-            None
+    let candidates = room.enabled_map_candidates()?;
+    for candidate in candidates {
+        let Some(mut map) = lobby.maps.game_map(
+            candidate.map_guid,
+            candidate.mode_guid,
+            candidate.mode_name,
+            candidate.ffa,
+            &candidate.team_sizes,
+        ) else {
+            continue;
+        };
+        if map.mode_guid != candidate.mode_guid {
+            continue;
+        }
+        map.preset_guid = candidate.preset_guid;
+        let rules = CustomModeRules {
+            map_overrides: candidate.map_overrides,
+            mode_overrides: candidate.mode_overrides,
+        };
+        if let Some(route) = &mut map.payload_route {
+            route.speed_scale = rules.objective_rate(SETTING_PAYLOAD_SPEED);
+        }
+        if let Some(course) = &mut map.capture_course {
+            course.speed_scale = rules.objective_rate(SETTING_CAPTURE_SPEED);
+            if let Some(control) = &mut course.control {
+                control.rules = rules.control_settings();
+            }
+        }
+        match lobby
+            .assets
+            .prepare_custom(map, candidate.owner_slot, rules.start_mode())
+        {
+            Ok(scene) if scene.movement_ready() => {
+                return Some(PreparedRoom {
+                    scene,
+                    capacity: candidate.capacity,
+                    positions: candidate.positions,
+                });
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                eprintln!("Custom game could not prepare map: {error}");
+                return None;
+            }
         }
     }
+    eprintln!(
+        "Custom game could not prepare map: no enabled custom map has a prepared scene with space for the room"
+    );
+    None
 }

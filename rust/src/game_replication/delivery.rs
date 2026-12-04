@@ -1189,7 +1189,11 @@ impl WorldDelivery {
         }
         let owner_index = correction.map(|correction| {
             let index = movements.len();
-            movements.push(correction.update());
+            movements.push(EntityUpdate {
+                entity: correction.entity(),
+                movement: Some(correction.pose()),
+                ..EntityUpdate::default()
+            });
             index
         });
         let mut queued = self.ready();

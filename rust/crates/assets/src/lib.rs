@@ -40,7 +40,8 @@ use std::{
 use sha2::{Digest, Sha256};
 
 pub use install::{
-    Install, guid_from_parts, guid_hex, guid_name, guid_type, install_root, locate_client_program,
+    Install, detect_preferred_locales, guid_from_parts, guid_hex, guid_name, guid_type,
+    install_root, locate_client_program,
 };
 
 /// One derived file: its relative path inside the runtime pack and its bytes.

@@ -103,12 +103,7 @@ impl OvertimeFuse {
 // 1. Custom Mode Rules
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SettingRow {
-    pub id: u32,
-    pub value_type: u32,
-    pub raw: u32,
-}
+pub use orpheus_content::SettingRow;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ControlRuleSettings {

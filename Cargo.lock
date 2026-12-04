@@ -1041,8 +1041,14 @@ dependencies = [
  "mio",
  "mlua",
  "orpheus-assets",
+ "orpheus-bnet",
  "orpheus-casc",
  "orpheus-collision",
+ "orpheus-content",
+ "orpheus-core",
+ "orpheus-launcher",
+ "orpheus-lobby",
+ "orpheus-physics",
  "orpheus-runtime",
  "orpheus-statescript",
  "orpheus-wire",
@@ -1075,6 +1081,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-bnet"
+version = "0.0.0"
+dependencies = [
+ "hmac",
+ "mio",
+ "orpheus-core",
+ "prost",
+ "prost-reflect",
+ "sha2 0.10.9",
+ "tungstenite",
+]
+
+[[package]]
 name = "orpheus-casc"
 version = "0.0.0"
 dependencies = [
@@ -1095,9 +1114,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-content"
+version = "0.0.0"
+dependencies = [
+ "indexmap",
+ "orpheus-core",
+ "orpheus-runtime",
+ "orpheus-wire",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "orpheus-core"
+version = "0.0.0"
+dependencies = [
+ "orpheus-runtime",
+ "serde",
+]
+
+[[package]]
 name = "orpheus-golden-trace"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "orpheus-launcher"
+version = "0.0.0"
+dependencies = [
+ "orpheus-assets",
+ "orpheus-casc",
+ "tempfile",
+]
+
+[[package]]
+name = "orpheus-lobby"
+version = "0.0.0"
+dependencies = [
+ "crc32fast",
+ "getrandom 0.3.4",
+ "hmac",
+ "indexmap",
+ "orpheus-bnet",
+ "orpheus-content",
+ "orpheus-core",
+ "orpheus-runtime",
+ "orpheus-wire",
+ "prost",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
+name = "orpheus-physics"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "indexmap",
+ "orpheus-collision",
+ "orpheus-core",
+ "orpheus-statescript",
+ "orpheus-wire",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -1140,6 +1226,8 @@ name = "orpheus-wire"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
+ "getrandom 0.3.4",
+ "hmac",
  "serde",
  "serde_json",
  "sha2 0.10.9",

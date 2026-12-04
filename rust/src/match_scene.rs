@@ -80,14 +80,7 @@ pub struct PlayerCard {
     pub(crate) wheel_cosmetics: HashMap<u64, WheelCosmetics>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WheelCosmetics {
-    pub sprays: [u64; 4],
-    pub emotes: [u64; 4],
-    pub emote_aliases: [u64; 4],
-    pub emote_blend_trees: [u64; 4],
-    pub voice_effects: [u64; 4],
-}
+pub use orpheus_content::WheelCosmetics;
 
 impl PlayerCard {
     pub(crate) fn possession_components(&self, possession: Possession) -> Vec<Component> {

@@ -93,17 +93,23 @@ cd ORPHEUS
 将下面命令中的 `"C:\Games\Overwatch"` 替换为你本机守望先锋 1.74 的安装目录：
 
 ```powershell
-# 推荐：直接双击 scripts\PLAY_ORPHEUS.cmd，或在仓库根目录运行：
-.\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
+# 统一 CLI：首次自动纯 Rust 派生运行包、起服并拉起 Overwatch.exe
+cargo run --release --locked --features "inspector,lua-mods" --bin orpheus -- play --game "C:\Games\Overwatch"
 
-# 或直接使用纯 Rust 派生并校验 104319 运行包：
-cargo run --release --locked --bin orpheus_server -- --check-runtime-graphs --game "C:\Games\Overwatch"
+# 仅运行专用服务端（检测到 --game 或已保存游戏路径时自动派生缓存）
+cargo run --release --locked --features "inspector,lua-mods" --bin orpheus -- serve --game "C:\Games\Overwatch"
+
+# 一键体检（校验 104319 安装目录、ORPHEUS_DERIVATIONS_KEY 缓存、Relay DLL 与本地端口）
+cargo run --release --locked --bin orpheus -- doctor --game "C:\Games\Overwatch"
+
+# 纯 Rust 派生并校验 104319 运行包与 StateScript 图集
+cargo run --release --locked --bin orpheus -- check-runtime --graphs --game "C:\Games\Overwatch"
+
+# 也可以在 Windows 直接双击 scripts\PLAY_ORPHEUS.cmd：
+.\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
 # 同时加载内置 ABI v2 工坊 Mod 与 Web 3D 查看器启动：
 .\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
-
-# 仅启动服务端（局域网联机或无头测试）：
-.\scripts\PLAY_ORPHEUS.cmd -ServerOnly
 ```
 
 **首次运行与后续升级会自动完成以下全部工作：**
@@ -164,11 +170,14 @@ flowchart LR
 
 | 路径 | 职责 |
 | --- | --- |
-| `rust/src/` | 主服务端（`orpheus_server`）、大厅与匹配、同步投递、ECS 战斗模拟（`game_combat/`）、Lua Mod 宿主（`mod_script.rs`）与 HTTP 3D 查看器服务（`debug_http.rs`） |
+| `rust/src/`（`orpheus`） | 统一 CLI（`orpheus`：`play`/`serve`/`doctor`/`check-runtime`）、`orpheus_server`、`orpheus_proton`、对局工作线程、同步投递、ECS 战斗模拟（`game_combat/`）、Lua Mod 宿主与 HTTP 3D 查看器 |
+| `rust/crates/casc/`、`stu/`、`assets/` | 纯 Rust 104319 CASC 读取器（`orpheus-casc`）、STUv1/v2 解码器（`orpheus-stu`）与全量 379 文件自动派生/缓存管理器（`orpheus-assets`，基于 `ORPHEUS_DERIVATIONS_KEY` 自动升级） |
+| `rust/crates/core/`、`wire/`、`bnet/`、`content/` | 基础原语（`orpheus-core`）、JAM 加密分帧握手（`orpheus-wire`）、本地 Battle.net RPC（`orpheus-bnet`）与目录/英雄/生涯数据（`orpheus-content`） |
+| `rust/crates/lobby/`（`orpheus-lobby`） | 与模拟内核完全解耦的大厅会话、账号存档、饰品收集、组队、排位、自定义房间与匹配交接（对 `sim`/`physics`/`statescript` 零依赖） |
+| `rust/crates/physics/`、`collision/` | 统一三维碰撞缓存/射线/GJK 求解器（`orpheus-collision`）、角色移动器与 `0x12` 导航数据加载器（`orpheus-physics`） |
 | `rust/crates/statescript/`（`orpheus-statescript`） | 图加载、表达式求值、编解码表和独立 VM 核心 |
-| `rust/crates/wire/`（`orpheus-wire`） | JAM 加密流、分帧协议、编解码与输入命令报文 |
-| `rust/crates/collision/`（`orpheus-collision`） | 碰撞缓存解码、空间三角索引、射线查询与 GJK/EPA 接触求解器 |
 | `rust/crates/runtime/`（`orpheus-runtime`） | 运行时清单校验、`--check-runtime` 自检与 `prepare_server_runtime` 打包工具 |
+| `rust/crates/launcher/`（`orpheus-launcher`） | 跨平台 1.74 客户端启动器与本地 TLS Relay 编译/注入（全工作区唯一允许 OS `unsafe` FFI 边界） |
 | `rust/scripts/mods/` | 内置 Lua 5.4 工坊 Mod 示例（`dance_party_workshop.lua`、`low_gravity_arena.lua`、`headshot_only_practice.lua`）与巡逻脚本 |
 | `rust/assets/inspector/` | 零外部依赖的交互式 Web 3D 旋转视口 + 俯视/立面场景查看器前端（`index.html`、`debug.js`、`debug.css`） |
 | `fixtures/behavior/`、`scripts/` | JSON 行为夹具、`setup_and_play.ps1` 一键整合启动器及跨语言校验脚本 |

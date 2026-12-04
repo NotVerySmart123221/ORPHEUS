@@ -24,7 +24,7 @@ pub(crate) const MAX_DEBUG_CONTACT_NORMALS: usize = 64;
 #[cfg(any(test, feature = "inspector"))]
 pub(crate) const MAX_DEBUG_GROUND_PROBES: usize = 64;
 #[cfg(any(test, feature = "inspector"))]
-pub(crate) const MAX_DEBUG_MOVER_NORMALS: usize = 8;
+pub(crate) use orpheus_core::{DebugContactNormal, DebugGroundProbe, MAX_DEBUG_MOVER_NORMALS};
 #[cfg(any(test, feature = "inspector"))]
 pub(crate) const MAX_DEBUG_ROUTES: usize = 64;
 #[cfg(any(test, feature = "inspector"))]
@@ -228,29 +228,6 @@ impl DebugRayHistory {
         state.rays.clear();
         state.truncated = false;
     }
-}
-
-#[cfg(any(test, feature = "inspector"))]
-#[derive(Clone, Copy, Debug, Serialize)]
-pub(crate) struct DebugContactNormal {
-    pub tick: u32,
-    pub entity: u32,
-    pub point: [f64; 3],
-    pub normal: [f64; 3],
-}
-
-#[cfg(any(test, feature = "inspector"))]
-#[derive(Clone, Copy, Debug, Serialize)]
-pub(crate) struct DebugGroundProbe {
-    pub tick: u32,
-    pub entity: u32,
-    pub origin: [f64; 3],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hit: Option<[f64; 3]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub normal: Option<[f64; 3]>,
-    pub grounded: bool,
-    pub non_ground_under: bool,
 }
 
 #[cfg(any(test, feature = "inspector"))]
