@@ -80,24 +80,14 @@ $GitCandidates += @(
     (Join-Path $env:ProgramFiles "Git\cmd"),
     (Join-Path ${env:ProgramFiles(x86)} "Git\cmd")
 )
-$PythonCandidates = @()
-$PythonRoot = Join-Path $LocalAppData "Programs\Python"
-if (Test-Path -LiteralPath $PythonRoot -PathType Container) {
-    $PythonCandidates += Get-ChildItem -Path $PythonRoot -Directory -Filter "Python*" -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending |
-        ForEach-Object { $_.FullName }
-}
 Ensure-ToolPath -CommandName "cargo" -CandidateDirs @($CargoBin)
 Ensure-ToolPath -CommandName "git" -CandidateDirs $GitCandidates
-Ensure-ToolPath -CommandName "python" -CandidateDirs $PythonCandidates
 
 if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
     if (-not [string]::IsNullOrWhiteSpace($env:ORPHEUS_RUNTIME_DIR)) {
         $RuntimeDir = $env:ORPHEUS_RUNTIME_DIR
-    } elseif (Test-Path -LiteralPath (Join-Path $OrpheusAppDir "runtime-104319\manifest.json") -PathType Leaf) {
-        $RuntimeDir = Join-Path $OrpheusAppDir "runtime-104319"
     } else {
-        $RuntimeDir = Join-Path (Split-Path $RepoRoot -Parent) "orpheus-runtime-104319"
+        $RuntimeDir = Join-Path $OrpheusAppDir "runtime-104319"
     }
 }
 
@@ -495,24 +485,13 @@ try {
     $NeedsPackFromSource = (-not [string]::IsNullOrWhiteSpace($SourceDir)) -and ($Repack -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "data\schemas_174.json"))))
     $NeedsAutoRuntimeRefresh = $false
     if ((-not $NeedsPackFromSource) -and [string]::IsNullOrWhiteSpace($SourceDir) -and (-not $ClientOnly)) {
-        if ($Repack -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "manifest.json") -PathType Leaf))) {
+        if ($Repack -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "manifest.json") -PathType Leaf)) -or (-not (Test-Path -LiteralPath (Join-Path $RuntimeDir "derived.txt") -PathType Leaf))) {
             $NeedsAutoRuntimeRefresh = $true
-        } else {
-            $RuntimeScript = Join-Path $RepoRoot "scripts\runtime.py"
-            if (Get-Command python -ErrorAction SilentlyContinue) {
-                & python $RuntimeScript check --files-only $RuntimeDir *> $null
-                if ($LASTEXITCODE -ne 0) {
-                    $NeedsAutoRuntimeRefresh = $true
-                }
-            }
         }
     }
 
     if ((-not $NoBuild) -and $NeedsServerBuild) {
         $BuildBins = @("--bin", "orpheus_server")
-        if ($NeedsAutoRuntimeRefresh) {
-            $BuildBins += @("--bin", "prepare_server_runtime", "--bin", "orpheus_derive")
-        }
         Write-Host "[1/5] Building release orpheus_server (inspector + lua-mods)..." -ForegroundColor Yellow
         & cargo build --locked --release --features "inspector,lua-mods" @BuildBins
         if ($LASTEXITCODE -ne 0) {
@@ -530,36 +509,17 @@ try {
             throw "Runtime pack at $RuntimeDir is missing or outdated, and no Overwatch 1.74 install path is configured. Re-run with -GameExe `"<OW1-install-directory>`"."
         }
         $InstallRoot = Get-OverwatchInstallRoot $GamePath
-        $MissingTools = @()
-        if (-not (Test-Path -LiteralPath $PackerExe -PathType Leaf)) { $MissingTools += @("--bin", "prepare_server_runtime") }
-        if (-not (Test-Path -LiteralPath $DeriveExe -PathType Leaf)) { $MissingTools += @("--bin", "orpheus_derive") }
-        if ((-not $NoBuild) -and ($MissingTools.Count -gt 0)) {
-            Write-Host "[2/5] Building release runtime tools..." -ForegroundColor Yellow
-            & cargo build --locked --release @MissingTools
-            if ($LASTEXITCODE -ne 0) {
-                throw "Failed to build runtime tools (exit code $LASTEXITCODE)"
-            }
+        if ($Repack -and (Test-Path -LiteralPath (Join-Path $RuntimeDir "derived.txt") -PathType Leaf)) {
+            Remove-Item -LiteralPath (Join-Path $RuntimeDir "derived.txt") -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "[2/5] Building or refreshing 1.74 runtime pack from: $InstallRoot" -ForegroundColor Yellow
-        $PrevServerBin = $env:ORPHEUS_SERVER_BIN
-        $PrevPackerBin = $env:ORPHEUS_PACKER_BIN
-        $PrevDeriveBin = $env:ORPHEUS_DERIVE_BIN
-        try {
-            $env:ORPHEUS_SERVER_BIN = $ServerExe
-            if (Test-Path -LiteralPath $PackerExe -PathType Leaf) {
-                $env:ORPHEUS_PACKER_BIN = $PackerExe
-            }
-            if (Test-Path -LiteralPath $DeriveExe -PathType Leaf) {
-                $env:ORPHEUS_DERIVE_BIN = $DeriveExe
-            }
-            & python (Join-Path $RepoRoot "scripts\runtime.py") build --refresh $InstallRoot --output $RuntimeDir
-            if ($LASTEXITCODE -ne 0) {
-                throw "Automatic runtime build/refresh failed with exit code $LASTEXITCODE"
-            }
-        } finally {
-            $env:ORPHEUS_SERVER_BIN = $PrevServerBin
-            $env:ORPHEUS_PACKER_BIN = $PrevPackerBin
-            $env:ORPHEUS_DERIVE_BIN = $PrevDeriveBin
+        Write-Host "[2/5] Deriving or refreshing 1.74 runtime pack in pure Rust from: $InstallRoot" -ForegroundColor Yellow
+        $DeriveArgs = @("--check-runtime-graphs", "--game", $InstallRoot, "--runtime", $RuntimeDir)
+        if ($Locale -and $Locale -ne "auto" -and $Locale -ne "none") {
+            $DeriveArgs += @("--locale", $Locale)
+        }
+        & $ServerExe @DeriveArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Automatic pure-Rust runtime derivation failed with exit code $LASTEXITCODE"
         }
     }
 
@@ -583,7 +543,7 @@ try {
         Invoke-AutoRuntimeRefresh
     } elseif (-not (Test-Path -LiteralPath $RuntimeDir)) {
         $BuildHintTarget = if (-not [string]::IsNullOrWhiteSpace($GameExe)) { "`"$GameExe`"" } else { "<OW1-install-directory>" }
-        throw "Runtime directory not found: $RuntimeDir`nFrom the repository root, run:`n  python scripts/runtime.py build $BuildHintTarget`nFor an existing pack, pass -RuntimeDir <prepared-pack>."
+        throw "Runtime directory not found: $RuntimeDir`nRe-run with:`n  .\scripts\PLAY_ORPHEUS.cmd -GameExe $BuildHintTarget`nFor an existing pack, pass -RuntimeDir <prepared-pack>."
     }
 
     Write-Host "[3/5] Running unified runtime preflight (--check-runtime)..." -ForegroundColor Yellow

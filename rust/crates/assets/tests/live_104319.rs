@@ -4,9 +4,9 @@
 use std::{fs, path::PathBuf};
 
 use orpheus_assets::{
-    Difference, Install, MANIFEST, arcade_cards, build, client, codecs, diff, enriched,
-    first_difference, graphs, heroes, junkenstein, lists, lobby_templates, maps, model, movers,
-    queues, resource_keys, spawners, status_scripts, voice,
+    Difference, Install, MANIFEST, arcade_cards, client, codecs, diff, enriched, first_difference,
+    graphs, heroes, junkenstein, lists, lobby_templates, maps, model, movers, queues,
+    resource_keys, spawners, status_scripts, voice,
 };
 use prost_reflect::DescriptorPool;
 
@@ -22,11 +22,38 @@ fn env_path(key: &str) -> PathBuf {
 fn pure_rust_derivations_match_runtime_104319_oracle() {
     let game_dir = env_path("ORPHEUS_GAME_DIR");
     let oracle_dir = env_path("ORPHEUS_RUNTIME_DIR");
-    let temp = tempfile::tempdir().unwrap();
+    let temp_root = tempfile::tempdir().unwrap();
+    let pack_dir = temp_root.path().join("runtime-104319");
+
+    // First run derives and caches the full 104319 pack automatically; second run
+    // must hit the ORPHEUS_DERIVATIONS_KEY stamp cache with zero rebuild.
+    let first = orpheus_assets::cache::ensure_pack_auto(&game_dir, None, &pack_dir).unwrap();
+    assert!(first.rebuilt, "first ensure_pack_auto run must derive pack");
+    let second = orpheus_assets::cache::ensure_pack_auto(&game_dir, None, &pack_dir).unwrap();
+    assert!(
+        !second.rebuilt,
+        "second ensure_pack_auto run must hit ORPHEUS_DERIVATIONS_KEY cache"
+    );
+    let stamp = fs::read_to_string(pack_dir.join(orpheus_assets::cache::STAMP)).unwrap();
+    assert!(
+        stamp.contains(&format!(
+            "code {}\n",
+            orpheus_assets::cache::DERIVATIONS_KEY
+        )),
+        "derived.txt missing ORPHEUS_DERIVATIONS_KEY"
+    );
 
     let install = Install::open_any_locale(&game_dir).unwrap();
-    let written = build(&install, temp.path()).unwrap();
-    assert_eq!(written.len(), 31 + 190 + 77 + 78 + 3);
+    let outputs_list = fs::read_to_string(pack_dir.join(orpheus_assets::OUTPUTS)).unwrap();
+    let written_count = outputs_list.lines().count();
+    assert_eq!(written_count, 31 + 190 + 77 + 78 + 3);
+    struct PackPath<'a>(&'a std::path::Path);
+    impl PackPath<'_> {
+        fn path(&self) -> &std::path::Path {
+            self.0
+        }
+    }
+    let temp = PackPath(&pack_dir);
 
     // Exact byte/JSON-value oracle parity across all 26 directly matching files.
     for relative in [
@@ -509,7 +536,7 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         serde_json::from_slice(&fs::read(temp.path().join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(manifest["schema"], "orpheus-runtime-copy-v1");
     let sha256 = manifest["sha256"].as_object().unwrap();
-    assert_eq!(sha256.len(), written.len());
+    assert_eq!(sha256.len(), written_count);
     for key in [
         graphs::GAME_GRAPHS,
         movers::GAME_MOVERS,

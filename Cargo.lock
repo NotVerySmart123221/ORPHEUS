@@ -1040,6 +1040,8 @@ dependencies = [
  "indexmap",
  "mio",
  "mlua",
+ "orpheus-assets",
+ "orpheus-casc",
  "orpheus-collision",
  "orpheus-runtime",
  "orpheus-statescript",

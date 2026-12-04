@@ -6,31 +6,32 @@ use orpheus::{
     server::{Server, ServerConfig, bind_host},
 };
 
-const USAGE: &str = "Usage: orpheus_server --data-dir <directory> [--runtime <directory>]
+const USAGE: &str = "Usage: orpheus_server [--data-dir <directory>] [--runtime <directory>] [--game <ow1-dir-or-exe>] [--locale <tag>]
        [--account <name>] [--second-account <name>] [--host <ipv4>] [--lobby-port <port>] [--game-port <port>]
        [--stall-port <port>] [--rpc-port <port>] [--second-rpc-port <port>]
        [--debug-port <port>] [--debug-control]
        [--junkenstein-validation <local-json>] [--ai-script <lua-file>] [--mod-script <lua-file>]
-       orpheus_server --check-runtime [--runtime <directory>]
-       orpheus_server --check-runtime-graphs [--runtime <directory>]
+       orpheus_server --check-runtime [--runtime <directory>] [--game <ow1-dir-or-exe>] [--locale <tag>]
+       orpheus_server --check-runtime-graphs [--runtime <directory>] [--game <ow1-dir-or-exe>] [--locale <tag>]
        orpheus_server --import-python-profiles <profiles> --data-dir <directory>
 
 The native 1.74 server defaults to 127.0.0.1. Use --host to bind a specific
 private or loopback IPv4 address assigned to this machine. Game referrals use
-the bound game endpoint. The inspector remains loopback-only. Use an authorized base runtime
-directory or set ORPHEUS_RUNTIME_DIR. --check-runtime lists missing inputs
-without starting listeners. --second-account enables a second relay RPC login
-on the same lobby (port 21120 by default). Import profiles with the destination
-server stopped. The import keeps existing Rust saves in that directory.
---debug-port enables the read-only inspector
-in a binary built with --features inspector (disabled by default).
---debug-control enables opt-in local room pause/resume/step POST commands
-(requires --features inspector and --debug-port; disabled by default).
---junkenstein-validation loads explicit local Normal Cassidy acceptance settings.
---ai-script overrides StateScript patrol decisions with local Lua and enables
-the 'reload' command (requires --features lua-debug).
---mod-script loads a sandboxed Lua 5.4 Workshop mod and enables the 'reload'
-command (requires --features lua-mods).
+the bound game endpoint. The inspector remains loopback-only. Pass --game <ow1-dir>
+(or set ORPHEUS_GAME_DIR) to automatically derive and cache the 104319 runtime
+pack in pure Rust (validated via ORPHEUS_DERIVATIONS_KEY), or pass --runtime /
+ORPHEUS_RUNTIME_DIR to use an existing runtime directory directly.
+--check-runtime lists missing inputs without starting listeners. --second-account
+enables a second relay RPC login on the same lobby (port 21120 by default). Import
+profiles with the destination server stopped. The import keeps existing Rust saves
+in that directory. --debug-port enables the read-only inspector in a binary built
+with --features inspector (disabled by default). --debug-control enables opt-in
+local room pause/resume/step POST commands (requires --features inspector and
+--debug-port; disabled by default). --junkenstein-validation loads explicit local
+Normal Cassidy acceptance settings. --ai-script overrides StateScript patrol
+decisions with local Lua and enables the 'reload' command (requires --features
+lua-debug). --mod-script loads a sandboxed Lua 5.4 Workshop mod and enables the
+'reload' command (requires --features lua-mods).
 Press Enter in the terminal to stop.";
 
 fn main() -> ExitCode {
@@ -48,6 +49,8 @@ fn run() -> io::Result<()> {
     let mut check_runtime = false;
     let mut check_graphs = false;
     let mut import_profiles = None;
+    let mut explicit_game: Option<PathBuf> = None;
+    let mut preferred_locale: Option<String> = None;
     let mut config = ServerConfig::new(
         env::var_os("ORPHEUS_RUNTIME_DIR").map_or_else(PathBuf::new, PathBuf::from),
         PathBuf::new(),
@@ -71,6 +74,15 @@ fn run() -> io::Result<()> {
             .ok_or_else(|| usage_error("missing option value"))?;
         match arg.to_str() {
             Some("--runtime") => config.runtime = PathBuf::from(value),
+            Some("--game") => explicit_game = Some(PathBuf::from(value)),
+            Some("--locale") => {
+                let loc = value
+                    .into_string()
+                    .map_err(|_| usage_error("invalid locale"))?;
+                if !loc.is_empty() && !loc.eq_ignore_ascii_case("auto") {
+                    preferred_locale = Some(loc);
+                }
+            }
             Some("--data-dir") => config.data = PathBuf::from(value),
             Some("--import-python-profiles") => import_profiles = Some(PathBuf::from(value)),
             Some("--host") => config.host = host(value)?,
@@ -139,8 +151,16 @@ fn run() -> io::Result<()> {
     if !check_runtime && config.debug_control && config.debug_port.is_none() {
         return Err(usage_error("--debug-control requires --debug-port"));
     }
+
+    let auto_derived = resolve_or_derive_runtime(
+        &mut config.runtime,
+        explicit_game.as_deref(),
+        preferred_locale.as_deref(),
+    )?;
     if config.runtime.as_os_str().is_empty() {
-        return Err(usage_error("use --runtime or set ORPHEUS_RUNTIME_DIR"));
+        return Err(usage_error(
+            "use --runtime, --game <Overwatch-1.74-dir>, or set ORPHEUS_RUNTIME_DIR",
+        ));
     }
     if check_runtime {
         check_practice_runtime(&config.runtime)?;
@@ -154,9 +174,16 @@ fn run() -> io::Result<()> {
         return Ok(());
     }
     if config.data.as_os_str().is_empty() {
-        return Err(usage_error(
-            "--data-dir is required when starting the server",
-        ));
+        if auto_derived {
+            if let Some(default_state) = orpheus_assets::cache::default_state_dir() {
+                config.data = default_state;
+            }
+        }
+        if config.data.as_os_str().is_empty() {
+            return Err(usage_error(
+                "--data-dir is required when starting the server",
+            ));
+        }
     }
     let ai_script_configured = config.ai_script.is_some();
     let mod_script_configured = config.mod_script.is_some();
@@ -245,6 +272,62 @@ fn run() -> io::Result<()> {
         io::stdin().read_line(&mut String::new())?;
     }
     server.stop()
+}
+
+fn resolve_or_derive_runtime(
+    runtime: &mut PathBuf,
+    explicit_game: Option<&std::path::Path>,
+    preferred_locale: Option<&str>,
+) -> io::Result<bool> {
+    if let Some(game) = explicit_game {
+        if runtime.as_os_str().is_empty() {
+            *runtime = orpheus_assets::cache::default_runtime_dir().ok_or_else(|| {
+                usage_error("cannot determine default runtime cache directory; pass --runtime")
+            })?;
+        }
+        let status = orpheus_assets::cache::ensure_pack_auto(game, preferred_locale, runtime)
+            .map_err(|error| io::Error::other(format!("runtime derivation failed: {error}")))?;
+        if status.rebuilt {
+            println!(
+                "Derived 104319 runtime pack ({}/{}) at {} (key {}).",
+                status.locale,
+                status.speech_locale,
+                status.pack.display(),
+                orpheus_assets::cache::DERIVATIONS_KEY,
+            );
+        }
+        return Ok(true);
+    }
+    if !runtime.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    if let Some(game) = orpheus_assets::cache::discover_game_install(None) {
+        if let Some(default_rt) = orpheus_assets::cache::default_runtime_dir() {
+            let status =
+                orpheus_assets::cache::ensure_pack_auto(&game, preferred_locale, &default_rt)
+                    .map_err(|error| {
+                        io::Error::other(format!("runtime derivation failed: {error}"))
+                    })?;
+            if status.rebuilt {
+                println!(
+                    "Derived 104319 runtime pack ({}/{}) at {} (key {}).",
+                    status.locale,
+                    status.speech_locale,
+                    status.pack.display(),
+                    orpheus_assets::cache::DERIVATIONS_KEY,
+                );
+            }
+            *runtime = default_rt;
+            return Ok(true);
+        }
+    }
+    if let Some(default_rt) = orpheus_assets::cache::default_runtime_dir() {
+        if default_rt.join(orpheus_assets::MANIFEST).is_file() {
+            *runtime = default_rt;
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
 
 fn port(value: OsString) -> io::Result<u16> {

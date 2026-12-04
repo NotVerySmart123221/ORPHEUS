@@ -75,12 +75,11 @@ return {
 
 ### 环境准备（仅需配置一次）
 
-所有脚本均原生兼容 Windows 自带的 **PowerShell 5.1**（无需额外安装 PowerShell 7）：
+所有流程均原生兼容 Windows 自带的 **PowerShell 5.1**，**不再需要安装 Python 或 `.NET 8 SDK`**：
 
 1. **守望先锋 1.74.0.0.104319 本地游戏目录**（包含 `.build.info` 和 `_retail_\Overwatch.exe` 的文件夹）。
-2. **Git** 与 **Python 3.12+**。
+2. **Git**。
 3. **稳定版 Rust（`>= 1.85.0`）** + **x64 MSVC C++ Build Tools** 与 **Windows SDK**。
-4. **x64 .NET 8 SDK**（用于离线解包与目录提取）：`winget install Microsoft.DotNet.SDK.8`。
 
 ### 第一步：克隆仓库（默认 `rust` 分支）
 
@@ -89,27 +88,16 @@ git clone https://github.com/leafall903/ORPHEUS.git
 cd ORPHEUS
 ```
 
-### 第二步：从本地 104319 客户端生成并校验运行包
+### 第二步：一键启动（首次运行全自动纯 Rust 派生并缓存运行包）
 
 将下面命令中的 `"C:\Games\Overwatch"` 替换为你本机守望先锋 1.74 的安装目录：
-
-```powershell
-python scripts/runtime.py build "C:\Games\Overwatch"
-```
-
-- 生成目录：`%LOCALAPPDATA%\ORPHEUS\runtime-104319`（中间解包缓存位于 `%LOCALAPPDATA%\ORPHEUS\build-cache`，后续重建非常快；严禁提交游戏文件或生成的运行包）。
-- 随时复查运行包完整性：`python scripts/runtime.py check --complete`（追加 `--files-only` 可跳过 Rust 编译仅做文件校验）。
-- 如果已有旧版运行包，可用 `--output <新目录>` 重新生成，然后将启动脚本的 `-RuntimeDir` 指向新目录。
-- 如需自定义输出目录或合并额外地图，可追加 `--inputs <目录>` 或 `--output <目录>`。
-
-### 第三步：一键启动服务端与游戏客户端
 
 ```powershell
 # 推荐：直接双击 scripts\PLAY_ORPHEUS.cmd，或在仓库根目录运行：
 .\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
-# 也可以直接调用 PowerShell 启动脚本：
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "C:\Games\Overwatch"
+# 或直接使用纯 Rust 派生并校验 104319 运行包：
+cargo run --release --locked --bin orpheus_server -- --check-runtime-graphs --game "C:\Games\Overwatch"
 
 # 同时加载内置 ABI v2 工坊 Mod 与 Web 3D 查看器启动：
 .\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
@@ -118,13 +106,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "
 .\scripts\PLAY_ORPHEUS.cmd -ServerOnly
 ```
 
-**启动脚本会自动完成以下全部工作：**
-- 自动识别 `%LOCALAPPDATA%\ORPHEUS\runtime-104319`，并记住首次传入的 `-GameExe` 路径（之后直接双击 `PLAY_ORPHEUS.cmd` 即可免参启动）。
+**首次运行与后续升级会自动完成以下全部工作：**
+- 通过纯 Rust `orpheus-casc` + `orpheus-stu` + `orpheus-assets` 直接读取本地 104319 游戏 CASC 目录，并将完整运行包原子化缓存到 `%LOCALAPPDATA%\ORPHEUS\runtime-104319`（Linux 下为 `$XDG_DATA_HOME/ORPHEUS/runtime-104319`）。
+- 运行包内自动写入包含 `ORPHEUS_DERIVATIONS_KEY` 源码哈希的 `derived.txt`：代码升级后下次启动会自动校验并无感重建，无需手动敲任何打包命令。
 - 自动编译 Release 服务端（`target\release\orpheus_server.exe`，默认开启 `inspector,lua-mods`）并在需要时自动编译/注入本地 TLS 中继（`owwfd_relay.dll`）。
 - 自动执行 `--check-runtime` 预检、在 `127.0.0.1` 拉起服务端、自动启动并连接 `Overwatch.exe`，同时开放 **`http://127.0.0.1:3726/`** 实时 Web 3D 场景查看器。
 - 自动将账号设置、饰品配置与生涯战绩持久化保存到 `%LOCALAPPDATA%\ORPHEUS\state`。
 
-更多离线缓存机制与排错说明见[运行包指南](data/README.md)。
+更多纯 Rust 运行包缓存与排错说明见[运行包指南](data/README.md)。
 
 ---
 

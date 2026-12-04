@@ -315,7 +315,7 @@ fn query_reg_value(key: &str, value_name: &str) -> Option<String> {
     None
 }
 
-fn detect_preferred_locales() -> (String, String) {
+pub fn detect_preferred_locales() -> (String, String) {
     let env_both = env_locale("ORPHEUS_LOCALE");
     let env_text = env_locale("ORPHEUS_TEXT_LOCALE").or_else(|| env_both.clone());
     let env_speech = env_locale("ORPHEUS_SPEECH_LOCALE").or(env_both);

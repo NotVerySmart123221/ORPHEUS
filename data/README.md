@@ -2,46 +2,30 @@
 
 Public Rust tests use synthetic fixtures. The native server and its prepared-runtime tests use a private build **1.74.0.0.104319** pack generated locally from your own Overwatch 1.74 installation — **no separately downloaded protocol tables, descriptors, templates, or signing keys are required**.
 
-## Build a runtime pack from a local installation
+## Automatic pure-Rust runtime derivation from a local installation
 
-Run a single command from the repository root on Windows. Supply the directory containing the retail `.build.info` and `data/casc/data`:
+ORPHEUS derives the entire **1.74.0.0.104319** runtime pack directly from your local Overwatch installation in pure Rust (`orpheus-casc` + `orpheus-stu` + `orpheus-assets`) — **no `.NET 8 SDK`, C# tools, or Python packing scripts are required**:
 
 ```powershell
-python scripts/runtime.py build "C:\Games\Overwatch"
-python scripts/runtime.py check --complete
+cargo run --release --locked --bin orpheus_server -- --check-runtime-graphs --game "C:\Games\Overwatch"
 ```
 
-For extraction, install **Git**, **Python 3.12+**, **Rust (`>= 1.85.0`) + MSVC Build Tools**, and the **x64 .NET 8 SDK** (`winget install Microsoft.DotNet.SDK.8`). Built-in Windows PowerShell 5.1 is sufficient — PowerShell 7 (`pwsh`) and a separate .NET 6 runtime are no longer required (`scripts/runtime_install.py` runs CASC record export via a compiled .NET 8 helper and sets `DOTNET_ROLL_FORWARD=Major` for `DataTool.exe`). The builder checks required host tools upfront before cloning, fetches pinned open-source tools (using the tested `cedec602` revision of the `python` branch for repeatable output), and caches every extraction stage locally. A full native check builds the server with Cargo on first use, or uses the binary named by `ORPHEUS_SERVER_BIN`. For a file and manifest check alone, pass `--files-only`. [Extraction tool setup](../scripts/runtime_tools.py)
+Or simply pass `--game "C:\Games\Overwatch"` when starting the server (or launch via `scripts\PLAY_ORPHEUS.cmd`).
 
-| Default Windows directory | Purpose |
+| Default directory | Purpose |
 | --- | --- |
-| `%LOCALAPPDATA%\ORPHEUS\inputs-104319` | Optional local overrides or additional maps and voice catalogs |
-| `%LOCALAPPDATA%\ORPHEUS\build-cache` | Public extraction tools and reusable per-stage build cache |
-| `%LOCALAPPDATA%\ORPHEUS\runtime-104319` | Finished pack, published atomically after verification |
+| `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (`$XDG_DATA_HOME/ORPHEUS/runtime-104319` on Linux) | Finished pack, derived atomically and stamped with `derived.txt` (`ORPHEUS_DERIVATIONS_KEY`) |
+| `%LOCALAPPDATA%\ORPHEUS\state` | Persistent player profiles, settings, cosmetics, and career stats |
 
-Pass `--inputs <directory>` to reuse existing overrides or additional maps, `--output <new-directory>` to choose a destination, or `--cache <directory>` to relocate the cache. An existing destination is checked in place. The check reports missing stock attachment positions or bone transforms by body ID. A legacy pack can still pass server preflight. To fill its model data, pass that pack as `--inputs` and choose a new `--output`. The build command requires all 32 default models and the entity definitions referenced by persistent projectile volleys. Keep the installation, inputs, cache and destination in separate directories outside the checkout.
+Whenever `orpheus-casc`, `orpheus-stu`, or `orpheus-assets` derivation logic changes, `ORPHEUS_DERIVATIONS_KEY` changes automatically and the next run refreshes the cached pack atomically without manual intervention.
 
-### Automatic generation on a fresh machine
+### What pure-Rust derivation produces automatically (379 files + `manifest.json`)
 
-When `--inputs` is empty or absent, `scripts/runtime.py build` automatically produces every required runtime file locally:
-
-1. **PE Message Schemas (`data/schemas_174.json`, `data/game_schemas_174.json`)**: extracted offline from `_retail_/Overwatch.exe` (`scripts/runtime_pe_schemas.py`).
-2. **CASC Resource Keys (`data/resource_keys_174.json`)**: extracted from local `090` (`STUResourceKey`) assets (`scripts/runtime_resource_keys.py`).
-3. **Catalogs, Collision, Graphs, Rulesets, Stock Models & Enriched Gameplay Data**: hero/item/map catalogs, Practice Range movement & ray collision caches (`collision/0688.col`, `collision/0688.rays.col`), StateScript graphs with persistent projectile definitions and `0C5`/`003`/`01B` metadata, Practice Range `0C6` rulesets, 32 stock hero reference skeletons & hardpoints (`scripts/tools/model_anchors/README.md`), localized voice catalogs (`data/player_voice_174.json`, `data/voice_effects_174.json`), and full enriched gameplay catalogs (`data/combat_hurt_volumes.json`, `data/combat_voice_174.json`, `data/emote_aliases_174.json`, `data/emote_blend_trees_174.json`, `data/emote_durations_174.json`, `data/emote_scalar_tracks_174.json`, `data/greeting_durations_174.json`, `data/map_environment_174.json` via `scripts/tools/enriched_catalog/README.md`).
-4. **Clean-Room Protocol Tables & Signing Key**: Battle.net RPC descriptors (`bnet/descriptors.pb`), 104319 StateScript wire codecs (`data/statescript_codecs_174.json`), schema-conformant lobby message templates (`data/retail_templates.json`), and a fresh local 64-byte `data/lobby_state_blob.key`.
-5. **Map placements and collision**. The builder reads every retail map header with authored modes and exports the corresponding placement indexes, mode filters, and spawn data. Escort, Hybrid, Assault, and Control maps also contain objectives, rooms, and applicable payload rails and moving collision shapes. The builder generates movement and ray caches from the local installation. Mode rule defaults come from the local ruleset assets.
-
-Matching files in `--inputs` supply local overrides. A map catalog missing retail variants is rebuilt from the installation. Keep exports, game files and the finished pack private.
-
-An older pack with only hardpoint positions still works with `python scripts/runtime.py check <pack>`. A bone lookup in that pack returns unknown. To add the skeletons, build into a new directory using the older pack as input.
-
-```powershell
-python scripts/runtime.py build "C:\Games\Overwatch" --inputs "D:\private\old-pack" --output "D:\private\pack-with-bones"
-```
-
-Verification checks the stock graph loader and reports unresolved graph references. The tested 104319 installation and previous prepared packs both lack `0F9C` (it is absent from retail 104319 CASC). A shared script (`0x01C7`) references it from a message handler; the runtime starts cleanly without this graph.
-
-On a supported server platform, use `python scripts/runtime.py check` for the default pack or `python scripts/runtime.py check <pack>` for a custom output. This verifies the manifest hashes, map placement coverage, and required gameplay data, then runs native preflight (`--check-runtime-graphs`). Add `--files-only` to skip the native preflight. A missing item returns a nonzero exit code with its name. Set `ORPHEUS_RUNTIME_DIR` to the verified pack for prepared-runtime tests. On Windows you can then launch with the [setup script](../scripts/setup_and_play.ps1) or [launcher](../scripts/PLAY_ORPHEUS.cmd).
+1. **PE Message Schemas, Battle.net Descriptors & Signing Key (`client`)**: extracted directly from `_retail_/Overwatch.exe` `.rdata` (`data/schemas_174.json`, `data/game_schemas_174.json`, `bnet/descriptors.pb`, `data/lobby_state_blob.key`).
+2. **CASC Resource Keys, Catalogs & Clean-Room Lobby Templates (`resource_keys`, `lists`, `arcade_cards`, `heroes`, `lobby_templates`, `queues`)**: extracted directly from `090`, `075`, `09F`, `0A5`, `054`, `0C5`, and `0D7` assets — zero packet captures required.
+3. **StateScript Graphs, Movers, Codecs & Stock Models (`status_scripts`, `graphs`, `movers`, `codecs`, `model`)**: full 736-graph closure with 32 hero bodies, possessable alternate bodies (`0x0407` D.Va MEKA, `0x039C` RIP-Tire), persistent projectiles, 65 status/aura scripts, 7 mode rulesets, 32 stock hero skeletons & hardpoints, 41 character movers, and 327 wire codec layouts.
+4. **Skeletal Hurtboxes, Emotes, Voice & Map Environment (`enriched`, `voice`)**: multi-capsule hurtboxes (`combat_hurt_volumes.json`), emote/greeting durations & scalar tracks, localized player/combat voice catalogs, and map environment rules.
+5. **Map Placements, Collision Caches & `0x12` Navigation (`maps`, `spawners`, `junkenstein`, `collision`, `navigation`)**: all 95 maps' `.col` + `.rays.col` (190 XZ-compressed `OW174COL` v5 caches with `breakable_model_shapes`), 77 tactical volume maps (`data/navigation/*.json.gz`), 78 AI cell maps (`data/aicells/*.bin.gz`), and full Junkenstein PvE NPC/world tables.
 
 ---
 

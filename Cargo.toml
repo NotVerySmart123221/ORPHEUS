@@ -139,6 +139,8 @@ httparse = { version = "1", optional = true }
 indexmap = { version = "2", features = ["serde"] }
 mio = { version = "1.1.1", features = ["net", "os-poll"] }
 mlua = { version = "=0.11.6", default-features = false, features = ["lua54", "vendored", "send"], optional = true }
+orpheus-assets = { path = "rust/crates/assets" }
+orpheus-casc = { path = "rust/crates/casc" }
 orpheus-collision = { path = "rust/crates/collision" }
 orpheus-runtime = { path = "rust/crates/runtime" }
 orpheus-statescript = { path = "rust/crates/statescript" }

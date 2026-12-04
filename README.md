@@ -75,12 +75,11 @@ The builder also exports placements, mode filters, spawn points, and collision c
 
 ### Prerequisites
 
-Install the following once (everything works in built-in **Windows PowerShell 5.1**; PowerShell 7 is not required):
+Install the following once (everything works in built-in **Windows PowerShell 5.1**; neither Python nor the `.NET 8 SDK` is required to build or run ORPHEUS):
 
 1. **Overwatch 1.74.0.0.104319** local game folder (the folder containing `.build.info` and `_retail_\Overwatch.exe`).
-2. **Git** and **Python 3.12+**.
+2. **Git**.
 3. **Stable Rust (`>= 1.85.0`)** + **Visual Studio / x64 MSVC C++ Build Tools** and **Windows SDK**.
-4. **x64 .NET 8 SDK** (for offline CASC/DataTool extraction): `winget install Microsoft.DotNet.SDK.8`.
 
 ### Step 1 — Clone the repository (`rust` branch)
 
@@ -89,27 +88,16 @@ git clone https://github.com/leafall903/ORPHEUS.git
 cd ORPHEUS
 ```
 
-### Step 2 — Build & verify the 104319 runtime pack
+### Step 2 — Launch (automatic pure-Rust first-run runtime derivation)
 
 Replace `"C:\Games\Overwatch"` with your local Overwatch 1.74 install folder:
-
-```powershell
-python scripts/runtime.py build "C:\Games\Overwatch"
-```
-
-- Output pack: `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (cached extraction artifacts live under `%LOCALAPPDATA%\ORPHEUS\build-cache` so future rebuilds are fast; never commit game files or generated packs).
-- To re-verify an existing pack at any time: `python scripts/runtime.py check --complete` (or `--files-only` to skip compiling Rust).
-- To rebuild from the client after pulling updates, pass `--output <new-directory>`, then start the launcher with `-RuntimeDir <new-directory>`.
-- Custom paths / extra maps: pass `--inputs <dir>` or `--output <dir>`.
-
-### Step 3 — Launch the server & Overwatch 1.74 client
 
 ```powershell
 # Recommended: double-click scripts\PLAY_ORPHEUS.cmd, or run from the repo root:
 .\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
-# Or invoke the PowerShell launcher directly:
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "C:\Games\Overwatch"
+# Or derive / verify the 104319 runtime pack directly in pure Rust:
+cargo run --release --locked --bin orpheus_server -- --check-runtime-graphs --game "C:\Games\Overwatch"
 
 # Launch with the bundled ABI v2 Workshop Mod + Web 3D Viewer:
 .\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
@@ -118,13 +106,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup_and_play.ps1 -GameExe "
 .\scripts\PLAY_ORPHEUS.cmd -ServerOnly
 ```
 
-**What the launcher does automatically:**
-- Detects `%LOCALAPPDATA%\ORPHEUS\runtime-104319` and remembers your `-GameExe` path for future double-click launches.
+**What happens automatically on first run (and after updates):**
+- Pure-Rust `orpheus-casc` + `orpheus-stu` + `orpheus-assets` reads your local 104319 CASC installation directly and atomically caches the derived runtime pack at `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (or `$XDG_DATA_HOME/ORPHEUS/runtime-104319` on Linux).
+- Each derived pack records `ORPHEUS_DERIVATIONS_KEY` in `derived.txt`, so pulling new derivation logic automatically refreshes the cached pack on next launch without manual rebuild commands.
 - Compiles the release server (`target\release\orpheus_server.exe` with `inspector,lua-mods`) and builds/injects the local TLS relay (`owwfd_relay.dll`) if needed.
 - Runs `--check-runtime` preflight, starts the server on `127.0.0.1`, launches `Overwatch.exe` connected to your local server, and serves the live **Web 3D Scene Viewer** at `http://127.0.0.1:3726/`.
 - Persists your profile, settings, cosmetics, and career stats under `%LOCALAPPDATA%\ORPHEUS\state`.
 
-See the [Runtime data guide](data/README.md) for offline build-cache details and troubleshooting.
+See the [Runtime data guide](data/README.md) for pure-Rust derivation cache details and troubleshooting.
 
 ### Native server on a private LAN
 
