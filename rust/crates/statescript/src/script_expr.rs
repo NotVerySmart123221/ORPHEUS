@@ -677,6 +677,14 @@ pub(crate) fn evaluate_with_initial(
     evaluate_with_budget_and_initial(config, context, MAX_EXPRESSION_STEPS, initial)
 }
 
+pub(crate) fn evaluate_compiled_with_initial(
+    compiled: &CompiledExpr,
+    context: &mut impl Context,
+    _initial: Value,
+) -> Result<Value, EvalError> {
+    Evaluator::new(MAX_EXPRESSION_STEPS, context).evaluate_compiled(compiled, context, 0)
+}
+
 fn evaluate_with_budget_and_initial(
     config: &Json,
     context: &mut impl Context,
@@ -996,8 +1004,10 @@ fn index(object: Value, index: &Value) -> Value {
     }
 }
 
+mod compiled;
 mod evaluator;
 mod helpers;
+pub use compiled::CompiledExpr;
 pub(crate) use helpers::{entity_masks, matches_entity_masks};
 
 use evaluator::Evaluator;

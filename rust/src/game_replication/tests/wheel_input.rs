@@ -79,7 +79,7 @@ fn delayed_spray_reports_require_a_recent_owner_transmission() {
     let mut active = empty;
     active.instances.insert(
         report.instance,
-        ProjectedInstance {
+        std::sync::Arc::new(ProjectedInstance {
             graph: history["graph"].as_u64().unwrap() as u32,
             start_ms,
             parent: None,
@@ -94,7 +94,10 @@ fn delayed_spray_reports_require_a_recent_owner_transmission() {
                 },
             )]),
             events: Vec::new(),
-        },
+            revision: 0,
+            variables_revision: 0,
+            time_dependent: true,
+        }),
     );
     let chunk = script
         .stream

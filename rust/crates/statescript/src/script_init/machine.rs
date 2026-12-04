@@ -487,6 +487,7 @@ impl Machine {
                 entity,
                 now_ms: frame_start(frame),
                 revision: 1,
+                variables_revision: 1,
                 variables,
                 instances: IndexMap::new(),
                 pending_timers: IndexMap::new(),
@@ -625,6 +626,38 @@ impl Machine {
         }
         let links_changed = self.snapshot.bindings != next_bindings
             || self.snapshot.resolved_bindings != next_resolved;
+        if links_changed {
+            let mut entity_links_changed = false;
+            let mut touched_instances = HashSet::new();
+            for key in self
+                .snapshot
+                .bindings
+                .keys()
+                .chain(next_bindings.keys())
+                .chain(self.snapshot.resolved_bindings.keys())
+                .chain(next_resolved.keys())
+            {
+                let binding_diff = self.snapshot.bindings.get(key) != next_bindings.get(key);
+                let resolved_diff =
+                    self.snapshot.resolved_bindings.get(key) != next_resolved.get(key);
+                if binding_diff || resolved_diff {
+                    if key.0 == 0 {
+                        entity_links_changed = true;
+                    } else {
+                        touched_instances.insert(key.0);
+                    }
+                }
+            }
+            if entity_links_changed {
+                self.snapshot.variables_revision =
+                    self.snapshot.variables_revision.wrapping_add(1).max(1);
+            }
+            for inst_id in touched_instances {
+                if let Some(inst) = self.snapshot.instances.get_mut(&inst_id) {
+                    inst.bump_revision();
+                }
+            }
+        }
         self.snapshot.bindings = next_bindings;
         self.snapshot.resolved_bindings = next_resolved;
         if self.snapshot_dirty || links_changed {

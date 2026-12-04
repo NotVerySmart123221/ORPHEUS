@@ -282,8 +282,10 @@ impl<'a> SnapshotEncoder<'a> {
             baseline = current.clone();
             baseline.variables = ProjectedVariables::default();
             for instance in baseline.instances.values_mut() {
-                instance.variables = ProjectedVariables::default();
-                instance.states.clear();
+                let inst = std::sync::Arc::make_mut(instance);
+                inst.variables = ProjectedVariables::default();
+                inst.states.clear();
+                inst.revision = 0;
             }
             &baseline
         };
@@ -316,8 +318,10 @@ impl<'a> SnapshotEncoder<'a> {
                 instance.graph == 0x180a && instance.parent.is_some_and(|(_, raw)| raw == 45)
             });
             for instance in baseline.instances.values_mut() {
-                instance.variables = ProjectedVariables::default();
-                instance.states.clear();
+                let inst = std::sync::Arc::make_mut(instance);
+                inst.variables = ProjectedVariables::default();
+                inst.states.clear();
+                inst.revision = 0;
             }
             &baseline
         };
@@ -339,6 +343,9 @@ impl<'a> SnapshotEncoder<'a> {
             variables: ProjectedVariables::default(),
             states: BTreeMap::new(),
             events: Vec::new(),
+            revision: 0,
+            variables_revision: 0,
+            time_dependent: true,
         };
         for (raw, class) in [
             (2, "STU_691BFA55"),
@@ -425,9 +432,11 @@ impl<'a> SnapshotEncoder<'a> {
         if baseline.view == View::Owner {
             baseline.variables.bindings.clear();
             for instance in baseline.instances.values_mut() {
-                instance.variables.bindings.clear();
-                instance.states.clear();
-                instance.events.clear();
+                let inst = std::sync::Arc::make_mut(instance);
+                inst.variables.bindings.clear();
+                inst.states.clear();
+                inst.events.clear();
+                inst.revision = 0;
             }
         }
         if let Some(action) = baseline.callouts.last() {
@@ -439,8 +448,12 @@ impl<'a> SnapshotEncoder<'a> {
         let chunk = {
             let mut chunk = chunk;
             if snapshot.view == View::Owner {
-                chunk.owner_rifle_ammo_written =
-                    explicit_rifle_ammo(snapshot.instances.values().map(|i| (i, &i.variables)));
+                chunk.owner_rifle_ammo_written = explicit_rifle_ammo(
+                    snapshot
+                        .instances
+                        .values()
+                        .map(|i| (i.as_ref(), &i.variables)),
+                );
             }
             chunk
         };
@@ -539,6 +552,9 @@ impl<'a> SnapshotEncoder<'a> {
         );
         for (&id, next) in &current.instances {
             let before = base.instances.get(&id);
+            if touched.is_empty() && before.is_some_and(|b| std::sync::Arc::ptr_eq(b, next)) {
+                continue;
+            }
             if before
                 .is_some_and(|before| before.graph != next.graph || before.parent != next.parent)
             {
@@ -1019,6 +1035,8 @@ impl<'s> SnapshotDelta<'s> {
                         current: Some(instance),
                         ..Default::default()
                     });
+                let baseline = std::sync::Arc::make_mut(baseline);
+                baseline.revision = 0;
                 (&mut delta.variables, &mut baseline.variables)
             };
             wire.seed_value(variable, value.clone());
@@ -1034,17 +1052,20 @@ impl<'s> SnapshotDelta<'s> {
             let (wire, baseline) = if owner == 0 {
                 (&mut self.variables, &mut delivered.variables)
             } else {
+                let delivered_inst = std::sync::Arc::make_mut(
+                    delivered
+                        .instances
+                        .get_mut(&owner)
+                        .expect("introduced volley"),
+                );
+                delivered_inst.revision = 0;
                 (
                     &mut self
                         .instances
                         .get_mut(&owner)
                         .expect("introduced volley")
                         .variables,
-                    &mut delivered
-                        .instances
-                        .get_mut(&owner)
-                        .expect("introduced volley")
-                        .variables,
+                    &mut delivered_inst.variables,
                 )
             };
             wire.seed_value(variable, Value::Integer(ammo));

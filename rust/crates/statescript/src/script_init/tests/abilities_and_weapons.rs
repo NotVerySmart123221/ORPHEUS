@@ -3040,3 +3040,189 @@ fn fresh_press_only_button_condition_consumes_each_press_without_self_loop() {
         Some(&Value::Float(2.0))
     );
 }
+
+#[test]
+fn fresh_press_only_button_condition_does_not_swallow_press_when_downstream_gate_blocks() {
+    let mut world = EmptyWorld;
+    // State 1 waits for button 36 (fresh_press_only) AND downstream var 88 == 1.
+    // On frame 1, var 88 is still 0 (blocked); on frame 2, a 16ms timer sets var 88 = 1
+    // while button 36 is still held from frame 1. Because frame 1 did not take m_truePlug,
+    // the press must NOT have been swallowed and must fire on frame 2.
+    let g = graph(
+        902,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({
+                    "m_outPlug": plug(&[(1, "m_beginPlug"), (6, "m_beginPlug")], &[])
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptState",
+                Some(0),
+                json!({
+                    "m_transitionPlug": [plug(&[(2, "m_inPlug")], &[])],
+                }),
+            ),
+            node(
+                2,
+                "STU_7DEB522D",
+                None,
+                json!({
+                    "m_logicalButton": {"$": "STUConfigVarLogicalButton", "m_logicalButton": 36},
+                    "m_87F97379": 1,
+                    "m_00994FF0": 0,
+                    "m_122DF0CA": [0],
+                    "m_truePlug": plug(&[(3, "m_inPlug")], &[]),
+                    "m_falsePlug": plug(&[], &[]),
+                }),
+            ),
+            node(
+                3,
+                "STU_3387AB5D",
+                None,
+                json!({
+                    "m_condition": var(88, true),
+                    "m_truePlug": plug(&[(4, "m_inPlug")], &[]),
+                    "m_falsePlug": plug(&[], &[]),
+                }),
+            ),
+            node(
+                4,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var": var(77, true),
+                    "m_value": {"$": "STUConfigVarInt", "m_value": 1},
+                    "m_outPlug": plug(&[(5, "m_beginPlug")], &[]),
+                }),
+            ),
+            node(5, "STUStatescriptState", Some(1), json!({})),
+            node(
+                6,
+                "STUStatescriptStateWait",
+                Some(2),
+                json!({
+                    "m_timeout": {"$": "STUConfigVarFloat", "m_value": 0.016},
+                    "m_onFinishedPlug": plug(&[(7, "m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                7,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var": var(88, true),
+                    "m_value": {"$": "STUConfigVarInt", "m_value": 1},
+                }),
+            ),
+        ],
+        json!([1, 5, 6]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![g])),
+        42,
+        Variables::from([(88, Value::Integer(0))]),
+        vec![Root::new(1, 902)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    // Frame 1 (16ms): press button 36 while gate var 88 is still unset/falsy.
+    // Timer 6 finishes at 16ms and opens gate var 88; holding the same press into
+    // frame 2 (32ms) must now pass both nodes without requiring a second press.
+    component
+        .advance_command(
+            Command {
+                frame: 1,
+                buttons: 0x10,
+                ..Default::default()
+            },
+            &mut world,
+        )
+        .unwrap();
+    component
+        .advance_command(
+            Command {
+                frame: 2,
+                buttons: 0x10,
+                ..Default::default()
+            },
+            &mut world,
+        )
+        .unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().variables.get(&77),
+        Some(&Value::Integer(1)),
+        "button press must not be swallowed when downstream condition blocked earlier"
+    );
+}
+
+#[test]
+fn fresh_press_only_leaf_predicate_stays_true_across_repeated_polls_while_held() {
+    let mut world = EmptyWorld;
+    // Leaf STU_7DEB522D (no m_truePlug / m_falsePlug) used inside a state's transition
+    // predicate must remain true across repeated polls while held, never self-consuming.
+    let g = graph(
+        903,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug": plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptState",
+                Some(0),
+                json!({
+                    "m_transitionPlug": [plug(&[(2, "m_inPlug")], &[])],
+                }),
+            ),
+            node(
+                2,
+                "STU_7DEB522D",
+                None,
+                json!({
+                    "m_logicalButton": {"$": "STUConfigVarLogicalButton", "m_logicalButton": 36},
+                    "m_87F97379": 1,
+                    "m_00994FF0": 0,
+                    "m_122DF0CA": [0],
+                    "m_truePlug": plug(&[], &[]),
+                    "m_falsePlug": plug(&[], &[]),
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![g])),
+        42,
+        Variables::new(),
+        vec![Root::new(1, 903)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    for frame in 1..=3 {
+        component
+            .advance_command(
+                Command {
+                    frame,
+                    buttons: 0x10,
+                    ..Default::default()
+                },
+                &mut world,
+            )
+            .unwrap();
+    }
+    assert!(component.snapshot().unwrap().instances.contains_key(&1));
+}

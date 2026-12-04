@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt,
+    sync::Arc,
 };
 
 use crate::bits::{BitError, BitWriter};
@@ -60,7 +61,7 @@ pub struct ProjectedSnapshot {
     pub(super) view: View,
     pub(super) entity_exclusions: BTreeSet<u32>,
     pub(super) variables: ProjectedVariables,
-    pub(super) instances: BTreeMap<u16, ProjectedInstance>,
+    pub(super) instances: BTreeMap<u16, Arc<ProjectedInstance>>,
     pub(super) callout: u32,
     pub(super) callouts: Vec<FrameAction>,
     pub(super) emit_events: bool,
@@ -128,7 +129,7 @@ impl ProjectedSnapshot {
             .collect::<Result<_, SnapshotError>>()?;
         self.instances.insert(
             id,
-            ProjectedInstance {
+            Arc::new(ProjectedInstance {
                 graph: graph.index,
                 start_ms: 0,
                 parent,
@@ -138,18 +139,21 @@ impl ProjectedSnapshot {
                 },
                 states,
                 events: Vec::new(),
-            },
+                revision: 0,
+                variables_revision: 0,
+                time_dependent: true,
+            }),
         );
         Ok(())
     }
 
     pub(crate) fn mark_state_inactive(&mut self, instance: u16, state: u16) {
-        if let Some(state) = self
-            .instances
-            .get_mut(&instance)
-            .and_then(|instance| instance.states.get_mut(&state))
-        {
-            state.active = false;
+        if let Some(inst) = self.instances.get_mut(&instance) {
+            let inst = Arc::make_mut(inst);
+            if let Some(state) = inst.states.get_mut(&state) {
+                state.active = false;
+                inst.revision = 0;
+            }
         }
     }
 
@@ -251,12 +255,20 @@ impl ProjectedSnapshot {
         self.extend_descendants(&mut unseen);
         self.instances.retain(|id, _| !unseen.contains(id));
         for instance in self.instances.values_mut() {
-            for state in instance.states.values_mut() {
-                if state
+            if instance.states.values().any(|state| {
+                state
                     .link
                     .is_some_and(|link| unseen.contains(&link.instance))
-                {
-                    state.link = None;
+            }) {
+                let inst = Arc::make_mut(instance);
+                inst.revision = 0;
+                for state in inst.states.values_mut() {
+                    if state
+                        .link
+                        .is_some_and(|link| unseen.contains(&link.instance))
+                    {
+                        state.link = None;
+                    }
                 }
             }
         }
@@ -373,6 +385,8 @@ impl ProjectedSnapshot {
                 instance.graph == volley.event.graph && instance.parent == volley.parent
             })
         {
+            let instance = Arc::make_mut(instance);
+            instance.revision = 0;
             instance
                 .states
                 .insert(volley.event.raw_state, volley.state.clone());
@@ -510,7 +524,7 @@ pub(crate) struct FrozenVolley {
     extra_states: Vec<(u16, ProjectedState)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct ProjectedInstance {
     pub(super) graph: u32,
     pub(super) start_ms: u64,
@@ -518,6 +532,21 @@ pub(super) struct ProjectedInstance {
     pub(super) variables: ProjectedVariables,
     pub(super) states: BTreeMap<u16, ProjectedState>,
     pub(super) events: Vec<ProjectedEvent>,
+    /// Revision metadata used for O(1) `Arc<ProjectedInstance>` reuse in `project_next`.
+    pub(super) revision: u64,
+    pub(super) variables_revision: u64,
+    pub(super) time_dependent: bool,
+}
+
+impl PartialEq for ProjectedInstance {
+    fn eq(&self, other: &Self) -> bool {
+        self.graph == other.graph
+            && self.start_ms == other.start_ms
+            && self.parent == other.parent
+            && self.variables == other.variables
+            && self.states == other.states
+            && self.events == other.events
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1128,8 +1128,15 @@ fn table() -> Value {
 
 fn set_variable(snapshot: &mut Snapshot, owner: u16, variable: u32, value: Option<Value>) {
     let values = match owner {
-        0 => &mut snapshot.variables,
-        id => &mut snapshot.instances.get_mut(&id).unwrap().variables,
+        0 => {
+            snapshot.variables_revision += 1;
+            &mut snapshot.variables
+        }
+        id => {
+            let inst = snapshot.instances.get_mut(&id).unwrap();
+            inst.revision += 1;
+            &mut inst.variables
+        }
     };
     match value {
         Some(value) => values.insert(variable, value),
@@ -1404,10 +1411,7 @@ fn initial_owner_delta_matches_python_stack_bindings_and_payloads() {
     );
     let mut unbound = owner.clone();
     unbound.variables.bindings.clear();
-    unbound
-        .instances
-        .get_mut(&1)
-        .unwrap()
+    std::sync::Arc::make_mut(unbound.instances.get_mut(&1).unwrap())
         .variables
         .bindings
         .clear();
@@ -1425,7 +1429,7 @@ fn initial_owner_delta_matches_python_stack_bindings_and_payloads() {
 
 fn after_body_change(mut snapshot: ProjectedSnapshot) -> ProjectedSnapshot {
     snapshot.variables.values.swap_remove(&55);
-    let root = snapshot.instances.get_mut(&1).unwrap();
+    let root = std::sync::Arc::make_mut(snapshot.instances.get_mut(&1).unwrap());
     root.variables.values.insert(100, Value::Integer(99));
     root.variables.values.swap_remove(&200);
     root.states
@@ -2278,7 +2282,7 @@ fn wire_identity_accepts_cumulative_descriptor_repetition_and_rejects_conflict()
     fresh_after_baseline.verify(&expected, &graphs);
 
     let mut conflicting = with_child.clone();
-    conflicting.instances.get_mut(&3).unwrap().graph = 42;
+    std::sync::Arc::make_mut(conflicting.instances.get_mut(&3).unwrap()).graph = 42;
     let conflict = encoder
         .queue_delta(&mut stream, &conflicting, kind, 16)
         .unwrap()
@@ -2366,12 +2370,14 @@ fn owner_timer_replacement_preserves_signed_time_steps_and_fifo_ties() {
     let codecs = CodecTable::from_json(CODECS).unwrap();
     let encoder = SnapshotEncoder::new(&graphs, &codecs);
     let mut owner = encoder.project(&snapshot, View::Owner).unwrap();
-    owner.instances.get_mut(&1).unwrap().states.clear();
+    std::sync::Arc::make_mut(owner.instances.get_mut(&1).unwrap())
+        .states
+        .clear();
     let mut stream = BodyStream::new(ENTITY);
     let baseline = encoder.queue_full(&mut stream, &owner).unwrap();
     stream.create_arrived();
     stream.arrived(baseline.last);
-    owner.instances.get_mut(&1).unwrap().events = vec![
+    std::sync::Arc::make_mut(owner.instances.get_mut(&1).unwrap()).events = vec![
         ProjectedEvent {
             due_ms: 16000,
             raw_state: 0,
@@ -3377,4 +3383,53 @@ fn synthetic_two_instance_registered_state_link_encodes_for_owner_and_observer()
         )
         .unwrap();
     }
+}
+
+#[test]
+fn project_next_reuses_arc_for_unchanged_instances_and_reprojects_on_mutation() {
+    let graphs = GraphStore::from_json(
+        &serde_json::to_vec(&json!({
+            "version": 1,
+            "graphs": [graph(
+                0x0001,
+                vec![
+                    node(0, "STUStatescriptEntry", None, json!({
+                        "m_outPlug": {"m_links": [{"m_node": 1, "m_plug": "m_beginPlug"}]}
+                    })),
+                    node(1, "STUStatescriptState", Some(0), json!({})),
+                ],
+                json!([1]),
+                json!([0]),
+                json!([1]),
+                json!([]),
+            )],
+            "bodies": {},
+            "missing": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut snapshot = initialize(
+        &graphs,
+        ENTITY,
+        Variables::new(),
+        vec![Root::new(1, 0x0001)],
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let p1 = encoder.project(&snapshot, View::Observer).unwrap();
+    let p2 = encoder.project_next(&snapshot, &p1).unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&p1.instances[&1], &p2.instances[&1]),
+        "unchanged instance must reuse Arc<ProjectedInstance> in O(1)"
+    );
+    snapshot.instances.get_mut(&1).unwrap().revision += 1;
+    let p3 = encoder.project_next(&snapshot, &p2).unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&p2.instances[&1], &p3.instances[&1]),
+        "mutated instance revision must allocate a fresh ProjectedInstance"
+    );
 }

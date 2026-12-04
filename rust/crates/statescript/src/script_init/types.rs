@@ -511,6 +511,9 @@ impl InstanceScope {
 #[derive(Clone, Debug)]
 pub struct Instance {
     pub graph: u32,
+    /// Monotonically incremented whenever any state, variable, or link on this
+    /// instance mutates, enabling O(1) `Arc<ProjectedInstance>` reuse.
+    pub revision: u64,
     pub(super) start_ms: u64,
     pub(super) retire_after_frame: Option<u32>,
     pub(super) scope: InstanceScope,
@@ -528,6 +531,10 @@ impl Instance {
 
     pub fn is_server_only(&self) -> bool {
         self.scope.is_server_only()
+    }
+
+    pub(super) fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1).max(1);
     }
 }
 
@@ -638,6 +645,8 @@ pub struct Snapshot {
     /// Monotonically incremented whenever any projected field of the snapshot
     /// (variables, instances, states, bindings, callouts, diagnostics) mutates.
     pub revision: u64,
+    /// Monotonically incremented whenever entity-scoped variables or bindings mutate.
+    pub variables_revision: u64,
     pub variables: Variables,
     pub instances: IndexMap<u16, Instance>,
     /// Pending state timers and finishes in their per-instance execution order.

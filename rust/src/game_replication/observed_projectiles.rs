@@ -517,7 +517,7 @@ mod tests {
             variables: Default::default(),
             instances: BTreeMap::from([(
                 input.instance,
-                ProjectedInstance {
+                std::sync::Arc::new(ProjectedInstance {
                     graph: input.graph,
                     start_ms,
                     parent: None,
@@ -538,7 +538,10 @@ mod tests {
                         },
                     )]),
                     events: Vec::new(),
-                },
+                    revision: 0,
+                    variables_revision: 0,
+                    time_dependent: true,
+                }),
             )]),
             callout: 0,
             callouts: Vec::new(),
@@ -646,10 +649,7 @@ mod tests {
             .unwrap();
         assert!(!original.has_volley(&volley));
         assert!(newer.freeze_volley(event, Vec::new()).is_none());
-        original
-            .instances
-            .get_mut(&input.instance)
-            .unwrap()
+        std::sync::Arc::make_mut(original.instances.get_mut(&input.instance).unwrap())
             .variables
             .values
             .insert(variable.id, firing);
@@ -662,11 +662,9 @@ mod tests {
             above: true,
         };
         let attach_binding = |snapshot: &mut ProjectedSnapshot| {
-            let variables = &mut snapshot
-                .instances
-                .get_mut(&input.instance)
-                .unwrap()
-                .variables;
+            let variables =
+                &mut std::sync::Arc::make_mut(snapshot.instances.get_mut(&input.instance).unwrap())
+                    .variables;
             variables
                 .values
                 .entry(variable.id)
@@ -904,9 +902,7 @@ mod tests {
         let volley = snap
             .freeze_volley(event, vec![(var, Value::Bool(true))])
             .unwrap();
-        snap.instances
-            .get_mut(&input.instance)
-            .unwrap()
+        std::sync::Arc::make_mut(snap.instances.get_mut(&input.instance).unwrap())
             .variables
             .values
             .insert(var.id, Value::Bool(true));
@@ -996,9 +992,7 @@ mod tests {
         let volley = snap
             .freeze_volley(event, vec![(var, Value::Bool(true))])
             .unwrap();
-        snap.instances
-            .get_mut(&input.instance)
-            .unwrap()
+        std::sync::Arc::make_mut(snap.instances.get_mut(&input.instance).unwrap())
             .variables
             .values
             .insert(var.id, Value::Bool(true));

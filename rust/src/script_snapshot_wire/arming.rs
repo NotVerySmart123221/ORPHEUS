@@ -260,14 +260,17 @@ impl ArmingEffects {
                     .collect();
                 (
                     (i + 1) as u16,
-                    ProjectedInstance {
+                    std::sync::Arc::new(ProjectedInstance {
                         graph: *graph,
                         start_ms: 0,
                         parent: None,
                         variables: ProjectedVariables::default(),
                         states,
                         events: Vec::new(),
-                    },
+                        revision: 0,
+                        variables_revision: 0,
+                        time_dependent: true,
+                    }),
                 )
             })
             .collect();

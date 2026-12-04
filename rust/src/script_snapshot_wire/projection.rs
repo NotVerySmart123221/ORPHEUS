@@ -1,6 +1,9 @@
 //! Project initialized statescript snapshots and pack state payloads.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::script_codecs::{Codec, PayloadError, StatePayload};
 use crate::script_graph::{Graph, Node};
@@ -19,11 +22,11 @@ impl<'a> SnapshotEncoder<'a> {
         snapshot: &Snapshot,
         view: View,
     ) -> Result<ProjectedSnapshot, SnapshotError> {
-        self.project_with_exclusions(snapshot, view, None, None)
+        self.project_with_exclusions(snapshot, view, None, None, None)
     }
 
-    /// A later projection keeps the initial graph tree's entity exclusions.
-    /// Per-instance exclusions still follow each instance's own definition.
+    /// A later projection keeps the initial graph tree's entity exclusions and
+    /// reuses unchanged `Arc<ProjectedInstance>` entries in O(1) by instance revision.
     pub fn project_next(
         &self,
         snapshot: &Snapshot,
@@ -37,6 +40,7 @@ impl<'a> SnapshotEncoder<'a> {
             baseline.view,
             Some(&baseline.entity_exclusions),
             None,
+            Some(&baseline.instances),
         )
     }
 
@@ -46,6 +50,7 @@ impl<'a> SnapshotEncoder<'a> {
         view: View,
         frozen: Option<&BTreeSet<u32>>,
         only_instance: Option<u16>,
+        reuse: Option<&BTreeMap<u16, Arc<ProjectedInstance>>>,
     ) -> Result<ProjectedSnapshot, SnapshotError> {
         let relevant = |diagnostic: &&crate::script_init::Diagnostic| {
             !diagnostic.server_only
@@ -76,6 +81,24 @@ impl<'a> SnapshotEncoder<'a> {
         for (&id, instance) in &snapshot.instances {
             if instance.is_server_only() || only_instance.is_some_and(|only| id != only) {
                 continue;
+            }
+            if frozen.is_some() {
+                if let Some(prev) = reuse.and_then(|map| map.get(&id)) {
+                    let timers_empty = snapshot.pending_timers.get(&id).is_none_or(Vec::is_empty);
+                    if !prev.time_dependent
+                        && prev.revision != 0
+                        && prev.revision == instance.revision
+                        && prev.variables_revision == snapshot.variables_revision
+                        && prev.graph == instance.graph
+                        && prev.parent == instance.parent
+                        && prev.start_ms == instance.started_at_ms()
+                        && prev.events.is_empty()
+                        && timers_empty
+                    {
+                        instances.insert(id, Arc::clone(prev));
+                        continue;
+                    }
+                }
             }
             let graph = self.graph(id, instance.graph)?;
             let exclusions: BTreeSet<u32> = graph.server_only_variables().collect();
@@ -177,20 +200,36 @@ impl<'a> SnapshotEncoder<'a> {
                     },
                 );
             }
+            let events = if view == View::Owner {
+                self.project_timers(snapshot, id, graph)?
+            } else {
+                Vec::new()
+            };
+            let time_dependent = !events.is_empty()
+                || instance.states.values().any(|state| {
+                    state.active
+                        && matches!(
+                            state.kind,
+                            StateKind::Wait
+                                | StateKind::DelayedSwitch { .. }
+                                | StateKind::ChaseVar
+                                | StateKind::Ability { .. }
+                                | StateKind::Registered { next: Some(_) }
+                        )
+                });
             instances.insert(
                 id,
-                ProjectedInstance {
+                Arc::new(ProjectedInstance {
                     graph: instance.graph,
                     start_ms: instance.started_at_ms(),
                     parent: instance.parent,
                     variables,
                     states,
-                    events: if view == View::Owner {
-                        self.project_timers(snapshot, id, graph)?
-                    } else {
-                        Vec::new()
-                    },
-                },
+                    events,
+                    revision: instance.revision,
+                    variables_revision: snapshot.variables_revision,
+                    time_dependent,
+                }),
             );
         }
         if frozen.is_none() && owner_syncs_health && !server_only_health {
@@ -393,7 +432,7 @@ impl<'a> SnapshotEncoder<'a> {
         }) else {
             return Ok(None);
         };
-        self.project_with_exclusions(snapshot, View::Observer, None, Some(id))
+        self.project_with_exclusions(snapshot, View::Observer, None, Some(id), None)
             .map(Some)
     }
 
@@ -508,14 +547,17 @@ impl<'a> SnapshotEncoder<'a> {
             }
             instances.insert(
                 id,
-                ProjectedInstance {
+                Arc::new(ProjectedInstance {
                     graph: instance.graph,
                     start_ms: instance.started_at_ms(),
                     parent,
                     variables,
                     states,
                     events: Vec::new(),
-                },
+                    revision: 0,
+                    variables_revision: 0,
+                    time_dependent: true,
+                }),
             );
         }
         let excluded = snapshot
