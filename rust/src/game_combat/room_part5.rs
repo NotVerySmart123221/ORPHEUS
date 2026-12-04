@@ -57,6 +57,7 @@ impl RoomSimulation {
         self.active_duplicates.clear();
         self.pending_duplicate_reverts.clear();
         self.self_destruct_bombs.clear();
+        self.workshop_state = workshop_bridge::RoomWorkshopState::default();
         #[cfg(feature = "lua-mods")]
         {
             self.mod_host = None;

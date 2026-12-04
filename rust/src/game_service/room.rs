@@ -1312,6 +1312,19 @@ impl Room {
                         viewer.entity
                     );
                 }
+                #[cfg(feature = "lua-mods")]
+                if let Err(error) = peer.world.advance_mod_skin_override(
+                    &mut world.scene,
+                    &viewer,
+                    tick,
+                    player.quanta(),
+                    now,
+                ) {
+                    eprintln!(
+                        "player {:08X} mod skin override rejected: {error}",
+                        viewer.entity
+                    );
+                }
             }
         }
         Ok(RoomUpdates {

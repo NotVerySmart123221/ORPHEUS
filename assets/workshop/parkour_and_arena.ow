@@ -1,0 +1,68 @@
+// ORPHEUS Layer 2 Native OW1 Workshop Example: Parkour Jump Boost + Vampiric Arena
+// Launch with: orpheus play --workshop-script assets/workshop/parkour_and_arena.ow
+// Can be combined with Layer 3 Lua Super-Mods (--mod-script) with zero conflict.
+
+variables
+{
+    global:
+        0: TotalBoosts
+    player:
+        0: JumpCount
+}
+
+rule("Initialize Workshop Arena")
+{
+    event
+    {
+        Ongoing - Global;
+    }
+
+    actions
+    {
+        Set Global Variable(TotalBoosts, 0);
+        Small Message(Null, Custom String("OW1 Workshop Arena Ready"));
+    }
+}
+
+rule("Grounded Jump Pad Boost")
+{
+    event
+    {
+        Ongoing - Each Player;
+        All;
+        All;
+    }
+
+    conditions
+    {
+        Is Button Held(Event Player, Button(Jump)) == True;
+        Is On Ground(Event Player) == True;
+    }
+
+    actions
+    {
+        Modify Player Variable(Event Player, JumpCount, Add, 1);
+        Modify Global Variable(TotalBoosts, Add, 1);
+        Apply Impulse(Event Player, Vector(0, 1, 0), 12, To World, Cancel Contrary Motion);
+    }
+}
+
+rule("Vampiric Combat Lifesteal")
+{
+    event
+    {
+        Player Dealt Damage;
+        All;
+        All;
+    }
+
+    conditions
+    {
+        Event Damage >= 10;
+    }
+
+    actions
+    {
+        Heal(Attacker, Attacker, Event Damage * 0.25);
+    }
+}

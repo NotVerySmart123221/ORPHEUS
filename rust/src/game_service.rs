@@ -178,6 +178,10 @@ enum Request {
         recorder: CareerRecorder,
         reply: mpsc::SyncSender<()>,
     },
+    SetWorkshopProgram {
+        program: Arc<orpheus_workshop::WorkshopProgram>,
+        reply: mpsc::SyncSender<()>,
+    },
     #[cfg(feature = "lua-mods")]
     SetModHost {
         host: Arc<std::sync::Mutex<crate::mod_script::ModHost>>,
@@ -494,6 +498,13 @@ impl GameService {
 
     pub fn set_career_recorder(&self, recorder: CareerRecorder) -> io::Result<()> {
         self.request(|reply| Request::SetCareerRecorder { recorder, reply })
+    }
+
+    pub fn set_workshop_program(
+        &self,
+        program: Arc<orpheus_workshop::WorkshopProgram>,
+    ) -> io::Result<()> {
+        self.request(|reply| Request::SetWorkshopProgram { program, reply })
     }
 
     #[cfg(feature = "lua-mods")]

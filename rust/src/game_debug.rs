@@ -119,6 +119,10 @@ pub(crate) struct Room {
     pub scripts: Vec<EntityScriptSnapshot>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub scripts_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workshop: Option<orpheus_workshop::WorkshopStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lua_mods: Vec<String>,
 }
 
 #[cfg(any(test, feature = "inspector"))]

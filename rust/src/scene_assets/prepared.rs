@@ -325,7 +325,6 @@ impl PreparedScene {
         &self.heroes
     }
 
-    #[cfg(feature = "lua-mods")]
     pub(crate) fn heroes_arc(&self) -> Arc<HeroCatalog> {
         Arc::clone(&self.heroes)
     }

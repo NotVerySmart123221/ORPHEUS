@@ -222,6 +222,9 @@ fn parse_server_options(
                 }
                 opts.config.ai_script = Some(PathBuf::from(value));
             }
+            Some("--workshop-script") => {
+                opts.config.workshop_script = Some(PathBuf::from(value));
+            }
             Some("--mod-script") => {
                 if !cfg!(feature = "lua-mods") {
                     return Err(usage_error(
@@ -229,7 +232,11 @@ fn parse_server_options(
                         usage,
                     ));
                 }
-                opts.config.mod_script = Some(PathBuf::from(value));
+                let path = PathBuf::from(value);
+                if opts.config.mod_script.is_none() {
+                    opts.config.mod_script = Some(path.clone());
+                }
+                opts.config.mod_scripts.push(path);
             }
             _ => return Err(usage_error("unknown option", usage)),
         }

@@ -117,13 +117,20 @@ fn run() -> io::Result<()> {
                 }
                 config.ai_script = Some(PathBuf::from(value));
             }
+            Some("--workshop-script") => {
+                config.workshop_script = Some(PathBuf::from(value));
+            }
             Some("--mod-script") => {
                 if !cfg!(feature = "lua-mods") {
                     return Err(usage_error(
                         "--mod-script requires a build with --features lua-mods",
                     ));
                 }
-                config.mod_script = Some(PathBuf::from(value));
+                let path = PathBuf::from(value);
+                if config.mod_script.is_none() {
+                    config.mod_script = Some(path.clone());
+                }
+                config.mod_scripts.push(path);
             }
             _ => return Err(usage_error("unknown option")),
         }

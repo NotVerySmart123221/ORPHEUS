@@ -9,12 +9,14 @@ members = [
     "rust/crates/golden-trace",
     "rust/crates/launcher",
     "rust/crates/lobby",
+    "rust/crates/lua-mod",
     "rust/crates/physics",
     "rust/crates/runtime",
     "rust/crates/sim",
     "rust/crates/statescript",
     "rust/crates/stu",
     "rust/crates/wire",
+    "rust/crates/workshop",
 ]
 default-members = [
     ".",
@@ -27,12 +29,14 @@ default-members = [
     "rust/crates/golden-trace",
     "rust/crates/launcher",
     "rust/crates/lobby",
+    "rust/crates/lua-mod",
     "rust/crates/physics",
     "rust/crates/runtime",
     "rust/crates/sim",
     "rust/crates/statescript",
     "rust/crates/stu",
     "rust/crates/wire",
+    "rust/crates/workshop",
 ]
 resolver = "3"
 
@@ -147,7 +151,7 @@ orpheus-physics = { path = "rust/crates/physics", features = ["inspector"] }
 
 [features]
 default = []
-lua-mods = ["dep:mlua", "orpheus-physics/lua-mods"]
+lua-mods = ["dep:mlua", "dep:orpheus-lua-mod", "orpheus-physics/lua-mods"]
 lua-debug = ["lua-mods"]
 inspector = ["dep:httparse", "orpheus-statescript/node-observations", "orpheus-physics/inspector"]
 script-coverage = ["inspector", "orpheus-statescript/extended-node-observations"]
@@ -170,11 +174,13 @@ orpheus-content = { path = "rust/crates/content" }
 orpheus-core = { path = "rust/crates/core" }
 orpheus-launcher = { path = "rust/crates/launcher" }
 orpheus-lobby = { path = "rust/crates/lobby" }
+orpheus-lua-mod = { path = "rust/crates/lua-mod", optional = true }
 orpheus-physics = { path = "rust/crates/physics" }
 orpheus-runtime = { path = "rust/crates/runtime" }
 orpheus-sim = { path = "rust/crates/sim" }
 orpheus-statescript = { path = "rust/crates/statescript" }
 orpheus-wire = { path = "rust/crates/wire" }
+orpheus-workshop = { path = "rust/crates/workshop" }
 prost = "0.14"
 prost-reflect = "0.16"
 serde = { version = "1", features = ["derive"] }

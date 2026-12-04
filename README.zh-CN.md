@@ -38,29 +38,27 @@ cargo run --locked --features inspector,lua-mods --bin orpheus_server -- --data-
 
 ---
 
-## Lua 5.4 Mod 与地图工坊系统
+## 三层零冲突扩展体系：原生 OW1 创意工坊 + Lua 5.4 Super-Mod（ABI v3）
 
-使用 `--features lua-mods`（或 `inspector,lua-mods`）编译并传入 `--mod-script <file.lua>`，即可在**每房间独立隔离的沙盒 Lua 5.4 虚拟机**（`StdLib::NONE`、512 KiB 内存上限、每次钩子 16,384 条指令预算、零文件/系统/网络权限、单钩子故障自动熔断，支持控制台 `reload` 原子回滚热重载）中编写自定义玩法与地图工坊脚本。完整接口文档见 **[docs/LUA_MOD_API.md](docs/LUA_MOD_API.md)**。
+ORPHEUS 采用严格确定性的**三层分层扩展架构**，让原版模式、原生守望先锋 1 创意工坊与凌驾其上的高权限 Lua 5.4 Super-Mod 同开零冲突：
 
-- **全局房间规则（Rules）：** `damage_scale`、`healing_scale`、`gravity_scale`、`speed_scale`、`ult_charge_scale`、`cooldown_scale`、`time_scale`（慢动作/加速）、`friendly_fire`
-- **12 个生命周期与战斗钩子：** `on_room_start`、`on_player_join`、`on_player_leave`、`on_player_spawn`、`on_hero_switch`、`on_damage`、`on_heal`、`on_kill`、`on_button`、`on_emote`、`on_chat`、`on_tick`
-- **20+ 原生动作与空间查询：** 支持 `set_hero`（实时切换英雄）、`spawn_bot` / `despawn_bot` / `set_bot_ai`（动态生成与控制机器人）、`spawn_projectile`（发射自定义弹道）、`set_status` / `clear_status`（眩晕、睡眠、冰冻、禁疗、黑客入侵、无敌、免控）、`apply_impulse` / `teleport` / `set_facing`、`set_ult_charge` / `reset_cooldowns`、`play_emote` / `play_voiceline` / `place_spray`，以及 `world.raycast`、`world.players_in_radius` 和 `vec3` 向量库
-- **内置工坊 Mod 示例：**
-  - [`rust/scripts/mods/dance_party_workshop.lua`](rust/scripts/mods/dance_party_workshop.lua) — ABI v2 全功能工坊演示（支持聊天指令 `!danceall`、`!hero`、`!bot`、`!fireball`、`!slowmo`、`!grav`、`!ult`、`!tp`、`!stun` 等）
-  - [`rust/scripts/mods/low_gravity_arena.lua`](rust/scripts/mods/low_gravity_arena.lua) — 低重力竞技场（跳跃/近战冲击波与连杀反馈）
-  - [`rust/scripts/mods/headshot_only_practice.lua`](rust/scripts/mods/headshot_only_practice.lua) — 爆头专练模式（非爆头免伤 + 暴击吸血）
+1. **Layer 1 — 纯数据 ECS 与 104319 原版 StateScript**（`orpheus-sim`、`orpheus-statescript`）：每房间独立工作线程 + Windows 1ms 定时器守卫 + 载荷即刻裸 ACK 的 62.5 Hz 权威模拟。
+2. **Layer 2 — 原生 OW1 创意工坊引擎（`--workshop-script <file.ow>`，`orpheus-workshop`）**：直接解析执行守望先锋 1 原生工坊规则语法（`settings`、`variables`、`rule`、`Ongoing - Global`、`Ongoing - Each Player`、`Player Dealt/Took Damage`、`Wait`、`Abort If`、`Apply Impulse`、`Heal` 等），示例见 [`assets/workshop/parkour_and_arena.ow`](assets/workshop/parkour_and_arena.ow)。
+3. **Layer 3 — 凌驾于游戏与原生工坊之上的 Lua 5.4 Super-Mod 叠加层（可重复 `--mod-script <file.lua>`，`orpheus-lua-mod` ABI v3）**：使用 `--features lua-mods`（或 `inspector,lua-mods`）编译，支持同时叠加多个独立沙盒 Lua 5.4 虚拟机（每 Mod 512 KiB 内存上限、16,384 指令预算、零文件/系统/网络权限、控制台 `reload` 原子热重载）。ABI v3 新增**局内实时自定义皮肤与金色武器覆写**（`set_skin`、`set_weapon_skin`、`clear_skin_override`）以及**按键边沿监听一键大招/瞬发技能**（`on_button`、`trigger_ultimate`、`trigger_ability`），同时 100% 向下兼容 ABI v1/v2。完整接口文档见 **[docs/LUA_MOD_API.md](docs/LUA_MOD_API.md)**。
 
-```lua
-return {
-    abi = 2,
-    info = { name = "Headshot-Only Practice", version = "1.0.0", author = "ORPHEUS" },
-    rules = { cooldown_scale = 0.5, gravity_scale = 0.85 },
-    on_damage = function(ctx, event, world)
-        if not event.headshot and not event.melee then
-            return { damage = 0.0, actions = {} }
-        end
-    end,
-}
+- **内置 ABI v3 Super-Mod 与原生 OW1 创意工坊示例：**
+  - [`assets/workshop/parkour_and_arena.ow`](assets/workshop/parkour_and_arena.ow) — Layer 2 原生 OW1 创意工坊示例（跳板冲量 + 攻击吸血）
+  - [`assets/mods/custom_skins.lua`](assets/mods/custom_skins.lua) — Layer 3 ABI v3 自定义皮肤与金武覆写（`!skin <0xGUID>`、`!gold on|off`、`!clearskin`）
+  - [`assets/mods/one_key_ultimate.lua`](assets/mods/one_key_ultimate.lua) — Layer 3 ABI v3 一键大招（按互动键 `F` 或发送 `!ult` 瞬间满能量并释放大招）
+  - [`rust/scripts/mods/dance_party_workshop.lua`](rust/scripts/mods/dance_party_workshop.lua) — ABI v2 全功能演示（`!danceall`、`!hero`、`!bot`、`!fireball`、`!slowmo`、`!grav`、`!ult`、`!tp`、`!stun`）
+  - [`rust/scripts/mods/low_gravity_arena.lua`](rust/scripts/mods/low_gravity_arena.lua) / [`rust/scripts/mods/headshot_only_practice.lua`](rust/scripts/mods/headshot_only_practice.lua)
+
+```powershell
+# 原生 OW1 创意工坊 + 多个 Lua 5.4 Super-Mod 同开（零冲突）：
+cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- play `
+  --workshop-script assets/workshop/parkour_and_arena.ow `
+  --mod-script assets/mods/custom_skins.lua `
+  --mod-script assets/mods/one_key_ultimate.lua
 ```
 
 对局过程中在服务端终端输入 `reload` + 回车，即可在不重启服务端与客户端的情况下实时热更新 Mod 脚本。

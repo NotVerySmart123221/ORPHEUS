@@ -30,7 +30,8 @@ use crate::{
     game_replication::BodyId,
     mod_script::{
         ModAction, ModDamageEvent, ModHealEvent, ModHeroInfo, ModHost, ModKillEvent,
-        ModPlayerSnapshot, ModRaycastHit, ModRoomContext, ModRules, ModScript, ModWorldView,
+        ModPlayerSnapshot, ModRaycastHit, ModRoomContext, ModRules, ModScript, ModSkinTarget,
+        ModWorldView,
     },
     mover::VelocityChange,
     room_primitives::INTERACT_BUTTON_BIT,
@@ -164,13 +165,36 @@ impl ModWorldView for RoomModWorldView {
     }
 }
 
+/// Active Layer 3 Lua Super-Mod skin / golden-weapon override for one entity.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ModSkinOverride {
+    pub(crate) skin_guid: Option<u64>,
+    pub(crate) golden: Option<bool>,
+}
+
+fn compose_mod_rules(scripts: &[ModScript]) -> ModRules {
+    let mut rules = ModRules::default();
+    for script in scripts {
+        let r = script.rules();
+        rules.damage_scale *= r.damage_scale;
+        rules.healing_scale *= r.healing_scale;
+        rules.gravity_scale *= r.gravity_scale;
+        rules.speed_scale *= r.speed_scale;
+        rules.ult_charge_scale *= r.ult_charge_scale;
+        rules.cooldown_scale *= r.cooldown_scale;
+        rules.time_scale *= r.time_scale;
+        rules.friendly_fire |= r.friendly_fire;
+    }
+    rules
+}
+
 #[derive(Default)]
 pub(super) struct RoomModState {
     pub(super) map_guid: u64,
     pub(super) mode_guid: u64,
     pub(super) last_generation: u64,
     pub(super) started_generation: u64,
-    pub(super) room_script: Option<ModScript>,
+    pub(super) room_scripts: Vec<ModScript>,
     pub(super) active_rules: ModRules,
     pub(super) heroes: Option<Arc<HeroCatalog>>,
     pub(super) rays: Option<Arc<CollisionScene>>,
@@ -182,6 +206,8 @@ pub(super) struct RoomModState {
     pub(super) bot_ai_modes: HashMap<u32, BotModAi>,
     pub(super) spawned_mod_bots: Vec<u32>,
     pub(super) pending_hero_switches: HashMap<u32, u64>,
+    pub(super) skin_overrides: HashMap<u32, ModSkinOverride>,
+    pub(super) pending_skin_updates: HashMap<u32, Option<ModSkinOverride>>,
     pub(super) pending_chat_replies: VecDeque<String>,
     pub(super) broadcast_log: Vec<String>,
     pub(super) fault_counts: HashMap<&'static str, u32>,
@@ -200,7 +226,7 @@ impl RoomSimulation {
         let instantiated = host
             .lock()
             .ok()
-            .and_then(|guard| guard.instantiate_for_room().ok());
+            .and_then(|guard| guard.instantiate_stack_for_room().ok());
         self.mod_host = Some(host);
         self.mod_state.map_guid = map_guid;
         self.mod_state.mode_guid = mode_guid;
@@ -213,15 +239,57 @@ impl RoomSimulation {
         self.mod_state.actor_healing_scales.clear();
         self.mod_state.bot_ai_modes.clear();
         self.mod_state.pending_hero_switches.clear();
+        self.mod_state.skin_overrides.clear();
+        self.mod_state.pending_skin_updates.clear();
         self.mod_state.fault_counts.clear();
-        if let Some((_, script)) = instantiated {
-            self.mod_state.active_rules = script.rules();
-            self.mod_state.room_script = Some(script);
+        if let Some((_, scripts)) = instantiated {
+            self.mod_state.active_rules = compose_mod_rules(&scripts);
+            self.mod_state.room_scripts = scripts;
         } else {
             self.mod_state.active_rules = ModRules::default();
-            self.mod_state.room_script = None;
+            self.mod_state.room_scripts.clear();
         }
         self.sync_player_mod_state();
+    }
+
+    pub(crate) fn take_mod_skin_update(&mut self, owner: u32) -> Option<Option<ModSkinOverride>> {
+        self.mod_state.pending_skin_updates.remove(&owner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mod_skin_override(&self, owner: u32) -> Option<ModSkinOverride> {
+        self.mod_state.skin_overrides.get(&owner).copied()
+    }
+
+    pub(crate) fn take_mod_injected_buttons(&mut self, owner: u32) -> u32 {
+        let Some(ecs) = self.resolve_mod_player_ecs(owner) else {
+            return 0;
+        };
+        self.world
+            .get_mut::<PlayerBodyState>(ecs)
+            .map_or(0, |mut state| {
+                std::mem::take(&mut state.pending_mod_buttons)
+            })
+    }
+
+    #[cfg_attr(not(any(test, feature = "inspector")), allow(dead_code))]
+    pub(crate) fn mod_stack_status(&self) -> Vec<String> {
+        self.mod_state
+            .room_scripts
+            .iter()
+            .map(|s| format!("{} (abi v{})", s.info().name, s.abi_version()))
+            .collect()
+    }
+
+    fn resolve_mod_player_ecs(&self, wire_or_owner: u32) -> Option<bevy_ecs::entity::Entity> {
+        self.players_by_wire
+            .get(&wire_or_owner)
+            .copied()
+            .or_else(|| {
+                self.players_by_owner
+                    .get(&wire_or_owner)
+                    .and_then(|h| self.players_by_wire.get(&h.id.entity).copied())
+            })
     }
 
     pub(crate) fn set_mod_world_assets(
@@ -436,11 +504,11 @@ impl RoomSimulation {
     fn sync_room_vm_generation(&mut self) -> Option<(u64, bool)> {
         let host = self.mod_host.as_ref().map(Arc::clone)?;
         let current_gen = host.lock().ok()?.generation();
-        if current_gen != self.mod_state.last_generation || self.mod_state.room_script.is_none() {
-            let (gen_id, script) = host.lock().ok()?.instantiate_for_room().ok()?;
+        if current_gen != self.mod_state.last_generation || self.mod_state.room_scripts.is_empty() {
+            let (gen_id, scripts) = host.lock().ok()?.instantiate_stack_for_room().ok()?;
             self.mod_state.last_generation = gen_id;
-            self.mod_state.active_rules = script.rules();
-            self.mod_state.room_script = Some(script);
+            self.mod_state.active_rules = compose_mod_rules(&scripts);
+            self.mod_state.room_scripts = scripts;
             self.mod_state.player_gravity_overrides.clear();
             self.mod_state.player_speed_overrides.clear();
             self.mod_state.actor_damage_scales.clear();
@@ -470,19 +538,35 @@ impl RoomSimulation {
         self.mod_state.fault_counts.get(hook).copied().unwrap_or(0) >= MAX_FAULTS_PER_HOOK
     }
 
-    fn with_room_script<R>(
+    fn with_room_script(
         &mut self,
-        f: impl FnOnce(&ModScript, &mut RoomSimulation) -> R,
-    ) -> Option<R> {
-        if self.mod_state.in_mod_callback {
+        mut f: impl FnMut(
+            &ModScript,
+            &mut RoomSimulation,
+        ) -> Result<Vec<ModAction>, crate::mod_script::ModScriptError>,
+    ) -> Option<Result<Vec<ModAction>, crate::mod_script::ModScriptError>> {
+        if self.mod_state.in_mod_callback || self.mod_state.room_scripts.is_empty() {
             return None;
         }
-        let script = self.mod_state.room_script.take()?;
+        let scripts = std::mem::take(&mut self.mod_state.room_scripts);
         self.mod_state.in_mod_callback = true;
-        let out = f(&script, self);
+        let mut combined = Vec::new();
+        let mut first_err = None;
+        for script in &scripts {
+            match f(script, self) {
+                Ok(actions) => combined.extend(actions),
+                Err(err) if first_err.is_none() => first_err = Some(err),
+                Err(_) => {}
+            }
+        }
         self.mod_state.in_mod_callback = false;
-        self.mod_state.room_script = Some(script);
-        Some(out)
+        self.mod_state.room_scripts = scripts;
+        if let Some(err) = first_err {
+            if combined.is_empty() {
+                return Some(Err(err));
+            }
+        }
+        Some(Ok(combined))
     }
 
     pub(super) fn mod_on_player_spawn(&mut self, id: BodyId, tick: u32) {
@@ -602,36 +686,46 @@ impl RoomSimulation {
         if self.hook_silenced("on_damage")
             || !self
                 .mod_state
-                .room_script
-                .as_ref()
-                .is_some_and(ModScript::has_on_damage)
+                .room_scripts
+                .iter()
+                .any(ModScript::has_on_damage)
         {
             return scaled;
         }
-        let (ctx, world_view) = self.build_mod_context_and_world(tick, now, Some(attacker));
-        let event = ModDamageEvent {
-            attacker,
-            victim,
-            damage: scaled,
-            headshot,
-            melee,
-            ability_slot,
-        };
-        let outcome = self
-            .with_room_script(|script, _| script.on_damage_with_world(&ctx, &event, &world_view));
-        match outcome {
-            Some(Ok(result)) => {
-                if !result.actions.is_empty() {
-                    self.apply_mod_actions(result.actions, tick, now);
-                }
-                result.damage
-            }
-            Some(Err(error)) => {
-                self.log_mod_fault(gen_id, "on_damage", error);
-                scaled
-            }
-            None => scaled,
+        if self.mod_state.in_mod_callback {
+            return scaled;
         }
+        let (ctx, world_view) = self.build_mod_context_and_world(tick, now, Some(attacker));
+        let mut current_damage = scaled;
+        let mut all_actions = Vec::new();
+        let scripts = std::mem::take(&mut self.mod_state.room_scripts);
+        self.mod_state.in_mod_callback = true;
+        for script in &scripts {
+            if !script.has_on_damage() {
+                continue;
+            }
+            let event = ModDamageEvent {
+                attacker,
+                victim,
+                damage: current_damage,
+                headshot,
+                melee,
+                ability_slot,
+            };
+            match script.on_damage_with_world(&ctx, &event, &world_view) {
+                Ok(result) => {
+                    current_damage = result.damage;
+                    all_actions.extend(result.actions);
+                }
+                Err(error) => self.log_mod_fault(gen_id, "on_damage", error),
+            }
+        }
+        self.mod_state.in_mod_callback = false;
+        self.mod_state.room_scripts = scripts;
+        if !all_actions.is_empty() {
+            self.apply_mod_actions(all_actions, tick, now);
+        }
+        current_damage
     }
 
     pub(super) fn mod_on_heal(
@@ -651,9 +745,9 @@ impl RoomSimulation {
         if self.hook_silenced("on_heal")
             || !self
                 .mod_state
-                .room_script
-                .as_ref()
-                .is_some_and(ModScript::has_on_heal)
+                .room_scripts
+                .iter()
+                .any(ModScript::has_on_heal)
         {
             return;
         }
@@ -831,9 +925,9 @@ impl RoomSimulation {
         if !self.hook_silenced("on_tick")
             && self
                 .mod_state
-                .room_script
-                .as_ref()
-                .is_some_and(ModScript::has_on_tick)
+                .room_scripts
+                .iter()
+                .any(ModScript::has_on_tick)
         {
             let dt = TICK_PERIOD.as_secs_f64() * self.mod_state.active_rules.time_scale;
             let (ctx, world_view) = self.build_mod_context_and_world(tick, now, None);
@@ -1427,10 +1521,97 @@ impl RoomSimulation {
                     }
                 }
                 ModAction::ResetCooldowns { entity } => {
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             if let Some(rt) = state.runtime.as_deref_mut() {
                                 let _ = rt.reset_all_cooldowns();
+                            }
+                        }
+                    }
+                }
+                ModAction::SetSkin { entity, skin } => {
+                    let resolved_guid = match skin {
+                        ModSkinTarget::Guid(g) => g,
+                        ModSkinTarget::Name(ref name) if name.eq_ignore_ascii_case("default") => 0,
+                        ModSkinTarget::Name(ref name) => {
+                            crate::accounts::parse_guid(name).unwrap_or(0)
+                        }
+                    };
+                    if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
+                        if let Some(owner) = self
+                            .world
+                            .get::<PlayerBodyState>(ecs_entity)
+                            .map(|s| s.owner)
+                        {
+                            let entry = self.mod_state.skin_overrides.entry(owner).or_default();
+                            entry.skin_guid = Some(resolved_guid);
+                            let snapshot = *entry;
+                            self.mod_state
+                                .pending_skin_updates
+                                .insert(owner, Some(snapshot));
+                        }
+                    }
+                }
+                ModAction::SetWeaponSkin { entity, golden } => {
+                    if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
+                        if let Some(owner) = self
+                            .world
+                            .get::<PlayerBodyState>(ecs_entity)
+                            .map(|s| s.owner)
+                        {
+                            let entry = self.mod_state.skin_overrides.entry(owner).or_default();
+                            entry.golden = Some(golden);
+                            let snapshot = *entry;
+                            self.mod_state
+                                .pending_skin_updates
+                                .insert(owner, Some(snapshot));
+                        }
+                    }
+                }
+                ModAction::ClearSkinOverride { entity } => {
+                    if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
+                        if let Some(owner) = self
+                            .world
+                            .get::<PlayerBodyState>(ecs_entity)
+                            .map(|s| s.owner)
+                        {
+                            self.mod_state.skin_overrides.remove(&owner);
+                            self.mod_state.pending_skin_updates.insert(owner, None);
+                        }
+                    }
+                }
+                ModAction::TriggerUltimate { entity } => {
+                    if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
+                        if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
+                            if let Some(rt) = state.runtime.as_deref_mut() {
+                                let _ = rt.set_ult_charge_percent(100.0);
+                            }
+                            state.pending_mod_buttons |= 0x0020;
+                        }
+                    }
+                }
+                ModAction::TriggerAbility { entity, slot } => {
+                    let mask = match slot.to_ascii_lowercase().as_str() {
+                        "primary" => FIRE,
+                        "secondary" => SECONDARY,
+                        "ability1" | "shift" => 0x0008,
+                        "ability2" | "e" => 0x0010,
+                        "ultimate" | "q" => 0x0020,
+                        "melee" => 0x0800,
+                        _ => 0,
+                    };
+                    if mask != 0 {
+                        if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
+                            if let Some(mut state) =
+                                self.world.get_mut::<PlayerBodyState>(ecs_entity)
+                            {
+                                if let Some(rt) = state.runtime.as_deref_mut() {
+                                    let _ = rt.reset_all_cooldowns();
+                                    if mask == 0x0020 {
+                                        let _ = rt.set_ult_charge_percent(100.0);
+                                    }
+                                }
+                                state.pending_mod_buttons |= mask;
                             }
                         }
                     }

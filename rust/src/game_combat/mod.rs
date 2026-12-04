@@ -370,6 +370,7 @@ pub(crate) mod mine_room;
 #[cfg(feature = "lua-mods")]
 mod mod_bridge;
 mod movement;
+mod workshop_bridge;
 pub(crate) use movement::MovementContactFrame;
 mod observed_projectiles;
 mod player;
@@ -564,6 +565,7 @@ pub(crate) struct RoomSimulation {
     last_mode_clock_second: Option<u32>,
     completed_career_records: Vec<(u32, crate::game_progression::CareerMatchRecord)>,
     player_names: HashMap<u32, String>,
+    workshop_state: workshop_bridge::RoomWorkshopState,
     #[cfg(feature = "lua-mods")]
     mod_host: Option<Arc<std::sync::Mutex<crate::mod_script::ModHost>>>,
     #[cfg(feature = "lua-mods")]

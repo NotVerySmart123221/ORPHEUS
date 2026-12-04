@@ -56,6 +56,37 @@ async function getJson(route) {
   return response.json();
 }
 
+function renderExtensions(room) {
+  const panel = byId("extensions-panel");
+  if (!panel) {
+    return;
+  }
+  const ws = room?.workshop;
+  const mods = Array.isArray(room?.lua_mods) ? room.lua_mods : [];
+  panel.hidden = !ws && mods.length === 0;
+  if (panel.hidden) {
+    return;
+  }
+  if (ws) {
+    const vars = Object.entries(ws.global_variables || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    setText(
+      byId("workshop-info"),
+      `Layer 2 OW1 Workshop: ${ws.active_rules}/${ws.rule_count} rules active · pending waits ${ws.pending_waits}`
+        + (vars ? ` · globals: ${vars}` : ""),
+    );
+  } else {
+    setText(byId("workshop-info"), "Layer 2 OW1 Workshop: none");
+  }
+  setText(
+    byId("luamod-info"),
+    mods.length > 0
+      ? `Layer 3 Lua Super-Mods (${mods.length}): ${mods.join(" -> ")}`
+      : "Layer 3 Lua Super-Mods: none",
+  );
+}
+
 function renderRoomControls(room) {
   const enabled = Boolean(snapshot?.control_enabled);
   controlBar.hidden = !enabled;
@@ -92,6 +123,7 @@ async function sendRoomControl(action, steps) {
   controlBusy = true;
   controlMessage = "";
   renderRoomControls(room);
+  renderExtensions(room);
   const payload = steps == null ? { action } : { action, steps };
   try {
     const response = await fetch(
@@ -245,6 +277,7 @@ function render() {
 
   setText(byId("overlay-info"), formatOverlaySummary(room));
   renderRoomControls(room);
+  renderExtensions(room);
   renderGeometryControls(geometry && !sample ? [] : actors);
   renderTiming(snapshot?.timing);
   renderFaults(snapshot?.faults);

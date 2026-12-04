@@ -5497,3 +5497,172 @@ fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
     assert_ne!(initial_entity, next_entity);
     assert!(!sim.take_created().is_empty());
 }
+
+#[cfg(feature = "lua-mods")]
+#[test]
+fn workshop_and_lua_super_mods_coexist_without_conflict() {
+    use crate::{
+        contact_world::ContactWorld,
+        game_heroes::HeroCatalog,
+        mod_script::ModHost,
+        mover_settings::{MoverCatalog, MoverSettings},
+        vitals::Vitals,
+    };
+    use orpheus_workshop::{WorkshopValue, parse_workshop};
+    use std::sync::Mutex;
+
+    // 1. Load Layer 2 OW1 Workshop script + Layer 3 multi-mod Lua Super-Mod stack simultaneously.
+    let workshop_src = include_str!("../../../assets/workshop/parkour_and_arena.ow");
+    let workshop_program = parse_workshop(workshop_src).expect("parse parkour_and_arena.ow");
+
+    let custom_skins_src = include_str!("../../../assets/mods/custom_skins.lua");
+    let one_key_ult_src = include_str!("../../../assets/mods/one_key_ultimate.lua");
+    let mod_host = Arc::new(Mutex::new(
+        ModHost::from_sources(&[
+            ("custom_skins.lua", custom_skins_src),
+            ("one_key_ultimate.lua", one_key_ult_src),
+        ])
+        .expect("load 2-mod ABI v3 stack"),
+    ));
+    assert_eq!(mod_host.lock().unwrap().len(), 2);
+
+    let heroes = Arc::new(
+        HeroCatalog::from_json(
+            r#"{
+                "0x02E000000000006E": {"name":"Soldier: 76", "class":"Damage", "body":"0x04000000000003CF"}
+            }"#,
+        )
+        .unwrap(),
+    );
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let ground = Arc::new(fixture_ground());
+    let movers = MoverCatalog::default();
+    let queries = BotQueries::new(false, &movers, &ground, None);
+    room.set_workshop_heroes(Arc::clone(&heroes));
+    room.attach_workshop_program(workshop_program);
+    room.set_mod_world_assets(Arc::clone(&heroes), Arc::clone(&ground));
+    room.set_player_names(HashMap::from([(1, String::from("SuperModder"))]));
+    room.attach_mod_host(
+        Arc::clone(&mod_host),
+        0x0800_0000_0000_0688,
+        0x0230_0000_0000_0012,
+    );
+    assert_eq!(room.mod_stack_status().len(), 2);
+
+    let body = BodyId {
+        entity: 0xa000_0100,
+        generation: 1,
+    };
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 0.0],
+        0,
+        0x08,
+    )
+    .unwrap();
+    let mut player_state = PlayerBodyState::new(body, 1, 0, 0, SOLDIER, mover, None, 1, None);
+    let mut vitals = Vitals::new(200.0, 0.0, 0.0);
+    vitals.damage(
+        50.0,
+        Death {
+            time: 0.0,
+            frame: 0,
+            killer: 0,
+        },
+    );
+    player_state.set_test_halted_vitals(vitals);
+    room.spawn_player_body(player_state).unwrap();
+
+    // 2. Layer 2 OW1 Workshop: holding Jump (0x0040) while grounded increments TotalBoosts & JumpCount.
+    room.player_body_mut(body).unwrap().last_buttons = 0x0040;
+    room.finish_tick(&queries, 1, Duration::from_millis(16))
+        .unwrap();
+    let vm = room.workshop_vm().expect("workshop vm active");
+    assert_eq!(
+        vm.global_var("TotalBoosts"),
+        Some(&WorkshopValue::Number(1.0)),
+        "Layer 2 OW1 Workshop Ongoing rule must increment Global.TotalBoosts"
+    );
+    assert_eq!(
+        vm.player_var(1, "JumpCount"),
+        Some(&WorkshopValue::Number(1.0)),
+        "Layer 2 OW1 Workshop Ongoing rule must increment Event Player.JumpCount"
+    );
+    assert!(
+        room.workshop_messages()
+            .iter()
+            .any(|m| m.contains("OW1 Workshop Arena Ready"))
+    );
+
+    // 3. Layer 2 OW1 Workshop Player Dealt Damage rule heals attacker (+25% lifesteal).
+    let hp_before = room.player_body(body).unwrap().vitals().unwrap().total();
+    room.workshop_dispatch_damage(Some(1), 2, 40.0, 2);
+    let hp_after = room.player_body(body).unwrap().vitals().unwrap().total();
+    assert!(
+        (hp_after - hp_before - 10.0).abs() < 1e-3,
+        "Layer 2 Workshop lifesteal must heal +10 HP on 40 damage (before={hp_before}, after={hp_after})"
+    );
+
+    // 4. Layer 3 Lua Super-Mod #1 (custom_skins.lua): chat !skin + !gold on -> SkinOverride, !clearskin -> cleared.
+    let replies = room.mod_dispatch_chat_from(
+        Some(1),
+        "SuperModder",
+        "!skin 0x0A50000000000999",
+        3,
+        Duration::from_millis(48),
+    );
+    assert!(replies.iter().any(|r| r.contains("0x0A50000000000999")));
+    let _ = room.mod_dispatch_chat_from(
+        Some(1),
+        "SuperModder",
+        "!gold on",
+        4,
+        Duration::from_millis(64),
+    );
+    let ovr = room
+        .mod_skin_override(1)
+        .expect("custom_skins.lua must set ModSkinOverride");
+    assert_eq!(ovr.skin_guid, Some(0x0A50_0000_0000_0999));
+    assert_eq!(ovr.golden, Some(true));
+    assert!(room.take_mod_skin_update(1).is_some());
+
+    let _ = room.mod_dispatch_chat_from(
+        Some(1),
+        "SuperModder",
+        "!clearskin",
+        5,
+        Duration::from_millis(80),
+    );
+    assert_eq!(room.mod_skin_override(1), None);
+    assert_eq!(room.take_mod_skin_update(1), Some(None));
+
+    // 5. Layer 3 Lua Super-Mod #2 (one_key_ultimate.lua): pressing Interact (0x1000) fires TriggerUltimate!
+    room.player_body_mut(body).unwrap().pending_pressed_buttons =
+        crate::room_primitives::INTERACT_BUTTON_BIT;
+    room.finish_tick(&queries, 6, Duration::from_millis(96))
+        .unwrap();
+    let injected = room.take_mod_injected_buttons(1);
+    assert_eq!(
+        injected & 0x0020,
+        0x0020,
+        "one_key_ultimate.lua must inject 0x0020 ultimate activation edge on Interact press"
+    );
+    assert!(
+        room.mod_broadcast_log()
+            .iter()
+            .any(|msg| msg.contains("One-Key Ultimate")),
+        "one_key_ultimate.lua must announce ultimate activation"
+    );
+
+    // 6. Verify Layer 2 Workshop variables remain completely uncorrupted after Layer 3 Super-Mods ran.
+    let vm_after = room.workshop_vm().expect("workshop vm still active");
+    assert_eq!(
+        vm_after.global_var("TotalBoosts"),
+        Some(&WorkshopValue::Number(1.0))
+    );
+    assert_eq!(
+        vm_after.player_var(1, "JumpCount"),
+        Some(&WorkshopValue::Number(1.0))
+    );
+}

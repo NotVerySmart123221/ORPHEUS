@@ -20,8 +20,9 @@ use mlua::{ChunkMode, Function, HookTriggers, Lua, LuaOptions, MultiValue, StdLi
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Latest version of the bounded Lua Mod / Workshop ABI.
-pub const MOD_ABI_VERSION: u32 = 2;
+/// Latest version of the bounded Lua Super-Mod ABI (v3 adds custom skin/weapon
+/// skin overrides, one-key ultimate/ability triggers, and multi-mod stacking).
+pub const MOD_ABI_VERSION: u32 = 3;
 
 /// Minimum supported Lua Mod ABI version (ABI v1 scripts remain fully compatible).
 pub const MOD_MIN_ABI_VERSION: u32 = 1;
@@ -257,6 +258,13 @@ pub struct EmptyModWorldView;
 
 impl ModWorldView for EmptyModWorldView {}
 
+/// Skin target accepted by `ModAction::SetSkin` (either a numeric/hex skin GUID or a skin name query).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ModSkinTarget {
+    Guid(u64),
+    Name(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModAction {
     // --- Health & Vitals ---
@@ -367,6 +375,25 @@ pub enum ModAction {
     },
     ResetCooldowns {
         entity: u32,
+    },
+    // --- Layer 3 Super-Mod ABI v3: Custom Skins & Instant Ultimate/Ability ---
+    SetSkin {
+        entity: u32,
+        skin: ModSkinTarget,
+    },
+    SetWeaponSkin {
+        entity: u32,
+        golden: bool,
+    },
+    ClearSkinOverride {
+        entity: u32,
+    },
+    TriggerUltimate {
+        entity: u32,
+    },
+    TriggerAbility {
+        entity: u32,
+        slot: String,
     },
     // --- Bots & Custom Projectiles ---
     SpawnBot {

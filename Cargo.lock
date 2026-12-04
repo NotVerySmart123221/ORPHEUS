@@ -1048,11 +1048,13 @@ dependencies = [
  "orpheus-core",
  "orpheus-launcher",
  "orpheus-lobby",
+ "orpheus-lua-mod",
  "orpheus-physics",
  "orpheus-runtime",
  "orpheus-sim",
  "orpheus-statescript",
  "orpheus-wire",
+ "orpheus-workshop",
  "prost",
  "prost-reflect",
  "serde",
@@ -1175,6 +1177,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-lua-mod"
+version = "0.0.0"
+dependencies = [
+ "mlua",
+ "sha2 0.10.9",
+ "thiserror",
+]
+
+[[package]]
 name = "orpheus-physics"
 version = "0.0.0"
 dependencies = [
@@ -1249,6 +1260,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "orpheus-workshop"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

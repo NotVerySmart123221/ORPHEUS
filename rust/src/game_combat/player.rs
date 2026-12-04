@@ -86,6 +86,8 @@ pub(crate) struct PlayerBodyState {
     pub(crate) last_buttons: u32,
     pub(crate) pending_pressed_buttons: u32,
     pub(crate) pending_released_buttons: u32,
+    #[cfg(feature = "lua-mods")]
+    pub(crate) pending_mod_buttons: u32,
     pub(super) recent_hit_feedback: std::collections::VecDeque<(u32, u32, bool, bool)>,
 }
 
@@ -134,6 +136,8 @@ impl PlayerBodyState {
             last_buttons: 0,
             pending_pressed_buttons: 0,
             pending_released_buttons: 0,
+            #[cfg(feature = "lua-mods")]
+            pending_mod_buttons: 0,
             recent_hit_feedback: std::collections::VecDeque::new(),
         }
     }
@@ -1242,6 +1246,10 @@ impl RoomSimulation {
         if let Some(error) = death_script_fault {
             eprintln!("player {entity:08X} death script stopped: {error}");
             self.retire_faulted_player_script(id);
+        }
+        if outcome.dealt > 0.0 {
+            let attacker = (source.killer != 0).then_some(source.killer);
+            self.workshop_dispatch_damage(attacker, owner, outcome.dealt, source.frame);
         }
         Some((owner, outcome, health))
     }

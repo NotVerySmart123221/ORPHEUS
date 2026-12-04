@@ -961,6 +961,8 @@ mod tests {
                     })
                     .collect(),
                     scripts_truncated: true,
+                    workshop: None,
+                    lua_mods: Vec::new(),
                 }],
                 truncated: false,
                 control_enabled: false,

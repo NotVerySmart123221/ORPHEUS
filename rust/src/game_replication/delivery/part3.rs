@@ -209,6 +209,61 @@ impl WorldDelivery {
         )
     }
 
+    #[cfg(feature = "lua-mods")]
+    pub(crate) fn advance_mod_skin_override(
+        &mut self,
+        scene: &mut PreparedScene,
+        viewer: &PlayerAppearance<'_>,
+        tick: u32,
+        quanta: u32,
+        now: Duration,
+    ) -> io::Result<()> {
+        let Some(override_opt) = scene.simulation_mut().take_mod_skin_update(self.owner) else {
+            return Ok(());
+        };
+        let Some(body) = self.body else {
+            return Ok(());
+        };
+        let Some(hero) = scene.heroes().get(body.hero).cloned() else {
+            return Ok(());
+        };
+        let base_skin = viewer
+            .card
+            .skins
+            .get(&body.hero)
+            .copied()
+            .unwrap_or_default();
+        let effective_skin = match override_opt {
+            Some(ovr) => crate::world::SkinTheme {
+                guid: ovr.skin_guid.unwrap_or(base_skin.guid),
+                golden: ovr.golden.unwrap_or(base_skin.golden),
+            },
+            None => base_skin,
+        };
+        if effective_skin == body.skin {
+            return Ok(());
+        }
+        let Some(entity) = self.next_body(now) else {
+            return Ok(());
+        };
+        let current_pose = scene
+            .simulation()
+            .player_body(body.id)
+            .map(|state| state.mover.pose())
+            .filter(|pose| pose.position.into_iter().all(f64::is_finite))
+            .map(|pose| (pose.position, pose.yaw));
+        self.switch_at(
+            scene,
+            viewer,
+            tick,
+            quanta,
+            entity,
+            (&hero, effective_skin),
+            current_pose,
+            BodyTransition::SkinRefresh,
+        )
+    }
+
     pub(in crate::game_replication) fn switch(
         &mut self,
         scene: &mut PreparedScene,

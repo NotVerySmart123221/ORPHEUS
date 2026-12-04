@@ -77,7 +77,9 @@ pub struct ServerConfig {
     pub debug_control: bool,
     pub junkenstein_validation: Option<PathBuf>,
     pub ai_script: Option<PathBuf>,
+    pub workshop_script: Option<PathBuf>,
     pub mod_script: Option<PathBuf>,
+    pub mod_scripts: Vec<PathBuf>,
 }
 
 impl ServerConfig {
@@ -97,7 +99,9 @@ impl ServerConfig {
             debug_control: false,
             junkenstein_validation: None,
             ai_script: None,
+            workshop_script: None,
             mod_script: None,
+            mod_scripts: Vec::new(),
         }
     }
 }
@@ -128,7 +132,7 @@ impl Server {
             return Err(crate::game_service::lua_debug_required());
         }
         #[cfg(not(feature = "lua-mods"))]
-        if config.mod_script.is_some() {
+        if config.mod_script.is_some() || !config.mod_scripts.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "--mod-script requires a build with --features lua-mods",
@@ -326,16 +330,34 @@ impl Server {
                 )
             })
             .transpose()?;
+        if let Some(path) = &config.workshop_script {
+            let source = fs::read_to_string(path)?;
+            let program = orpheus_workshop::parse_workshop(&source)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            eprintln!(
+                "[workshop] loaded {} ({} rules)",
+                path.display(),
+                program.rules.len()
+            );
+            game.set_workshop_program(Arc::new(program))?;
+        }
         #[cfg(feature = "lua-mods")]
-        let mod_host = match &config.mod_script {
-            Some(path) => {
-                let host = crate::mod_script::ModHost::from_file(path)?;
+        let mod_host = {
+            let mut mod_paths = config.mod_scripts.clone();
+            if let Some(single) = &config.mod_script {
+                if !mod_paths.contains(single) {
+                    mod_paths.insert(0, single.clone());
+                }
+            }
+            if mod_paths.is_empty() {
+                None
+            } else {
+                let host = crate::mod_script::ModHost::from_files(&mod_paths)?;
                 let status = host.status(false);
                 eprintln!(
-                    "[mod] loaded {} v{} by {} (abi v{}, gen {}, sha256 {})",
+                    "[mod] loaded {} ({} script(s), abi v{}, gen {}, sha256 {})",
                     status.name,
-                    status.version,
-                    status.author,
+                    host.len(),
                     status.abi_version,
                     status.generation,
                     status.digest
@@ -344,7 +366,6 @@ impl Server {
                 game.set_mod_host(Arc::clone(&host))?;
                 Some(host)
             }
-            None => None,
         };
         let shared = Arc::new(Lobby {
             signing_key,

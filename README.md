@@ -38,29 +38,27 @@ cargo run --locked --features inspector,lua-mods --bin orpheus_server -- --data-
 
 ---
 
-## Lua 5.4 Mod & Workshop System
+## Three-Layer Zero-Conflict Modding: Native OW1 Workshop + Lua 5.4 Super-Mods (ABI v3)
 
-Build with `--features lua-mods` (or `inspector,lua-mods`) and pass `--mod-script <file.lua>` to create custom game modes in a **strictly sandboxed, per-room Lua 5.4 VM** (`StdLib::NONE`, 512 KiB heap cap, 16,384-instruction per-hook budget, zero filesystem/OS/network access, per-hook fault isolation, and atomic console `reload` hot-swap). Full reference: **[docs/LUA_MOD_API.md](docs/LUA_MOD_API.md)**.
+ORPHEUS runs a strict, deterministic **three-layer extension architecture** so retail modes, native Overwatch 1 Workshop scripts, and high-privilege Lua 5.4 Super-Mods compose cleanly with **zero conflict**:
 
-- **Live Room Rules:** `damage_scale`, `healing_scale`, `gravity_scale`, `speed_scale`, `ult_charge_scale`, `cooldown_scale`, `time_scale` (slow-mo / fast-forward), `friendly_fire`
-- **12 Event Hooks:** `on_room_start`, `on_player_join`, `on_player_leave`, `on_player_spawn`, `on_hero_switch`, `on_damage`, `on_heal`, `on_kill`, `on_button`, `on_emote`, `on_chat`, `on_tick`
-- **20+ Native Actions & World Queries:** `set_hero` (live hero switch), `spawn_bot` / `despawn_bot` / `set_bot_ai`, `spawn_projectile`, `set_status` / `clear_status` (`stun`, `sleep`, `freeze`, `anti_heal`, `hack`, `invulnerable`), `apply_impulse` / `teleport` / `set_facing`, `set_ult_charge` / `reset_cooldowns`, `play_emote` / `play_voiceline` / `place_spray`, plus `world.raycast`, `world.players_in_radius`, and `vec3` math helpers
-- **Bundled Showcase Mods:**
-  - [`rust/scripts/mods/dance_party_workshop.lua`](rust/scripts/mods/dance_party_workshop.lua) — Full ABI v2 interactive Workshop showcase (`!danceall`, `!hero`, `!bot`, `!fireball`, `!slowmo`, `!grav`, `!ult`, `!tp`, `!stun`)
-  - [`rust/scripts/mods/low_gravity_arena.lua`](rust/scripts/mods/low_gravity_arena.lua) — Low-Gravity Arena with jump/melee knockback impulses and killstreaks
-  - [`rust/scripts/mods/headshot_only_practice.lua`](rust/scripts/mods/headshot_only_practice.lua) — Headshot-Only Practice with critical-hit lifesteal
+1. **Layer 1 — Pure-Data ECS & Retail 104319 StateScript** (`orpheus-sim`, `orpheus-statescript`): Authoritative 62.5 Hz simulation running on dedicated per-room worker threads with a Windows 1ms timer guard and immediate bare ACK.
+2. **Layer 2 — Native OW1 Workshop Engine (`--workshop-script <file.ow>`, `orpheus-workshop`)**: Parses authentic OW1 Workshop syntax (`settings`, `variables`, `rule`, `Ongoing - Global`, `Ongoing - Each Player`, `Player Dealt/Took Damage`, `Wait`, `Abort If`, `Apply Impulse`, `Heal`, etc.) — see [`assets/workshop/parkour_and_arena.ow`](assets/workshop/parkour_and_arena.ow).
+3. **Layer 3 — Privileged Lua 5.4 Super-Mod Overlay (repeatable `--mod-script <file.lua>`, `orpheus-lua-mod` ABI v3)**: Build with `--features lua-mods` (or `inspector,lua-mods`) and stack multiple sandboxed Lua 5.4 Super-Mods (512 KiB heap cap per VM, 16,384-instruction budget, zero OS/FS/network access, atomic `reload`). ABI v3 adds **live in-match custom skin & golden weapon overrides** (`set_skin`, `set_weapon_skin`, `clear_skin_override`) and **button-edge one-key ultimate / instant ability triggers** (`on_button`, `trigger_ultimate`, `trigger_ability`), while keeping full ABI v1/v2 compatibility. Full reference: **[docs/LUA_MOD_API.md](docs/LUA_MOD_API.md)**.
 
-```lua
-return {
-    abi = 2,
-    info = { name = "Headshot-Only Practice", version = "1.0.0", author = "ORPHEUS" },
-    rules = { cooldown_scale = 0.5, gravity_scale = 0.85 },
-    on_damage = function(ctx, event, world)
-        if not event.headshot and not event.melee then
-            return { damage = 0.0, actions = {} }
-        end
-    end,
-}
+- **Bundled ABI v3 Super-Mods & OW1 Workshop Examples:**
+  - [`assets/workshop/parkour_and_arena.ow`](assets/workshop/parkour_and_arena.ow) — Native Layer 2 OW1 Workshop parkour boost & vampiric lifesteal ruleset
+  - [`assets/mods/custom_skins.lua`](assets/mods/custom_skins.lua) — Layer 3 ABI v3 custom skin & golden weapon override (`!skin <0xGUID>`, `!gold on|off`, `!clearskin`)
+  - [`assets/mods/one_key_ultimate.lua`](assets/mods/one_key_ultimate.lua) — Layer 3 ABI v3 one-key ultimate (press Interact `F` or `!ult` to charge 100% and fire ultimate immediately)
+  - [`rust/scripts/mods/dance_party_workshop.lua`](rust/scripts/mods/dance_party_workshop.lua) — Full ABI v2 interactive showcase (`!danceall`, `!hero`, `!bot`, `!fireball`, `!slowmo`, `!grav`, `!ult`, `!tp`, `!stun`)
+  - [`rust/scripts/mods/low_gravity_arena.lua`](rust/scripts/mods/low_gravity_arena.lua) / [`rust/scripts/mods/headshot_only_practice.lua`](rust/scripts/mods/headshot_only_practice.lua)
+
+```bash
+# Run Native OW1 Workshop + stacked Lua 5.4 Super-Mods simultaneously with zero conflict:
+cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- play \
+  --workshop-script assets/workshop/parkour_and_arena.ow \
+  --mod-script assets/mods/custom_skins.lua \
+  --mod-script assets/mods/one_key_ultimate.lua
 ```
 
 Type `reload` + Enter in the server console at any time to hot-reload your Lua mod across live rooms without restarting the server or client.

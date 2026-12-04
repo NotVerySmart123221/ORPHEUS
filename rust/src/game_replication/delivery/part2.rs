@@ -987,7 +987,7 @@ impl WorldDelivery {
     pub(in crate::game_replication) fn advance_command(
         &mut self,
         scene: &mut PreparedScene,
-        command: Command,
+        #[cfg_attr(not(feature = "lua-mods"), allow(unused_mut))] mut command: Command,
         pending: &mut Option<PendingCommand>,
         frame_us: u32,
         budget: usize,
@@ -995,6 +995,13 @@ impl WorldDelivery {
         let Some(id) = self.body.map(|body| body.id) else {
             return Ok((1, true));
         };
+        #[cfg(feature = "lua-mods")]
+        {
+            let injected = scene.simulation_mut().take_mod_injected_buttons(self.owner);
+            if injected != 0 {
+                command.buttons |= injected;
+            }
+        }
         let needs_deadeye = scene.simulation().player_body(id).and_then(|state| {
             state
                 .runtime

@@ -1,0 +1,16 @@
+[package]
+name = "orpheus-lua-mod"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Layer 3 privileged Lua 5.4 Super-Mod overlay (ABI v3) for ORPHEUS"
+
+[lints]
+workspace = true
+
+[dependencies]
+mlua = { version = "=0.11.6", default-features = false, features = ["lua54", "vendored", "send"] }
+sha2 = "0.10"
+thiserror = "2"

@@ -1,12 +1,28 @@
 use super::*;
 
-pub struct ModHost {
+struct ModHostEntry {
     active: ModScript,
     chunk_name: Arc<str>,
     source: Arc<str>,
-    generation: u64,
     digest: [u8; 32],
     path: Option<PathBuf>,
+}
+
+pub struct ModHost {
+    entries: Vec<ModHostEntry>,
+    generation: u64,
+    combined_digest: [u8; 32],
+}
+
+fn combine_digests(entries: &[ModHostEntry]) -> [u8; 32] {
+    if entries.len() == 1 {
+        return entries[0].digest;
+    }
+    let mut hasher = Sha256::new();
+    for entry in entries {
+        hasher.update(entry.digest);
+    }
+    hasher.finalize().into()
 }
 
 impl ModHost {
@@ -14,21 +30,75 @@ impl ModHost {
         let active = ModScript::from_source(chunk_name, source)?;
         let digest = sha256_bytes(source.as_bytes());
         Ok(Self {
-            active,
-            chunk_name: Arc::from(chunk_name),
-            source: Arc::from(source),
+            entries: vec![ModHostEntry {
+                active,
+                chunk_name: Arc::from(chunk_name),
+                source: Arc::from(source),
+                digest,
+                path: None,
+            }],
             generation: 1,
-            digest,
-            path: None,
+            combined_digest: digest,
+        })
+    }
+
+    pub fn from_sources(sources: &[(&str, &str)]) -> Result<Self, ModScriptError> {
+        if sources.is_empty() {
+            return Err(ModScriptError::InvalidAbi(String::from(
+                "mod stack must contain at least one script",
+            )));
+        }
+        let mut entries = Vec::with_capacity(sources.len());
+        for (chunk_name, source) in sources {
+            let active = ModScript::from_source(chunk_name, source)?;
+            let digest = sha256_bytes(source.as_bytes());
+            entries.push(ModHostEntry {
+                active,
+                chunk_name: Arc::from(*chunk_name),
+                source: Arc::from(*source),
+                digest,
+                path: None,
+            });
+        }
+        let combined_digest = combine_digests(&entries);
+        Ok(Self {
+            entries,
+            generation: 1,
+            combined_digest,
         })
     }
 
     pub fn from_file(path: &Path) -> io::Result<Self> {
-        let source = read_bounded_source(path)?;
-        let name = format!("={}", path.display());
-        let mut host = Self::from_source(&name, &source).map_err(io::Error::from)?;
-        host.path = Some(path.to_path_buf());
-        Ok(host)
+        Self::from_files(&[path.to_path_buf()])
+    }
+
+    pub fn from_files(paths: &[PathBuf]) -> io::Result<Self> {
+        if paths.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "at least one mod script file path is required",
+            ));
+        }
+        let mut entries = Vec::with_capacity(paths.len());
+        for path in paths {
+            let source = read_bounded_source(path)?;
+            let name = format!("={}", path.display());
+            let active = ModScript::from_source(&name, &source).map_err(io::Error::from)?;
+            let digest = sha256_bytes(source.as_bytes());
+            entries.push(ModHostEntry {
+                active,
+                chunk_name: Arc::from(name),
+                source: Arc::from(source),
+                digest,
+                path: Some(path.clone()),
+            });
+        }
+        let combined_digest = combine_digests(&entries);
+        Ok(Self {
+            entries,
+            generation: 1,
+            combined_digest,
+        })
     }
 
     pub fn reload_source(
@@ -37,52 +107,128 @@ impl ModHost {
         source: &str,
     ) -> Result<ModStatus, ModScriptError> {
         let new_digest = sha256_bytes(source.as_bytes());
-        if new_digest == self.digest {
+        if self.entries.len() == 1 && new_digest == self.combined_digest {
             return Ok(self.status(false));
         }
         let next = ModScript::from_source(chunk_name, source)?;
-        self.active = next;
-        self.chunk_name = Arc::from(chunk_name);
-        self.source = Arc::from(source);
-        self.digest = new_digest;
+        let path = self.entries.first().and_then(|e| e.path.clone());
+        self.entries = vec![ModHostEntry {
+            active: next,
+            chunk_name: Arc::from(chunk_name),
+            source: Arc::from(source),
+            digest: new_digest,
+            path,
+        }];
+        self.combined_digest = new_digest;
         self.generation = self.generation.saturating_add(1);
         Ok(self.status(true))
     }
 
     pub fn reload_file(&mut self) -> io::Result<ModStatus> {
-        let Some(path) = self.path.clone() else {
+        let paths: Vec<PathBuf> = self.entries.iter().filter_map(|e| e.path.clone()).collect();
+        if paths.is_empty() || paths.len() != self.entries.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "no mod script file path configured",
             ));
-        };
-        let source = read_bounded_source(&path)?;
-        let name = format!("={}", path.display());
-        self.reload_source(&name, &source).map_err(io::Error::from)
+        }
+        let mut next_entries = Vec::with_capacity(paths.len());
+        for path in paths {
+            let source = read_bounded_source(&path)?;
+            let name = format!("={}", path.display());
+            let active = ModScript::from_source(&name, &source).map_err(io::Error::from)?;
+            let digest = sha256_bytes(source.as_bytes());
+            next_entries.push(ModHostEntry {
+                active,
+                chunk_name: Arc::from(name),
+                source: Arc::from(source),
+                digest,
+                path: Some(path),
+            });
+        }
+        let new_combined = combine_digests(&next_entries);
+        if new_combined == self.combined_digest {
+            return Ok(self.status(false));
+        }
+        self.entries = next_entries;
+        self.combined_digest = new_combined;
+        self.generation = self.generation.saturating_add(1);
+        Ok(self.status(true))
     }
 
-    /// Instantiate a completely isolated Lua 5.4 VM for a single room so concurrent
-    /// rooms never share mutable Lua globals or contend on the host mutex.
+    /// Instantiate a completely isolated Lua 5.4 VM for a single room (first mod in stack).
     pub fn instantiate_for_room(&self) -> Result<(u64, ModScript), ModScriptError> {
-        let script = ModScript::from_source(&self.chunk_name, &self.source)?;
+        let first = &self.entries[0];
+        let script = ModScript::from_source(&first.chunk_name, &first.source)?;
         Ok((self.generation, script))
     }
 
+    /// Instantiate the entire composable Layer 3 Super-Mod stack with one isolated
+    /// 512 KiB Lua 5.4 VM per mod in load order.
+    pub fn instantiate_stack_for_room(&self) -> Result<(u64, Vec<ModScript>), ModScriptError> {
+        let mut scripts = Vec::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            scripts.push(ModScript::from_source(&entry.chunk_name, &entry.source)?);
+        }
+        Ok((self.generation, scripts))
+    }
+
+    pub fn stack_statuses(&self, changed: bool) -> Vec<ModStatus> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let info = entry.active.info();
+                ModStatus {
+                    name: info.name.clone(),
+                    version: info.version.clone(),
+                    author: info.author.clone(),
+                    abi_version: entry.active.abi_version(),
+                    generation: self.generation,
+                    digest: hex_digest(&entry.digest),
+                    changed,
+                }
+            })
+            .collect()
+    }
+
     pub fn status(&self, changed: bool) -> ModStatus {
-        let info = self.active.info();
+        let first = &self.entries[0];
+        let info = first.active.info();
+        let name = if self.entries.len() == 1 {
+            info.name.clone()
+        } else {
+            self.entries
+                .iter()
+                .map(|e| e.active.info().name.as_str())
+                .collect::<Vec<_>>()
+                .join(" + ")
+        };
         ModStatus {
-            name: info.name.clone(),
+            name,
             version: info.version.clone(),
             author: info.author.clone(),
-            abi_version: self.active.abi_version(),
+            abi_version: self
+                .entries
+                .iter()
+                .map(|e| e.active.abi_version())
+                .max()
+                .unwrap_or(MOD_ABI_VERSION),
             generation: self.generation,
-            digest: hex_digest(&self.digest),
+            digest: hex_digest(&self.combined_digest),
             changed,
         }
     }
 
     pub fn script(&self) -> &ModScript {
-        &self.active
+        &self.entries[0].active
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     pub fn generation(&self) -> u64 {
@@ -909,6 +1055,61 @@ pub(super) fn parse_single_action(table: &Table) -> Result<ModAction, ModScriptE
         }),
         "reset_cooldowns" => Ok(ModAction::ResetCooldowns {
             entity: parse_u32_field(table, "entity")?,
+        }),
+        "set_skin" => {
+            let entity = parse_u32_field(table, "entity")?;
+            let skin_val = table.raw_get::<Value>("skin").map_err(map_mlua_error)?;
+            let skin = match skin_val {
+                Value::Integer(raw) if raw >= 0 => ModSkinTarget::Guid(raw as u64),
+                Value::Number(v) if v.is_finite() && v >= 0.0 && v.fract() == 0.0 => {
+                    ModSkinTarget::Guid(v as u64)
+                }
+                Value::String(s) => {
+                    let text = s
+                        .to_str()
+                        .map_err(|err| ModScriptError::InvalidAction(err.to_string()))?
+                        .trim()
+                        .to_owned();
+                    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+                        let guid = u64::from_str_radix(hex, 16).map_err(|_| {
+                            ModScriptError::InvalidAction(format!("invalid hex skin GUID `{text}`"))
+                        })?;
+                        ModSkinTarget::Guid(guid)
+                    } else if let Ok(guid) = text.parse::<u64>() {
+                        ModSkinTarget::Guid(guid)
+                    } else {
+                        ModSkinTarget::Name(text)
+                    }
+                }
+                _ => {
+                    return Err(ModScriptError::InvalidAction(String::from(
+                        "set_skin `skin` must be a u64 GUID, hex string, or skin name",
+                    )));
+                }
+            };
+            Ok(ModAction::SetSkin { entity, skin })
+        }
+        "set_weapon_skin" => {
+            let entity = parse_u32_field(table, "entity")?;
+            let golden = match table.raw_get::<Value>("golden").map_err(map_mlua_error)? {
+                Value::Boolean(b) => b,
+                _ => {
+                    return Err(ModScriptError::InvalidAction(String::from(
+                        "set_weapon_skin `golden` must be a boolean",
+                    )));
+                }
+            };
+            Ok(ModAction::SetWeaponSkin { entity, golden })
+        }
+        "clear_skin_override" => Ok(ModAction::ClearSkinOverride {
+            entity: parse_u32_field(table, "entity")?,
+        }),
+        "trigger_ultimate" => Ok(ModAction::TriggerUltimate {
+            entity: parse_u32_field(table, "entity")?,
+        }),
+        "trigger_ability" => Ok(ModAction::TriggerAbility {
+            entity: parse_u32_field(table, "entity")?,
+            slot: parse_required_string_field(table, "slot")?,
         }),
         "spawn_bot" => {
             let hero_val = table.raw_get::<Value>("hero").map_err(map_mlua_error)?;

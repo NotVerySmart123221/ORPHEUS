@@ -27,6 +27,7 @@ pub(super) struct State {
     pub(super) next_input_peer: Option<u32>,
     pub(super) recent_faults: VecDeque<FaultRecord>,
     pub(super) career_recorder: Option<CareerRecorder>,
+    pub(super) workshop_program: Option<Arc<orpheus_workshop::WorkshopProgram>>,
     #[cfg(feature = "lua-mods")]
     pub(super) mod_host: Option<Arc<std::sync::Mutex<crate::mod_script::ModHost>>>,
     #[cfg(any(test, feature = "inspector"))]
@@ -81,6 +82,7 @@ impl State {
             next_input_peer: None,
             recent_faults: VecDeque::new(),
             career_recorder: None,
+            workshop_program: None,
             #[cfg(feature = "lua-mods")]
             mod_host: None,
             #[cfg(any(test, feature = "inspector"))]
@@ -142,6 +144,7 @@ impl State {
         let active_source = self.active_patrol_source.clone();
         #[cfg(any(test, feature = "inspector", feature = "lua-debug"))]
         let patrol_generation = self.patrol_reload_generation;
+        let workshop_program = self.workshop_program.clone();
         #[cfg(feature = "lua-mods")]
         let mod_host = self.mod_host.clone();
         let schemas = Arc::clone(&self.schemas);
@@ -173,6 +176,13 @@ impl State {
                 scene
                     .simulation_mut()
                     .seat_bots(&room.map, room.players.len());
+                let workshop_heroes = scene.heroes_arc();
+                scene.simulation_mut().set_workshop_heroes(workshop_heroes);
+                if let Some(program) = workshop_program {
+                    scene
+                        .simulation_mut()
+                        .attach_workshop_program(program.as_ref().clone());
+                }
                 #[cfg(feature = "lua-mods")]
                 {
                     let heroes = scene.heroes_arc();
@@ -541,6 +551,23 @@ impl State {
                 self.career_recorder = Some(recorder);
                 let _ = reply.send(());
             }
+            Request::SetWorkshopProgram { program, reply } => {
+                self.workshop_program = Some(Arc::clone(&program));
+                for room in self.rooms.values_mut() {
+                    if let Some(world) = &mut room.world {
+                        let workshop_heroes = world.scene.heroes_arc();
+                        world
+                            .scene
+                            .simulation_mut()
+                            .set_workshop_heroes(workshop_heroes);
+                        world
+                            .scene
+                            .simulation_mut()
+                            .attach_workshop_program(program.as_ref().clone());
+                    }
+                }
+                let _ = reply.send(());
+            }
             #[cfg(feature = "lua-mods")]
             Request::SetModHost { host, reply } => {
                 self.mod_host = Some(Arc::clone(&host));
@@ -696,6 +723,11 @@ impl State {
                 let physics = simulation.debug_physics()?;
                 let navigation = simulation.debug_navigation()?;
                 let (scripts, scripts_truncated) = simulation.debug_scripts()?;
+                let workshop = simulation.workshop_status();
+                #[cfg(feature = "lua-mods")]
+                let lua_mods = simulation.mod_stack_status();
+                #[cfg(not(feature = "lua-mods"))]
+                let lua_mods = Vec::new();
                 Ok(Some((
                     game_debug::Room {
                         id: format!("{:016X}{:016X}", id[0], id[1]),
@@ -709,6 +741,8 @@ impl State {
                         navigation,
                         scripts,
                         scripts_truncated,
+                        workshop,
+                        lua_mods,
                     },
                     truncated,
                 )))

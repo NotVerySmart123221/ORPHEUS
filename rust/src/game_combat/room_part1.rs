@@ -706,6 +706,7 @@ impl RoomSimulation {
             completed_career_records: Vec::new(),
             player_names: HashMap::new(),
             practice_target_bot: None,
+            workshop_state: workshop_bridge::RoomWorkshopState::default(),
             #[cfg(feature = "lua-mods")]
             mod_host: None,
             #[cfg(feature = "lua-mods")]
@@ -821,8 +822,9 @@ impl RoomSimulation {
         let has_mods = self.mod_host.is_some();
         #[cfg(not(feature = "lua-mods"))]
         let has_mods = false;
+        let has_workshop = self.has_workshop_program();
         let mut teleports: Vec<(BodyId, u32, Vec3, u32)> = Vec::new();
-        if has_props || has_mods {
+        if has_props || has_mods || has_workshop {
             let tp_candidates: Vec<(BodyId, u8, u32, Vec3)> = self
                 .players_by_wire
                 .values()
@@ -923,12 +925,15 @@ impl RoomSimulation {
             for pos in interact_positions {
                 self.try_cycle_practice_target_bot(pos, tick);
             }
+            // Layer 2: Native OW1 Workshop runs strictly before Layer 3 Lua Super-Mods.
+            if has_workshop {
+                self.step_workshop_tick(tick);
+            }
+            // Layer 3: Privileged Lua 5.4 Super-Mod overlay (deterministic post-Workshop arbitration).
             #[cfg(feature = "lua-mods")]
             if has_mods {
                 self.step_mod_host(&button_edges, tick, now);
             }
-            #[cfg(not(feature = "lua-mods"))]
-            let _ = tick;
         }
         if let Some(pvp) = &mut self.pvp_objective {
             use crate::pvp_mode::PvpObjectiveRuntime;
