@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 flate2 = "1.1"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "encoder", "xz"] }
 orpheus-casc = { path = "../casc" }
 orpheus-stu = { path = "../stu" }
 serde = { version = "1", features = ["derive"] }
@@ -22,5 +23,6 @@ sha2 = "0.10"
 sha2 = "0.10"
 
 [dev-dependencies]
+orpheus-collision = { path = "../collision" }
 prost-reflect = "0.16"
 tempfile = "3"

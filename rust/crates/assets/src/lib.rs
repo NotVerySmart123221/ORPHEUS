@@ -10,6 +10,7 @@
 pub mod arcade_cards;
 pub mod cache;
 pub mod client;
+pub mod collision;
 pub mod enriched;
 pub mod guid_names;
 pub mod heroes;
@@ -19,6 +20,7 @@ pub mod lists;
 pub mod lobby_templates;
 pub mod maps;
 pub mod model;
+pub mod navigation;
 pub mod prop_shapes;
 pub mod queues;
 pub mod resource_keys;
@@ -145,6 +147,14 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "maps",
         derive: maps::derive,
+    },
+    Derivation {
+        name: "collision",
+        derive: collision::derive,
+    },
+    Derivation {
+        name: "navigation",
+        derive: navigation::derive,
     },
     Derivation {
         name: "spawners",

@@ -249,60 +249,9 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
             workspace = out.parent / "map-runtime"
             for name, file in inputs.items():
                 link_input(file, workspace / name)
-            env = {**os.environ, "PYTHONPATH": str(reference / "src"),
-                   "ORPHEUS_RUNTIME_DIR": str(workspace)}
-            command = [sys.executable, "-B", str(reference / "tools/build_collision.py"),
-                       *(f"{guid & 0xFFFFFFFF:04X}" for guid in sorted(collision_maps)), "--game", str(game)]
-            for flags in ([], ["--ray-geometry"]):
-                subprocess.run(command + flags, env=env, check=True)
-            sys.path.insert(0, str(reference / "src"))
-            from ow174.game import collision as col_mod, props as props_mod
-            from ow174.game.casc import Storage as CascStorage
-            import struct as _struct
-            pdata = json.loads((workspace / "data/collision_props_174.json").read_text(encoding="utf-8"))
-            storage = CascStorage(game)
-            for col_file in (workspace / "collision").glob("*.col"):
-                is_ray = col_file.name.endswith(".rays.col")
-                category = col_mod.ALL_CATEGORIES if is_ray else col_mod.MOVER
-                map_hex = col_file.name.split(".")[0]
-                map_guid = 0x0800000000000000 | int(map_hex, 16)
-                blob = col_file.read_bytes()
-                header = col_mod.unpack(blob)[0]
-                payload_offset = 16 + _struct.unpack_from("<I", blob, 12)[0]
-                placement_rec = pdata["maps"].get(f"0x{map_guid:016X}")
-                if placement_rec is None:
-                    continue
-                placed = props_mod.placements(storage.read_record(placement_rec))
-                seen_models: dict[str, int] = {}
-                breakable_map: dict[str, list[int]] = {}
-                for def_guid, _, _, _, _ in placed:
-                    mkey = pdata["defs"].get(f"0x{def_guid:016X}")
-                    if mkey is None or mkey in seen_models:
-                        continue
-                    mbytes = storage.read_record(pdata["models"][mkey])
-                    shapes = props_mod.model_shapes(mbytes, category)
-                    if not shapes:
-                        continue
-                    midx = len(seen_models)
-                    seen_models[mkey] = midx
-                    slots = []
-                    slot = 0
-                    for stu, wrapper, shape, holder, _ in props_mod._model_shape_descriptors(mbytes):
-                        if not props_mod.static_part(stu, wrapper, holder):
-                            continue
-                        if props_mod._shape_geometry(stu, shape, holder, category) is None:
-                            continue
-                        if props_mod._byte(stu, stu.fields[wrapper], props_mod.MOTION, 0) == 2:
-                            slots.append(slot)
-                        slot += 1
-                    if slots:
-                        breakable_map[str(midx)] = slots
-                if breakable_map:
-                    header["breakable_model_shapes"] = breakable_map
-                    text = json.dumps(header, sort_keys=True).encode()
-                    col_file.write_bytes(col_mod.MAGIC + _struct.pack("<II", col_mod.VERSION, len(text)) + text + blob[payload_offset:])
+            _orpheus_derive(ROOT, game, workspace, "collision")
             (workspace / "collision").rename(out)
-        local = checkpoint(raw / f"collision-v6-{variant(inputs.values())}", collision)
+        local = checkpoint(raw / f"collision-rust-v1-{variant(inputs.values())}", collision)
         for file in caches:
             if not file.is_file():
                 link_input(local / file.name, file)

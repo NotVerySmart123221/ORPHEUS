@@ -1059,7 +1059,9 @@ name = "orpheus-assets"
 version = "0.0.0"
 dependencies = [
  "flate2",
+ "lzma-rust2",
  "orpheus-casc",
+ "orpheus-collision",
  "orpheus-stu",
  "prost-reflect",
  "serde",

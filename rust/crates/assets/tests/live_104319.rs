@@ -26,7 +26,7 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
 
     let install = Install::open_any_locale(&game_dir).unwrap();
     let written = build(&install, temp.path()).unwrap();
-    assert_eq!(written.len(), 31);
+    assert_eq!(written.len(), 31 + 190 + 77 + 78);
 
     // Exact byte/JSON-value oracle parity across all 24 directly matching files.
     for relative in [
@@ -364,4 +364,49 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
     let tex_doc: serde_json::Value = serde_json::from_slice(&wheel_outputs[1].bytes).unwrap();
     assert!(!cats_doc["assets"].as_object().unwrap().is_empty());
     assert!(!tex_doc["assets"].as_object().unwrap().is_empty());
+
+    // Verify all 190 map collision caches (.col + .rays.col) match the oracle via load_cache.
+    let mut oracle_cols: Vec<String> = fs::read_dir(oracle_dir.join("collision"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".col"))
+        .collect();
+    oracle_cols.sort();
+    assert_eq!(oracle_cols.len(), 190);
+    for name in &oracle_cols {
+        let derived_path = temp.path().join("collision").join(name);
+        let oracle_path = oracle_dir.join("collision").join(name);
+        let derived_cache = orpheus_collision::collision_cache::load_cache(&derived_path)
+            .unwrap_or_else(|e| panic!("failed to load derived collision/{name}: {e}"));
+        let oracle_cache = orpheus_collision::collision_cache::load_cache(&oracle_path)
+            .unwrap_or_else(|e| panic!("failed to load oracle collision/{name}: {e}"));
+        assert_eq!(
+            derived_cache, oracle_cache,
+            "collision cache mismatch for collision/{name}"
+        );
+    }
+
+    // Verify 0x12 navigation data: 77 tactical volume maps and 78 AI cell maps.
+    let nav_count = fs::read_dir(temp.path().join("data/navigation"))
+        .unwrap()
+        .count();
+    let aicell_count = fs::read_dir(temp.path().join("data/aicells"))
+        .unwrap()
+        .count();
+    assert_eq!(nav_count, 77, "expected 77 tactical volume navigation maps");
+    assert_eq!(aicell_count, 78, "expected 78 AI cell navigation maps");
+    for map_hex in ["005B", "00D4", "0688", "06C9"] {
+        assert!(
+            temp.path()
+                .join(format!("data/navigation/{map_hex}.json.gz"))
+                .is_file(),
+            "missing navigation/{map_hex}.json.gz"
+        );
+        assert!(
+            temp.path()
+                .join(format!("data/aicells/{map_hex}.bin.gz"))
+                .is_file(),
+            "missing aicells/{map_hex}.bin.gz"
+        );
+    }
 }
