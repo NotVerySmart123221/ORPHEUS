@@ -2,7 +2,7 @@
 
 use crate::script_init::{AiFacing, Site};
 
-pub(crate) fn winner<'a>(
+pub fn winner<'a>(
     records: impl IntoIterator<Item = (&'a Site, &'a AiFacing)>,
 ) -> Option<(&'a Site, &'a AiFacing)> {
     records
@@ -21,7 +21,7 @@ pub(crate) fn winner<'a>(
 }
 
 /// Pack an authored direction without the compatibility aim lock's pitch clamp.
-pub(crate) fn angles(direction: [f64; 3]) -> Option<[i32; 2]> {
+pub fn angles(direction: [f64; 3]) -> Option<[i32; 2]> {
     if !direction.into_iter().all(f64::is_finite) {
         return None;
     }

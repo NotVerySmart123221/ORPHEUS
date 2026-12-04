@@ -1,0 +1,1109 @@
+use super::*;
+
+impl RoomSimulation {
+    pub(in crate::game_combat) fn initial_deployable_creates(
+        &self,
+    ) -> impl Iterator<Item = EntityUpdate> + '_ {
+        let pets = self.room_pets.iter().filter_map(|(&wire, pet)| {
+            if pet
+                .vitals
+                .as_ref()
+                .is_some_and(|vitals| vitals.death().is_some())
+            {
+                return None;
+            }
+            entity_create_update(
+                wire,
+                pet.team,
+                HERO_BIT,
+                pet.definition,
+                pet.attach,
+                pet.position,
+                pet.yaw,
+                pet.local_offset,
+                pet.vitals.as_ref(),
+                pet.create_components,
+            )
+        });
+        let deployables = self
+            .room_deployables
+            .iter()
+            .filter_map(|(&wire, deployable)| {
+                if deployable
+                    .vitals
+                    .as_ref()
+                    .is_some_and(|vitals| vitals.death().is_some())
+                {
+                    return None;
+                }
+                entity_create_update_ext(
+                    wire,
+                    deployable.team,
+                    0,
+                    deployable.definition,
+                    None,
+                    deployable.position,
+                    deployable.yaw,
+                    None,
+                    deployable.vitals.as_ref(),
+                    deployable.create_components,
+                    deployable.has_pet_owner.then_some(deployable.owner),
+                    deployable.has_projectile_visual,
+                )
+            });
+        pets.chain(deployables)
+    }
+
+    pub(crate) fn published_pet_movements(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
+        self.room_pets
+            .iter()
+            .filter(|(_, pet)| pet.published_movement && pet.attach.is_none())
+            .map(|(&entity, pet)| EntityUpdate {
+                entity,
+                movement: Some(Movement {
+                    position: pet.position,
+                    yaw: pet.yaw,
+                    ..Movement::default()
+                }),
+                ..EntityUpdate::default()
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn proximity_readout(&self) -> Vec<Json> {
+        self.room_deployables
+            .values()
+            .filter_map(|dep| {
+                let p = dep.proximity.as_ref()?;
+                Some(serde_json::json!({"arm":p.arm_ticks,"health":p.health,
+                "trigger":p.trigger_radius,"damage_radius":p.damage_radius,
+                "damage":p.hit.amount,"loadout":p.hit.loadout,"lifetime":p.lifetime,
+                "unit_x_impulse":p.impulse.as_ref().and_then(|force| force.radial_delta([1.0, 0.0], p.damage_radius * 0.5, true, 1.0))}))
+            })
+            .collect()
+    }
+
+    /// A new observer needs the current health and transform even after the spawn tick.
+    #[cfg(test)]
+    pub(crate) fn deployable_creates(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
+        self.room_deployables.iter().filter_map(|(&entity, dep)| {
+            entity_create_update_ext(
+                entity,
+                dep.team,
+                0,
+                dep.definition,
+                None,
+                dep.position,
+                dep.yaw,
+                None,
+                dep.vitals.as_ref(),
+                dep.create_components,
+                dep.has_pet_owner.then_some(dep.owner),
+                dep.has_projectile_visual,
+            )
+        })
+    }
+
+    pub(crate) fn deployable_baselines(
+        &self,
+    ) -> impl Iterator<Item = &crate::script_snapshot_wire::StaticSceneBaseline> {
+        self.room_deployables
+            .values()
+            .filter_map(|dep| dep.observer_baseline.as_ref())
+    }
+
+    pub(in crate::game_combat) fn deployable_graphs(&self) -> Option<(Arc<GraphStore>, u64)> {
+        self.script_graphs
+            .as_ref()
+            .map(|(g, m)| (Arc::clone(g), *m))
+            .or_else(|| {
+                self.stock_bots
+                    .as_ref()
+                    .map(|c| (Arc::clone(&c.graphs), c.mode))
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn spawn_room_pet(
+        &mut self,
+        owner: u32,
+        team: u8,
+        pet_id: u32,
+        definition: u64,
+        attach: Option<u32>,
+        position: Vec3,
+        yaw: i32,
+        max_health: Option<f64>,
+        local_offset: Option<Vec3>,
+        tick: u32,
+    ) {
+        if self.room_pets.contains_key(&pet_id) {
+            return;
+        }
+        let graphs_and_mode = self.deployable_graphs();
+        let ice_wall = self.ability_rules.ice_wall.clone();
+        let is_ice_wall_root = definition == ice_wall.entity && attach.is_none();
+        let (vitals, authored_body_vitals) = if is_ice_wall_root {
+            (Some(Vitals::new(ice_wall.pillar_health, 0.0, 0.0)), false)
+        } else {
+            resolve_entity_vitals(
+                graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+                definition,
+                max_health,
+            )
+        };
+        // Brigitte's personal barrier (`0x2284`) spawns without `m_888BCD8B`, so
+        // attach it cleanly to Brigitte's front left arm on the wire.
+        const BRIG_SHIELD_DEF: u64 = 0x0400_0000_0000_2284;
+        let (attach, local_offset) = if definition == BRIG_SHIELD_DEF && attach.is_none() {
+            (Some(owner), Some([0.0, 1.0, 0.95]))
+        } else {
+            (attach, local_offset)
+        };
+        let Some(update) = entity_create_update(
+            pet_id,
+            team,
+            HERO_BIT,
+            definition,
+            attach,
+            position,
+            yaw,
+            local_offset,
+            vitals.as_ref(),
+            casc_verified_entity_components(definition, authored_body_vitals),
+        ) else {
+            return;
+        };
+        let (component, world_opt) = if let Some((graphs, mode)) = graphs_and_mode {
+            start_entity_vm(
+                graphs,
+                mode,
+                pet_id,
+                owner,
+                team,
+                definition,
+                position,
+                tick,
+                self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f)),
+                None,
+            )
+        } else {
+            (None, None)
+        };
+        let ecs_entity = self.world.spawn_empty().id();
+        let max_hp = vitals.as_ref().map_or(0.0, Vitals::maximum);
+        let create_components = casc_verified_entity_components(definition, authored_body_vitals);
+        let solid_wall = is_ice_wall_root;
+        let charge_ticks = if attach.is_none() && max_hp >= 800.0 {
+            186 // ~3.0s opening charge for B.O.B. companions
+        } else {
+            0
+        };
+        self.room_pets.insert(
+            pet_id,
+            RoomPet {
+                owner,
+                ecs_entity,
+                team,
+                definition,
+                attach,
+                local_offset,
+                position,
+                yaw,
+                vitals,
+                create_components,
+                published_movement: false,
+                solid_wall,
+                parent_pet: None,
+                ai_fire_cooldown: 16,
+                charge_ticks,
+                component,
+                world: world_opt,
+            },
+        );
+        self.created.push(update);
+        // Mei Ice Wall: automatically spawn flanking destructible solid pillars perpendicular to yaw.
+        if is_ice_wall_root {
+            let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
+            let (sin_y, cos_y) = rad.sin_cos();
+            let right = [cos_y, 0.0, -sin_y];
+            for &idx in &ice_wall.flank_offsets {
+                let offset = f64::from(idx) * ice_wall.pillar_spacing;
+                let pillar_pos = [
+                    position[0] + right[0] * offset,
+                    position[1],
+                    position[2] + right[2] * offset,
+                ];
+                let pillar_id = next_pet_wire_id();
+                let pillar_vitals = Vitals::new(ice_wall.pillar_health, 0.0, 0.0);
+                let pillar_components = casc_verified_entity_components(definition, false);
+                if let Some(pillar_update) = entity_create_update(
+                    pillar_id,
+                    team,
+                    HERO_BIT,
+                    definition,
+                    None,
+                    pillar_pos,
+                    yaw,
+                    None,
+                    Some(&pillar_vitals),
+                    pillar_components,
+                ) {
+                    let pillar_ecs = self.world.spawn_empty().id();
+                    self.room_pets.insert(
+                        pillar_id,
+                        RoomPet {
+                            owner,
+                            ecs_entity: pillar_ecs,
+                            team,
+                            definition,
+                            attach: None,
+                            local_offset: None,
+                            position: pillar_pos,
+                            yaw,
+                            vitals: Some(pillar_vitals),
+                            create_components: pillar_components,
+                            published_movement: false,
+                            solid_wall: true,
+                            parent_pet: Some(pet_id),
+                            ai_fire_cooldown: 0,
+                            charge_ticks: 0,
+                            component: None,
+                            world: None,
+                        },
+                    );
+                    self.created.push(pillar_update);
+                }
+            }
+        }
+    }
+
+    /// Spawn a 5-pillar solid destructible Ice Wall perpendicular to `yaw`,
+    /// where each pillar has independent HP and blocks movement + rays for both teams.
+    #[cfg(test)]
+    pub(in crate::game_combat) fn spawn_ice_wall_pillars(
+        &mut self,
+        owner: u32,
+        team: u8,
+        definition: u64,
+        center: Vec3,
+        yaw: i32,
+        tick: u32,
+    ) -> Vec<u32> {
+        let ice_wall = self.ability_rules.ice_wall.clone();
+        let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
+        let (sin_y, cos_y) = rad.sin_cos();
+        let right = [cos_y, 0.0, -sin_y];
+        let mut ids = Vec::with_capacity(ice_wall.flank_offsets.len() + 1);
+        for idx in -2i32..=2i32 {
+            let offset = f64::from(idx) * ice_wall.pillar_spacing;
+            let pos = [
+                center[0] + right[0] * offset,
+                center[1],
+                center[2] + right[2] * offset,
+            ];
+            let id = next_pet_wire_id();
+            self.spawn_room_pet(
+                owner,
+                team,
+                id,
+                definition,
+                None,
+                pos,
+                yaw,
+                Some(ice_wall.pillar_health),
+                None,
+                tick,
+            );
+            if let Some(pet) = self.room_pets.get_mut(&id) {
+                pet.solid_wall = true;
+            }
+            ids.push(id);
+        }
+        ids
+    }
+
+    /// Return solid blocking capsules for all living wall pillars so players
+    /// cannot clip through them and can stand on top of them.
+    pub(in crate::game_combat) fn solid_wall_capsules(
+        &self,
+    ) -> Vec<(u32, crate::contact_cache::CapsulePose)> {
+        self.room_pets
+            .iter()
+            .filter(|(_, pet)| {
+                pet.solid_wall && pet.vitals.as_ref().is_none_or(|v| v.death().is_none())
+            })
+            .map(|(&wire, pet)| {
+                (
+                    wire,
+                    crate::contact_cache::CapsulePose {
+                        position: pet.position.map(|v| v as f32),
+                        radius: 0.78,
+                        top: 2.6,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(in crate::game_combat) fn despawn_room_pet(&mut self, pet_id: u32) {
+        if let Some(pet) = self.room_pets.shift_remove(&pet_id) {
+            let _ = self.world.despawn(pet.ecs_entity);
+            Arc::make_mut(&mut self.retired_entity_ids).insert(pet_id);
+            self.retired_enemies.push(pet_id);
+        }
+        // Clean up any flanking sub-pillars linked to this parent pet (e.g. Mei Ice Wall).
+        let children: Vec<u32> = self
+            .room_pets
+            .iter()
+            .filter(|(_, p)| p.parent_pet == Some(pet_id))
+            .map(|(&id, _)| id)
+            .collect();
+        for child_id in children {
+            if let Some(child) = self.room_pets.shift_remove(&child_id) {
+                let _ = self.world.despawn(child.ecs_entity);
+                Arc::make_mut(&mut self.retired_entity_ids).insert(child_id);
+                self.retired_enemies.push(child_id);
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn retire_owner_pets_and_deployables(&mut self, owner: u32) {
+        let dead_pets: Vec<u32> = self
+            .room_pets
+            .iter()
+            .filter(|(_, pet)| pet.owner == owner)
+            .map(|(&id, _)| id)
+            .collect();
+        for pet_id in dead_pets {
+            self.despawn_room_pet(pet_id);
+        }
+        let dead_deployables: Vec<u32> = self
+            .room_deployables
+            .iter()
+            .filter(|(_, d)| d.owner == owner)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in dead_deployables {
+            if let Some(dep) = self.room_deployables.shift_remove(&id) {
+                let _ = self.world.despawn(dep.ecs_entity);
+                Arc::make_mut(&mut self.retired_entity_ids).insert(id);
+                self.retired_enemies.push(id);
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn spawn_impact_deployable(
+        &mut self,
+        owner: u32,
+        team: u8,
+        spawn: ImpactSpawn,
+        position: Vec3,
+        yaw: i32,
+        tick: u32,
+    ) {
+        // Bound active deployables per owner by retiring the oldest if needed.
+        let owner_ids: Vec<u32> = self
+            .room_deployables
+            .iter()
+            .filter(|(_, d)| d.owner == owner)
+            .map(|(&id, _)| id)
+            .collect();
+        if owner_ids.len() >= MAX_DEPLOYABLES_PER_OWNER {
+            if let Some(&oldest) = owner_ids.first() {
+                if let Some(dep) = self.room_deployables.shift_remove(&oldest) {
+                    let _ = self.world.despawn(dep.ecs_entity);
+                    self.retired_enemies.push(oldest);
+                }
+            }
+        }
+        let entity = next_deployable_wire_id();
+        let graphs_and_mode = self.deployable_graphs();
+        let body = graphs_and_mode
+            .as_ref()
+            .and_then(|(graphs, _)| graphs.persistent_projectile(spawn.definition));
+        let proximity = graphs_and_mode.as_ref().and_then(|(graphs, mode)| {
+            let hero = self
+                .players_by_wire
+                .get(&owner)
+                .and_then(|&e| self.world.get::<super::PlayerBodyState>(e))
+                .map_or(0, |p| p.hero);
+            proximity::Proximity::from_definition(
+                body?,
+                proximity::Inputs {
+                    entity,
+                    creator: owner,
+                    frame: self.spatial_frame.as_ref().map(|(_, f)| f.as_ref()),
+                    rules: graphs,
+                    mode: *mode,
+                    hero,
+                    tick,
+                },
+            )
+        });
+        let (vitals, authored_body_vitals) = resolve_entity_vitals(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            spawn.definition,
+            proximity.as_ref().map(|p| p.health),
+        );
+        let supported = body.map(|body| &body.components).map_or_else(
+            || casc_verified_entity_components(spawn.definition, authored_body_vitals),
+            |components| {
+                (
+                    components.contains("STUTargetTagComponent"),
+                    components.contains("STUHealthComponent"),
+                )
+            },
+        );
+        let has_pet_owner = body.is_some_and(|b| b.components.contains("STUPetComponent"));
+        let has_projectile_visual =
+            body.is_some_and(|b| b.components.contains("STUProjectileVisualComponent"));
+        let Some(update) = entity_create_update_ext(
+            entity,
+            team,
+            0, // A deployed projectile inherits team affiliation alone.
+            spawn.definition,
+            None,
+            position,
+            yaw,
+            None,
+            vitals.as_ref(),
+            supported,
+            has_pet_owner.then_some(owner),
+            has_projectile_visual,
+        ) else {
+            return;
+        };
+        let armed_effects = graphs_and_mode.as_ref().and_then(|(graphs, _)| {
+            crate::script_snapshot_wire::ArmingEffects::from_definition(graphs, body?)
+        });
+        let (component, world_opt) = if proximity.is_some() {
+            // The room owns the authored tracking and radial damage.
+            (None, None)
+        } else if let Some((graphs, mode)) = graphs_and_mode {
+            start_entity_vm(
+                graphs,
+                mode,
+                entity,
+                owner,
+                team,
+                spawn.definition,
+                position,
+                tick,
+                self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f)),
+                spawn.on_spawn_graph,
+            )
+        } else {
+            (None, None)
+        };
+        let max_ticks = if let Some(p) = &proximity {
+            p.lifetime
+        } else if component.is_some() {
+            SCRIPTED_DEPLOYABLE_MAX_TICKS
+        } else {
+            SCRIPTLESS_DEPLOYABLE_TICKS
+        };
+        let ecs_entity = self.world.spawn_empty().id();
+        self.room_deployables.insert(
+            entity,
+            RoomDeployable {
+                owner,
+                ecs_entity,
+                team,
+                definition: spawn.definition,
+                position,
+                yaw,
+                vitals,
+                create_components: supported,
+                has_pet_owner,
+                has_projectile_visual,
+                proximity,
+                spawned_tick: tick,
+                max_ticks,
+                armed_effects,
+                observer_baseline: None,
+                component,
+                world: world_opt,
+            },
+        );
+        self.created.push(update);
+    }
+
+    pub(in crate::game_combat) fn transfer_owner_pets_and_deployables(
+        &mut self,
+        old_owner: u32,
+        new_owner: u32,
+    ) {
+        for pet in self.room_pets.values_mut() {
+            if pet.owner == old_owner {
+                pet.owner = new_owner;
+                if let Some(world) = pet.world.as_mut() {
+                    world.owner = new_owner;
+                }
+            }
+            if pet.attach == Some(old_owner) {
+                pet.attach = Some(new_owner);
+            }
+        }
+        for dep in self.room_deployables.values_mut() {
+            if dep.owner == old_owner {
+                dep.owner = new_owner;
+                if let Some(world) = dep.world.as_mut() {
+                    world.owner = new_owner;
+                }
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn probe_barrier_ray(
+        &self,
+        attacker_team: Option<u8>,
+        ffa: bool,
+        origin: Vec3,
+        direction: Vec3,
+        max_dist: f64,
+    ) -> Option<(u32, bool, f64, Vec3)> {
+        Self::probe_barrier_ray_in(
+            &self.room_pets,
+            &self.room_deployables,
+            attacker_team,
+            ffa,
+            origin,
+            direction,
+            max_dist,
+        )
+    }
+
+    pub(in crate::game_combat) fn probe_barrier_ray_in(
+        room_pets: &IndexMap<u32, RoomPet>,
+        room_deployables: &IndexMap<u32, RoomDeployable>,
+        attacker_team: Option<u8>,
+        ffa: bool,
+        origin: Vec3,
+        direction: Vec3,
+        max_dist: f64,
+    ) -> Option<(u32, bool, f64, Vec3)> {
+        if max_dist <= 0.0 || !max_dist.is_finite() {
+            return None;
+        }
+        let mut best: Option<(u32, bool, f64, Vec3)> = None;
+        for (&wire, pet) in room_pets {
+            let Some(vitals) = pet.vitals.as_ref() else {
+                continue;
+            };
+            if vitals.death().is_some() {
+                continue;
+            }
+            if !pet.solid_wall && !ffa && attacker_team == Some(pet.team) {
+                continue;
+            }
+            let hit = if pet.attach.is_some() && vitals.maximum() >= 200.0 {
+                // Oriented barrier panel in front of the owner (e.g. Reinhardt / Brigitte shields).
+                let yaw = f64::from(pet.yaw) * std::f64::consts::TAU / 65_536.0;
+                let (sin_y, cos_y) = yaw.sin_cos();
+                let fwd = [sin_y, 0.0, cos_y];
+                let right = [cos_y, 0.0, -sin_y];
+                let offset = pet.local_offset.unwrap_or([0.0, 1.15, 1.1]);
+                let fwd_dist = offset[2].max(0.85);
+                let center = [
+                    pet.position[0] + right[0] * offset[0] + fwd[0] * fwd_dist,
+                    pet.position[1] + offset[1],
+                    pet.position[2] + right[2] * offset[0] + fwd[2] * fwd_dist,
+                ];
+                let (half_w, half_h) = if vitals.maximum() >= 800.0 {
+                    (2.8, 1.65)
+                } else {
+                    (0.95, 1.15)
+                };
+                let denom = direction[0] * fwd[0] + direction[2] * fwd[2];
+                if denom.abs() > 1e-5 {
+                    let t = ((center[0] - origin[0]) * fwd[0] + (center[2] - origin[2]) * fwd[2])
+                        / denom;
+                    if t >= 0.0 && t <= max_dist {
+                        let p = [
+                            origin[0] + direction[0] * t,
+                            origin[1] + direction[1] * t,
+                            origin[2] + direction[2] * t,
+                        ];
+                        let dx = p[0] - center[0];
+                        let dy = p[1] - center[1];
+                        let dz = p[2] - center[2];
+                        let along_r = dx * right[0] + dz * right[2];
+                        if along_r.abs() <= half_w && dy.abs() <= half_h {
+                            let normal = if denom < 0.0 {
+                                fwd
+                            } else {
+                                [-fwd[0], 0.0, -fwd[2]]
+                            };
+                            Some((t, normal))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                let (radius, height): (f64, f64) = if vitals.maximum() >= 250.0 {
+                    (1.9, 2.5)
+                } else {
+                    (0.65, 1.4)
+                };
+                let bottom = [
+                    pet.position[0],
+                    pet.position[1] + radius.min(0.6),
+                    pet.position[2],
+                ];
+                let top = [pet.position[0], pet.position[1] + height, pet.position[2]];
+                crate::static_ray::capsule_entry_distance(
+                    origin, direction, max_dist, bottom, top, radius,
+                )
+                .map(|dist| {
+                    let hit_pt = crate::static_ray::along(origin, direction, dist);
+                    let nx = hit_pt[0] - pet.position[0];
+                    let nz = hit_pt[2] - pet.position[2];
+                    let nlen = nx.hypot(nz).max(1e-5);
+                    (dist, [nx / nlen, 0.0, nz / nlen])
+                })
+            };
+            if let Some((dist, normal)) = hit {
+                if best.is_none_or(|(_, _, prev, _)| dist < prev) {
+                    best = Some((wire, true, dist, normal));
+                }
+            }
+        }
+        for (&wire, dep) in room_deployables {
+            let Some(vitals) = dep.vitals.as_ref() else {
+                continue;
+            };
+            if vitals.death().is_some() {
+                continue;
+            }
+            if !ffa && attacker_team == Some(dep.team) {
+                continue;
+            }
+            let (radius, bottom_y, height) = if dep.proximity.is_some() {
+                (0.28, 0.0, 0.35)
+            } else if vitals.maximum() >= 250.0 {
+                (1.6, 0.3, 2.3)
+            } else {
+                (0.55, 0.3, 1.1)
+            };
+            let bottom = [dep.position[0], dep.position[1] + bottom_y, dep.position[2]];
+            let top = [dep.position[0], dep.position[1] + height, dep.position[2]];
+            if let Some(dist) = crate::static_ray::capsule_entry_distance(
+                origin, direction, max_dist, bottom, top, radius,
+            ) {
+                if best.is_none_or(|(_, _, prev, _)| dist < prev) {
+                    let hit_pt = crate::static_ray::along(origin, direction, dist);
+                    let nx = hit_pt[0] - dep.position[0];
+                    let nz = hit_pt[2] - dep.position[2];
+                    let nlen = nx.hypot(nz).max(1e-5);
+                    best = Some((wire, false, dist, [nx / nlen, 0.0, nz / nlen]));
+                }
+            }
+        }
+        best
+    }
+
+    pub(in crate::game_combat) fn damage_barrier_or_deployable(
+        &mut self,
+        wire: u32,
+        is_pet: bool,
+        damage: f64,
+        source: u32,
+        tick: u32,
+        now: Duration,
+    ) -> f64 {
+        if damage <= 0.0 || !damage.is_finite() {
+            return 0.0;
+        }
+        let death = Death {
+            time: now.as_secs_f64(),
+            frame: tick,
+            killer: source,
+        };
+        let health = if is_pet {
+            self.room_pets.get_mut(&wire).and_then(|pet| {
+                let owner = pet.owner;
+                let is_barrier = pet.attach.is_some()
+                    || pet.solid_wall
+                    || pet
+                        .vitals
+                        .as_ref()
+                        .is_some_and(|v| v.maximum() >= 450.0 && pet.ai_fire_cooldown == 0);
+                pet.vitals
+                    .as_mut()
+                    .map(|vitals| (vitals, pet.create_components.1, owner, is_barrier))
+            })
+        } else {
+            self.room_deployables.get_mut(&wire).and_then(|dep| {
+                let owner = dep.owner;
+                let is_barrier = dep
+                    .vitals
+                    .as_ref()
+                    .is_some_and(|v| v.maximum() >= 450.0 && dep.proximity.is_none());
+                dep.vitals
+                    .as_mut()
+                    .map(|vitals| (vitals, dep.create_components.1, owner, is_barrier))
+            })
+        };
+        let Some((vitals, wire_vitals, prop_owner, is_barrier)) = health else {
+            return 0.0;
+        };
+        if vitals.death().is_some() {
+            return 0.0;
+        }
+        let max_hp = vitals.maximum();
+        let outcome = vitals.damage(damage, death);
+        if outcome.dealt > 0.0 || outcome.killed {
+            self.scripted_health
+                .extend(take_entity_health(wire, vitals, wire_vitals));
+        }
+        if outcome.dealt > 0.0 && is_barrier && source != prop_owner {
+            let now_secs = Self::sim_now_secs(tick);
+            if let Some((blocker_owner, _)) = self.resolve_player_owner(prop_owner) {
+                self.scoreboard
+                    .record_damage_blocked(blocker_owner, outcome.dealt, now_secs);
+            }
+            if let Some((attacker_owner, _)) = self.resolve_player_owner(source) {
+                self.scoreboard
+                    .record_barrier_damage(attacker_owner, outcome.dealt, now_secs);
+            }
+        }
+        if outcome.killed && !is_barrier && source != prop_owner {
+            let points = if max_hp >= 500.0 { 50 } else { 25 };
+            self.award_retail_score_event(
+                source,
+                points,
+                crate::game_progression::SCORE_LABEL_PET_ELIMINATION,
+                tick,
+            );
+        }
+        outcome.dealt
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn intercept_barrier_ray(
+        &mut self,
+        attacker_team: Option<u8>,
+        ffa: bool,
+        origin: Vec3,
+        direction: Vec3,
+        max_dist: f64,
+        damage: f64,
+        source: u32,
+        tick: u32,
+        now: Duration,
+    ) -> Option<(u32, f64)> {
+        let (wire, is_pet, dist, _) =
+            self.probe_barrier_ray(attacker_team, ffa, origin, direction, max_dist)?;
+        self.damage_barrier_or_deployable(wire, is_pet, damage, source, tick, now);
+        Some((wire, dist))
+    }
+
+    /// Check whether a player's shot intersects one of their own active throwable
+    /// explosive deployables (e.g. Ashe Dynamite) and detonate it immediately with
+    /// splash + burn DoT.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn detonate_owner_deployable_ray(
+        &mut self,
+        shooter: u32,
+        shooter_team: u8,
+        ffa: bool,
+        origin: Vec3,
+        direction: Vec3,
+        max_dist: f64,
+        tick: u32,
+        now: Duration,
+    ) -> Option<f64> {
+        if self.room_deployables.is_empty() || max_dist <= 0.0 {
+            return None;
+        }
+        let mut hit: Option<(u32, f64, Vec3)> = None;
+        for (&wire, dep) in &self.room_deployables {
+            // Only owner-shootable unarmored/low-HP throwables (not turrets/lamps with >= 100 HP,
+            // and never Wrecking Ball's own Proximity Mines).
+            if dep.owner != shooter
+                || dep.proximity.is_some()
+                || dep.vitals.as_ref().is_some_and(|v| v.maximum() >= 100.0)
+            {
+                continue;
+            }
+            let center = [dep.position[0], dep.position[1] + 0.25, dep.position[2]];
+            if let Some(dist) = crate::static_ray::capsule_entry_distance(
+                origin, direction, max_dist, center, center, 0.45,
+            ) {
+                if hit.is_none_or(|(_, prev, _)| dist < prev) {
+                    hit = Some((wire, dist, center));
+                }
+            }
+        }
+        let (wire, dist, center) = hit?;
+        if let Some(dep) = self.room_deployables.shift_remove(&wire) {
+            let _ = self.world.despawn(dep.ecs_entity);
+            Arc::make_mut(&mut self.retired_entity_ids).insert(wire);
+            self.retired_enemies.push(wire);
+        }
+        let radius = 5.0_f64;
+        let targets: Vec<(u32, f64)> = self
+            .spatial_frame
+            .as_ref()
+            .map(|(_, frame)| {
+                frame
+                    .candidates()
+                    .iter()
+                    .filter(|c| ffa || c.team != Some(shooter_team) || c.entity == shooter)
+                    .filter_map(|c| {
+                        let dx = c.position[0] - center[0];
+                        let dy = (c.position[1] + 0.9) - center[1];
+                        let dz = c.position[2] - center[2];
+                        let d = dx.hypot(dy).hypot(dz);
+                        (d <= radius).then_some((c.entity, d))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let death = Death {
+            time: now.as_secs_f64(),
+            frame: tick,
+            killer: shooter,
+        };
+        let burn_ticks: u16 = 310; // ~5.0s at 62Hz
+        let burn_per_tick = 100.0 / f64::from(burn_ticks);
+        for (target, d) in targets {
+            let falloff = (1.0 - (d / radius) * 0.6).clamp(0.4, 1.0);
+            let burst = if target == shooter {
+                37.5 * falloff
+            } else {
+                75.0 * falloff
+            };
+            if let Ok(Some(outcome)) = self.apply_health(
+                target,
+                crate::game_combat::HealthEffect::Damage(burst),
+                death,
+                now,
+                None,
+            ) {
+                if outcome.delta < 0.0 {
+                    self.emit_ability_damage_feedback(
+                        shooter,
+                        target,
+                        tick,
+                        -outcome.delta,
+                        outcome.killed,
+                        outcome.elim_fire,
+                        None,
+                    );
+                }
+            }
+            let entry = self.actor_statuses.entry(target).or_default();
+            entry.dot_ticks = burn_ticks;
+            entry.dot_per_tick = if target == shooter {
+                burn_per_tick * 0.5
+            } else {
+                burn_per_tick
+            };
+            entry.dot_source = shooter;
+        }
+        Some(dist)
+    }
+
+    /// Immortality Field check: if a living actor stands within 6.5m of an allied
+    /// grounded deployable with a retail lamp health pool (`120..=260` HP), return
+    /// the 20% minimum HP clamp floor.
+    pub(in crate::game_combat) fn immortality_floor_active(
+        &self,
+        position: Vec3,
+        team: u8,
+    ) -> bool {
+        let near = |dep_pos: Vec3| {
+            let dx = dep_pos[0] - position[0];
+            let dy = dep_pos[1] - position[1];
+            let dz = dep_pos[2] - position[2];
+            dx.hypot(dz) <= 6.5 && dy.abs() <= 4.0
+        };
+        self.room_deployables.values().any(|dep| {
+            dep.team == team
+                && dep
+                    .vitals
+                    .as_ref()
+                    .is_some_and(|v| v.death().is_none() && (120.0..=260.0).contains(&v.maximum()))
+                && near(dep.position)
+        }) || self.room_pets.values().any(|pet| {
+            pet.team == team
+                && pet.attach.is_none()
+                && pet
+                    .vitals
+                    .as_ref()
+                    .is_some_and(|v| v.death().is_none() && (120.0..=260.0).contains(&v.maximum()))
+                && near(pet.position)
+        })
+    }
+
+    /// Teleporter interact (`F`): when an allied player presses Interact within 2.5m
+    /// of one pad of a paired allied deployable/pet (e.g. Symmetra Teleporter),
+    /// return the paired exit pad position.
+    pub(in crate::game_combat) fn teleporter_exit_for(
+        &self,
+        position: Vec3,
+        team: u8,
+    ) -> Option<(Vec3, u32)> {
+        let pads: Vec<(u32, u64, Vec3, u32)> = self
+            .room_pets
+            .iter()
+            .filter(|(_, p)| p.team == team && p.attach.is_none())
+            .map(|(&w, p)| (w, p.definition, p.position, p.owner))
+            .chain(
+                self.room_deployables
+                    .iter()
+                    .filter(|(_, d)| d.team == team)
+                    .map(|(&w, d)| (w, d.definition, d.position, d.owner)),
+            )
+            .collect();
+        for &(wire, def, pos, owner) in &pads {
+            let dist = (pos[0] - position[0])
+                .hypot(pos[2] - position[2])
+                .hypot(pos[1] - position[1]);
+            if dist <= 2.5 {
+                if let Some(&(_, _, dest, _)) = pads
+                    .iter()
+                    .find(|&&(other_w, other_def, _, _)| other_w != wire && other_def == def)
+                {
+                    return Some(([dest[0], dest[1] + 0.1, dest[2]], owner));
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(in crate::game_combat) fn advance_deployables(&mut self, tick: u32) {
+        let now =
+            Duration::from_secs_f64(f64::from(tick) * crate::game_clock::TICK_PERIOD.as_secs_f64());
+        self.advance_deployables_at(tick, now);
+    }
+
+    pub(in crate::game_combat) fn advance_deployables_at(&mut self, tick: u32, now: Duration) {
+        self.step_status_effects(tick);
+        self.advance_scheduled_voices(tick);
+        self.advance_progression_and_replay(tick);
+        self.step_hero_mechanics(tick, now);
+        let frame = self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f));
+
+        // Step active room pets (barriers, turrets, walls, teleporters).
+        if !self.room_pets.is_empty() {
+            let mut dead_pets = Vec::new();
+            let attached_poses: Vec<(u32, Vec3, i32)> = self
+                .room_pets
+                .iter()
+                .filter_map(|(&id, pet)| {
+                    let parent = pet.attach?;
+                    let (pos, angles) = frame.as_deref()?.actor_pose(parent)?;
+                    Some((id, pos, angles[0]))
+                })
+                .collect();
+            for (id, pos, yaw) in attached_poses {
+                if let Some(pet) = self.room_pets.get_mut(&id) {
+                    pet.position = pos;
+                    pet.yaw = yaw;
+                }
+            }
+            for (&id, pet) in &mut self.room_pets {
+                if let (Some(component), Some(world)) = (pet.component.as_mut(), pet.world.as_mut())
+                {
+                    world.tick = tick;
+                    world.position = pet.position;
+                    world.spatial_frame = frame.clone();
+                    if component.advance_unposed(tick, false, world).is_err() {
+                        pet.component = None;
+                    } else if let Some(shots) = component.take_reported_shots() {
+                        if !shots.is_empty() {
+                            queue_deployable_volley_hits(component, world, &shots, tick);
+                        }
+                    }
+                }
+                if let Some(vitals) = pet.vitals.as_mut() {
+                    self.scripted_health.extend(take_entity_health(
+                        id,
+                        vitals,
+                        pet.create_components.1,
+                    ));
+                    if vitals.death().is_some() {
+                        dead_pets.push(id);
+                    }
+                }
+            }
+            for id in dead_pets {
+                self.despawn_room_pet(id);
+            }
+        }
+
+        if self.room_deployables.is_empty() {
+            return;
+        }
+        let encoder = self
+            .script_graphs
+            .as_ref()
+            .map(|(g, _)| g.as_ref())
+            .zip(self.script_codecs.as_deref())
+            .or_else(|| {
+                self.stock_bots
+                    .as_ref()
+                    .map(|c| (c.graphs.as_ref(), c.codecs.as_ref()))
+            })
+            .map(|(graphs, codecs)| {
+                crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs)
+            });
+        let mut expired = Vec::new();
+        for (&id, deployable) in &mut self.room_deployables {
+            if let (Some(component), Some(world)) =
+                (deployable.component.as_mut(), deployable.world.as_mut())
+            {
+                world.tick = tick;
+                world.spatial_frame = frame.clone();
+                if component.advance_unposed(tick, false, world).is_err() {
+                    deployable.component = None;
+                } else if let Some(shots) = component.take_reported_shots() {
+                    if !shots.is_empty() {
+                        queue_deployable_volley_hits(component, world, &shots, tick);
+                    }
+                }
+            }
+            if let (Some(effects), Some(encoder)) = (&deployable.armed_effects, &encoder) {
+                if deployable.observer_baseline.is_none()
+                    && tick.saturating_sub(deployable.spawned_tick) >= effects.ticks
+                    && effects.enabled(deployable.component.as_ref().and_then(Component::snapshot))
+                {
+                    let snapshot = effects.snapshot(id);
+                    if let Ok(payload) = encoder.full(&snapshot) {
+                        deployable.observer_baseline =
+                            Some(crate::script_snapshot_wire::StaticSceneBaseline {
+                                snapshot,
+                                payload,
+                            });
+                    }
+                }
+            }
+            if let Some(vitals) = deployable.vitals.as_mut() {
+                self.scripted_health.extend(take_entity_health(
+                    id,
+                    vitals,
+                    deployable.create_components.1,
+                ));
+            }
+            if deployable.is_expired(tick) {
+                expired.push(id);
+            }
+        }
+        for id in expired {
+            if let Some(dep) = self.room_deployables.shift_remove(&id) {
+                let _ = self.world.despawn(dep.ecs_entity);
+                Arc::make_mut(&mut self.retired_entity_ids).insert(id);
+                self.retired_enemies.push(id);
+            }
+        }
+    }
+}

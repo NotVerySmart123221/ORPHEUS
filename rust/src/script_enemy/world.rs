@@ -1469,19 +1469,24 @@ impl World for EnemyWorld<'_> {
     }
 
     fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
+        let host = crate::entity_script_host::EntityHostIdentity {
+            body: self.binding.body,
+            controller: self.binding.controller,
+            team: self.binding.team,
+            position: self.binding.pose.position,
+            movement: self.binding.pose,
+        };
+        if let Some(resolved) = crate::entity_script_host::EntityScriptHost::resolve_relation(
+            host, relation, entity, false,
+        ) {
+            return Some(resolved);
+        }
         match relation {
-            EntityRelation::OwningController
-            | EntityRelation::CurrentPossessor
-            | EntityRelation::AiControlEntity
-                if entity == self.binding.body =>
-            {
+            EntityRelation::AiControlEntity if entity == self.binding.body => {
                 Some(self.binding.controller)
             }
             EntityRelation::AiControlEntity if entity == self.binding.controller => {
                 Some(self.binding.controller)
-            }
-            EntityRelation::PossessedBody if entity == self.binding.controller => {
-                Some(self.binding.body)
             }
             EntityRelation::AiControlEntity if site.graph == 0x0079 => self
                 .control_records

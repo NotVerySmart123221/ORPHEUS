@@ -10,7 +10,7 @@ use crate::{
 };
 
 impl WorldDelivery {
-    pub(super) fn queue_control_presentation(
+    pub(in crate::game_replication) fn queue_control_presentation(
         &mut self,
         scene: &PreparedScene,
         tick: u32,

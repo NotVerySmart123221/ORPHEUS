@@ -12,7 +12,7 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::accounts::parse_guid;
+use orpheus_runtime::format::parse_guid;
 
 const DEFAULT_RULES_JSON: &str = include_str!("hero_ability_rules_defaults.json");
 const MAX_RULES_BYTES: usize = 256 * 1024;
@@ -25,7 +25,7 @@ static DEFAULT_RULES: LazyLock<Arc<HeroAbilityRules>> = LazyLock::new(|| {
 });
 
 #[derive(Clone, Debug)]
-pub(crate) struct IceWallRule {
+pub struct IceWallRule {
     pub entity: u64,
     pub pillar_health: f64,
     pub pillar_spacing: f64,
@@ -33,7 +33,7 @@ pub(crate) struct IceWallRule {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct JunkratTrapRule {
+pub struct JunkratTrapRule {
     pub entities: Vec<u64>,
     pub trigger_radius: f64,
     pub trigger_height: f64,
@@ -42,13 +42,13 @@ pub(crate) struct JunkratTrapRule {
 }
 
 impl JunkratTrapRule {
-    pub(crate) fn matches_entity(&self, definition: u64) -> bool {
+    pub fn matches_entity(&self, definition: u64) -> bool {
         self.entities.contains(&definition)
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct JunkratMineRule {
+pub struct JunkratMineRule {
     pub entity: u64,
     pub blast_radius: f64,
     pub max_damage: f64,
@@ -60,7 +60,7 @@ pub(crate) struct JunkratMineRule {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct BeamScalingRule {
+pub struct BeamScalingRule {
     pub max_base_tick_damage: f64,
     pub symmetra_body: u64,
     pub symmetra_charge_per_tick: f32,
@@ -71,7 +71,7 @@ pub(crate) struct BeamScalingRule {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RoadhogHookRule {
+pub struct RoadhogHookRule {
     pub body: u64,
     pub min_distance: f64,
     pub max_distance: f64,
@@ -80,17 +80,17 @@ pub(crate) struct RoadhogHookRule {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct GenjiDashResetRule {
+pub struct GenjiDashResetRule {
     pub body: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct EchoDuplicateRule {
+pub struct EchoDuplicateRule {
     pub duration_ticks: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct DvaMechRule {
+pub struct DvaMechRule {
     pub meka_body: u64,
     pub pilot_body: u64,
     pub self_destruct_min_speed: f64,
@@ -100,7 +100,7 @@ pub(crate) struct DvaMechRule {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct PostureBodiesRule {
+pub struct PostureBodiesRule {
     pub bastion_body: u64,
     pub bastion_sentry_max_speed: f64,
     pub wrecking_ball_body: u64,
@@ -110,7 +110,7 @@ pub(crate) struct PostureBodiesRule {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct SombraHackRule {
+pub struct SombraHackRule {
     pub effect: u64,
     pub interrupt_ticks: u32,
     pub health_pack_range: f64,
@@ -118,7 +118,7 @@ pub(crate) struct SombraHackRule {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ProjectileStatusEffectBehavior {
+pub enum ProjectileStatusEffectBehavior {
     Stun {
         wrapper_graph: u32,
         fallback_secs: f64,
@@ -142,7 +142,7 @@ pub(crate) enum ProjectileStatusEffectBehavior {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct HeroAbilityRules {
+pub struct HeroAbilityRules {
     pub ice_wall: IceWallRule,
     pub junkrat_trap: JunkratTrapRule,
     pub junkrat_mine: JunkratMineRule,
@@ -166,17 +166,17 @@ impl Default for HeroAbilityRules {
 
 impl HeroAbilityRules {
     /// Returns the embedded retail 1.74 rule catalog without allocating.
-    pub(crate) fn defaults() -> &'static Self {
+    pub fn defaults() -> &'static Self {
         DEFAULT_RULES.as_ref()
     }
 
     /// Returns a cheaply cloned `Arc` handle to the embedded default rule catalog.
-    pub(crate) fn default_shared() -> Arc<Self> {
+    pub fn default_shared() -> Arc<Self> {
         Arc::clone(&DEFAULT_RULES)
     }
 
     /// Loads an optional runtime override file (falling back to embedded defaults if missing).
-    pub(crate) fn load(path: impl AsRef<Path>) -> io::Result<Arc<Self>> {
+    pub fn load(path: impl AsRef<Path>) -> io::Result<Arc<Self>> {
         let path = path.as_ref();
         match fs::read(path) {
             Ok(bytes) => {
@@ -194,7 +194,7 @@ impl HeroAbilityRules {
         }
     }
 
-    pub(crate) fn from_json(text: &str) -> io::Result<Self> {
+    pub fn from_json(text: &str) -> io::Result<Self> {
         let raw: RawHeroAbilityRules = serde_json::from_str(text)
             .map_err(|error| invalid_data(format!("invalid hero ability rules JSON: {error}")))?;
         if raw.version != 1 {
@@ -440,15 +440,15 @@ impl HeroAbilityRules {
         })
     }
 
-    pub(crate) fn is_heal_aura_effect(&self, effect: u64) -> bool {
+    pub fn is_heal_aura_effect(&self, effect: u64) -> bool {
         effect == 0 || self.heal_aura_effects.contains(&effect)
     }
 
-    pub(crate) fn status_script(&self, effect: u64) -> Option<u32> {
+    pub fn status_script(&self, effect: u64) -> Option<u32> {
         self.status_scripts.get(&effect).copied()
     }
 
-    pub(crate) fn load_with_status_scripts(
+    pub fn load_with_status_scripts(
         rules_path: impl AsRef<Path>,
         scripts_path: impl AsRef<Path>,
     ) -> io::Result<Arc<Self>> {
@@ -487,10 +487,7 @@ impl HeroAbilityRules {
         Ok(rules)
     }
 
-    pub(crate) fn projectile_status_effect(
-        &self,
-        effect: u64,
-    ) -> Option<ProjectileStatusEffectBehavior> {
+    pub fn projectile_status_effect(&self, effect: u64) -> Option<ProjectileStatusEffectBehavior> {
         self.projectile_status_effects.get(&effect).copied()
     }
 }

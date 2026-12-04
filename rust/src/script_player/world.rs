@@ -2806,29 +2806,33 @@ impl World for BodyWorld {
         {
             return None;
         }
+        if matches!(relation, EntityRelation::OwningController)
+            && self
+                .spatial_frame
+                .as_deref()
+                .is_some_and(|frame| frame.is_unowned_body(entity) || frame.is_retired(entity))
+        {
+            return Some(0);
+        }
+        let host = crate::entity_script_host::EntityHostIdentity {
+            body: self.entity,
+            controller: self.controller,
+            team: 0,
+            position: self.position,
+            movement: self.movement,
+        };
+        if let Some(resolved) = crate::entity_script_host::EntityScriptHost::resolve_relation(
+            host,
+            relation,
+            entity,
+            self.in_transfer_startup,
+        ) {
+            return Some(resolved);
+        }
         match relation {
-            // Ordinary room bodies have no pet owner to read from component 72.
-            EntityRelation::OwningController
-                if self.spatial_frame.as_deref().is_some_and(|frame| {
-                    frame.is_unowned_body(entity) || frame.is_retired(entity)
-                }) =>
-            {
-                Some(0)
-            }
-            EntityRelation::CurrentPossessor
-                if entity == self.entity && self.in_transfer_startup =>
-            {
-                Some(0)
-            }
-            EntityRelation::OwningController | EntityRelation::CurrentPossessor
-                if entity == self.entity =>
-            {
-                Some(self.controller)
-            }
             EntityRelation::OwningController => {
                 self.spatial_frame.as_deref()?.actor_controller(entity)
             }
-            EntityRelation::PossessedBody if entity == self.controller => Some(self.entity),
             EntityRelation::PossessedBody if !valid_entity(entity) => Some(0),
             EntityRelation::ControllerBodyField if entity == self.controller => Some(self.entity),
             EntityRelation::ControllerBodyField

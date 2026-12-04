@@ -455,7 +455,7 @@ impl SplineMover {
         self.step_sampled(now, f64::INFINITY)
     }
 
-    pub(crate) fn sample_occupants(
+    pub fn sample_occupants(
         &mut self,
         position: [f64; 3],
         actors: &[ActorSample],
@@ -477,7 +477,7 @@ impl SplineMover {
         }
     }
 
-    pub(crate) fn step_sampled(&mut self, now: f64, end: f64) -> SplineStepEvents {
+    pub fn step_sampled(&mut self, now: f64, end: f64) -> SplineStepEvents {
         let mut events = SplineStepEvents {
             open_gates: Vec::new(),
             close_gates: Vec::new(),
@@ -995,7 +995,7 @@ pub enum BarrierKind {
 }
 
 impl BarrierKind {
-    pub(crate) fn is_room_visual(self) -> bool {
+    pub fn is_room_visual(self) -> bool {
         matches!(
             self,
             Self::TeamBarrier | Self::Overlay | Self::RestrictedSign
@@ -1082,7 +1082,7 @@ impl BarrierEntry {
         }
     }
 
-    pub(crate) fn door_command(&self, opened: bool, now: f64, wait: f64) -> RouteGateCommand {
+    pub fn door_command(&self, opened: bool, now: f64, wait: f64) -> RouteGateCommand {
         let (delay, duration) = if opened {
             (self.open_delay, self.open_seconds)
         } else {

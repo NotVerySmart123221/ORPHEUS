@@ -123,7 +123,7 @@ fn direct_cone_direction(
     rotate(forward, axis, f64::from(radius)).map(|value| f64::from(value as f32))
 }
 
-pub(crate) fn for_each_authored_hitscan_direction(
+pub fn for_each_authored_hitscan_direction(
     node: &Node,
     shot: &ReportedShot,
     forward: Vec3,
@@ -241,7 +241,7 @@ pub(crate) fn for_each_authored_hitscan_direction(
     }
 }
 
-pub(crate) fn authored_ring_directions(
+pub fn authored_ring_directions(
     fields: &Json,
     forward: [f64; 3],
     shot: &crate::script_init::ShotEvent,
@@ -360,7 +360,7 @@ mod tests {
     #[test]
     fn direct_launch_cone_matches_the_reference_using_the_raw_state_slot() {
         let fixture: Json = serde_json::from_str(include_str!(
-            "../../fixtures/behavior/direct-weapon-cone-v1.json"
+            "../../../../fixtures/behavior/direct-weapon-cone-v1.json"
         ))
         .unwrap();
         let source = &fixture["input"];

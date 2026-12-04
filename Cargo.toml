@@ -11,6 +11,7 @@ members = [
     "rust/crates/lobby",
     "rust/crates/physics",
     "rust/crates/runtime",
+    "rust/crates/sim",
     "rust/crates/statescript",
     "rust/crates/stu",
     "rust/crates/wire",
@@ -28,6 +29,7 @@ default-members = [
     "rust/crates/lobby",
     "rust/crates/physics",
     "rust/crates/runtime",
+    "rust/crates/sim",
     "rust/crates/statescript",
     "rust/crates/stu",
     "rust/crates/wire",
@@ -170,6 +172,7 @@ orpheus-launcher = { path = "rust/crates/launcher" }
 orpheus-lobby = { path = "rust/crates/lobby" }
 orpheus-physics = { path = "rust/crates/physics" }
 orpheus-runtime = { path = "rust/crates/runtime" }
+orpheus-sim = { path = "rust/crates/sim" }
 orpheus-statescript = { path = "rust/crates/statescript" }
 orpheus-wire = { path = "rust/crates/wire" }
 prost = "0.14"

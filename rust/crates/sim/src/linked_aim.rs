@@ -1,7 +1,7 @@
 //! Captured zero-limit aim for the room's unparented NPC motor.
 
 /// CAC810 converts degrees in f32; its zero pitch limits clamp to +/-89 degrees.
-pub(crate) fn unparented_lock(degrees: [f64; 2]) -> Option<[i32; 2]> {
+pub fn unparented_lock(degrees: [f64; 2]) -> Option<[i32; 2]> {
     let radians = degrees.map(|value| (value as f32) * 0.017_453_292_f32);
     if !radians.iter().all(|value| value.is_finite()) {
         return None;
@@ -25,7 +25,7 @@ mod tests {
     #[test]
     fn shared_captured_aim_numeric_contract() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../fixtures/behavior/flashbang-captured-aim-lock-v1.json"
+            "../../../../fixtures/behavior/flashbang-captured-aim-lock-v1.json"
         ))
         .unwrap();
         for sample in fixture["samples"].as_array().unwrap() {

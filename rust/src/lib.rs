@@ -18,6 +18,10 @@ pub use orpheus_physics::{
     mover_modifiers, mover_posture, mover_settings, nav_chunks, navigation, static_ray,
 };
 pub use orpheus_runtime as runtime;
+pub use orpheus_sim::{
+    ecs as sim_ecs, entity_script_host, facing, hero_ability_rules, linked_aim,
+    pipeline as sim_pipeline, weapon_spread,
+};
 pub use orpheus_statescript::{
     script_codecs, script_destination, script_entity_state, script_expr, script_graph, script_init,
     script_modifiers, script_runtime, script_voice, script_wire,
@@ -36,7 +40,6 @@ pub mod combat_voice;
 mod debug_geometry;
 #[cfg(feature = "inspector")]
 mod debug_http;
-mod facing;
 pub mod game_body;
 pub mod game_bots;
 pub mod game_clock;
@@ -60,8 +63,6 @@ mod game_replication;
 pub mod game_service;
 pub mod game_stats;
 mod game_timing;
-mod hero_ability_rules;
-mod linked_aim;
 pub mod lobby_practice;
 #[cfg(test)]
 mod lobby_session_sim_tests;
@@ -90,5 +91,4 @@ pub mod script_snapshot_wire;
 pub mod script_stream;
 pub mod server;
 pub mod vitals;
-mod weapon_spread;
 pub mod world;
