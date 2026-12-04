@@ -1266,32 +1266,60 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         &mut self,
         key: StateKey,
         node: &Node,
+        depth: usize,
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
-        // Evaluate any authored condition, value/variable outputs, game messages, or contact effects.
+        // Evaluate authored condition and follow true/false plugs when wired.
         let cond_cfg = field(&node.fields, "m_condition");
         if !cond_cfg.is_null() {
-            let _ = self.evaluate(id, node, cond_cfg, Some(key));
+            if let Some(cond) = self.evaluate(id, node, cond_cfg, Some(key)) {
+                let branch = if truthy(&cond) {
+                    "m_truePlug"
+                } else {
+                    "m_falsePlug"
+                };
+                self.follow(id, node, branch, Some(key), depth)?;
+            }
         }
         if let Some(msg) = node.game_message_id() {
             if let Some(params) = self.game_message_parameters(id, node)? {
                 let _ = self.world.route_game_message(site, msg, &params);
             }
         }
+        let target_entity = ["m_entity", "m_target"]
+            .into_iter()
+            .find_map(|fname| {
+                let f = field(&node.fields, fname);
+                if f.is_null() {
+                    return None;
+                }
+                match self.evaluate(id, node, f, None) {
+                    Some(Value::Entity(e)) if script_expr::valid_entity(e) => Some(e),
+                    _ => None,
+                }
+            })
+            .unwrap_or(site.entity);
         let val_cfg = field(&node.fields, "m_value");
         if !val_cfg.is_null() {
             if let Some(val) = self.evaluate(id, node, val_cfg, None) {
                 for dst in ["m_out_Var", "m_26E3B366"] {
                     if let Ok(Some(lval)) = script_expr::lvalue(field(&node.fields, dst)) {
-                        self.write(source_key(id, lval), val.clone())?;
+                        if target_entity == site.entity {
+                            self.write(source_key(id, lval), val.clone())?;
+                        } else if lval.scope == Scope::Entity {
+                            let _ = self.world.write_foreign_entity_variable(
+                                site,
+                                target_entity,
+                                lval.id,
+                                val.clone(),
+                            );
+                        }
                     }
                 }
             }
         }
         for fname in [
-            "m_entity",
-            "m_target",
             "m_targets",
             "m_AC2333F7",
             "m_effect",
@@ -1302,6 +1330,38 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             let f = field(&node.fields, fname);
             if !f.is_null() {
                 let _ = self.evaluate(id, node, f, None);
+            }
+        }
+        // Arm authored duration timers when no parent-owned/position timer was already armed
+        // and the state has an `m_onFinishedPlug` continuation.
+        if crate::script_init::shapes::parent_owned_graph_duration(node).is_none()
+            && crate::script_init::shapes::timed_position_duration(node).is_none()
+            && node.links("m_onFinishedPlug").next().is_some()
+        {
+            for dur_field in [
+                "m_timeout",
+                "m_duration",
+                "m_length",
+                "m_time",
+                "m_playOverDuration",
+            ] {
+                let cfg = field(&node.fields, dur_field);
+                if cfg.is_null() {
+                    continue;
+                }
+                if let Some(secs) = self
+                    .evaluate(id, node, cfg, None)
+                    .and_then(pool_number)
+                    .filter(|s| s.is_finite() && *s >= 0.0 && *s < 2_147_483.0)
+                {
+                    if secs == 0.0 {
+                        self.post(id, Event::Finish(key.raw))?;
+                    } else {
+                        let delay_ms = (secs * 1000.0).round() as u64;
+                        self.post_after(id, delay_ms, Event::Timer(key.raw, 1))?;
+                    }
+                    break;
+                }
             }
         }
         Ok(())
@@ -1331,6 +1391,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     {
                         if target_entity == site.entity {
                             self.write(source_key(id, out_var), val)?;
+                        } else if out_var.scope == Scope::Entity {
+                            let _ = self.world.write_foreign_entity_variable(
+                                site,
+                                target_entity,
+                                out_var.id,
+                                val,
+                            );
                         }
                     }
                 }

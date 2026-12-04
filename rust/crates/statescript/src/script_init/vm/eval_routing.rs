@@ -127,12 +127,21 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             read_native: false,
             read_clock: false,
             untrusted_native: false,
+            tolerated_configs: Vec::new(),
         };
         let result = evaluate(&mut context);
         let reads = context.reads;
         let foreign_reads = context.foreign_reads;
+        let tolerated_configs = context.tolerated_configs;
         let needs_ticks = context.read_native || context.read_clock;
-        if context.untrusted_native {
+        let untrusted_native = context.untrusted_native;
+        for class in tolerated_configs {
+            self.record_tolerated_unknown(
+                site,
+                Issue::Expression(EvalError::UnsupportedConfig(class)),
+            );
+        }
+        if untrusted_native {
             // Like the reference, the record outlives the activation.
             if let Some(state) = watcher.and_then(|key| self.state_mut(key)) {
                 state.untrusted_native = true;
@@ -511,5 +520,107 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
         }
         Ok(true)
+    }
+
+    pub(in crate::script_init) fn report(&mut self, site: Site, issue: Issue) {
+        self.report_diagnostic(site, issue, false);
+    }
+
+    pub(in crate::script_init) fn report_diagnostic(
+        &mut self,
+        site: Site,
+        issue: Issue,
+        registration_rejected: bool,
+    ) {
+        let server_only = self
+            .machine
+            .snapshot
+            .instances
+            .get(&site.instance)
+            .is_some_and(Instance::is_server_only)
+            || site
+                .node
+                .and_then(|position| self.graphs.graph(site.graph)?.node(position))
+                .is_some_and(|node| {
+                    node.target_child_binding().is_some()
+                        || node.declares_stack_claim()
+                        || node.declares_room_cue_action()
+                });
+        self.record_diagnostic(Diagnostic {
+            site,
+            issue,
+            registration_rejected,
+            server_only,
+        });
+    }
+
+    pub(in crate::script_init) fn record_diagnostic(&mut self, diagnostic: Diagnostic) {
+        if !self
+            .machine
+            .snapshot
+            .diagnostics
+            .iter()
+            .any(|existing| existing.site == diagnostic.site && existing.issue == diagnostic.issue)
+        {
+            self.machine.snapshot_dirty = true;
+            self.machine.snapshot.diagnostics.push(diagnostic);
+        }
+    }
+
+    pub(in crate::script_init) fn record_tolerated_unknown(&mut self, site: Site, issue: Issue) {
+        const MAX_TOLERATED_UNKNOWNS: usize = 256;
+        let list = &mut self.machine.snapshot.tolerated_unknowns;
+        if list.len() >= MAX_TOLERATED_UNKNOWNS
+            || list
+                .iter()
+                .any(|existing| existing.site == site && existing.issue == issue)
+        {
+            return;
+        }
+        let server_only = self
+            .machine
+            .snapshot
+            .instances
+            .get(&site.instance)
+            .is_some_and(Instance::is_server_only);
+        list.push(Diagnostic {
+            site,
+            issue,
+            registration_rejected: false,
+            server_only,
+        });
+    }
+
+    pub(in crate::script_init) fn post(&mut self, id: u16, event: Event) -> Result<(), InitFault> {
+        self.post_after(id, 0, event)
+    }
+
+    pub(in crate::script_init) fn post_after(
+        &mut self,
+        id: u16,
+        delay_ms: u64,
+        event: Event,
+    ) -> Result<(), InitFault> {
+        // Carry the input view through immediate graph work, including child
+        // startup. Later timers sample their own current frame.
+        let origin = if matches!(self.origin, DispatchOrigin::BodyDeath(_))
+            && matches!(
+                &event,
+                Event::Begin(_) | Event::Finish(_) | Event::Timer(..)
+            ) {
+            self.origin
+        } else if delay_ms == 0 {
+            self.command_frame
+                .map_or(DispatchOrigin::Ordinary, DispatchOrigin::Command)
+        } else {
+            DispatchOrigin::Ordinary
+        };
+        self.machine.queues.push_with_origin(
+            id,
+            self.machine.now_ms.saturating_add(delay_ms),
+            event,
+            origin,
+        )?;
+        Ok(())
     }
 }

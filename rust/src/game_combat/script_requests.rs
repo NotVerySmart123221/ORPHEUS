@@ -239,7 +239,7 @@ impl RoomScriptRequest {
             ScriptEffect::Health(_) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
                 target.health
             }
-            ScriptEffect::Message(_) => target.messages,
+            ScriptEffect::Message(_) | ScriptEffect::SetEntityVariable { .. } => target.messages,
             ScriptEffect::Play { .. }
             | ScriptEffect::AttachAuraStatus { .. }
             | ScriptEffect::DetachAuraStatus { .. } => {
@@ -312,6 +312,10 @@ enum ScriptEffect {
         stat: u64,
         amount: f64,
     },
+    SetEntityVariable {
+        variable: u32,
+        value: crate::script_wire::Value,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -340,6 +344,20 @@ impl RoomScriptRequests {
                 target_wire,
                 original_body,
             },
+        )
+    }
+
+    pub(crate) fn queue_entity_variable_write(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        variable: u32,
+        value: crate::script_wire::Value,
+    ) -> bool {
+        self.queue(
+            frame,
+            wire,
+            ScriptEffect::SetEntityVariable { variable, value },
         )
     }
 
@@ -1090,6 +1108,9 @@ impl RoomSimulation {
             ScriptEffect::DetachAuraStatus { site, effect } => {
                 self.detach_aura_status_script(source.wire, site, request.wire, effect);
             }
+            ScriptEffect::SetEntityVariable { variable, value } => {
+                self.route_entity_variable_write(request.wire, request.entity, variable, value);
+            }
             ScriptEffect::RecordStat { stat, amount } => {
                 if let Some(owner) = self
                     .world
@@ -1613,6 +1634,50 @@ impl RoomSimulation {
         } else if let Some(dep) = self.room_deployables.get_mut(&wire) {
             if let Some(component) = dep.component.as_mut() {
                 let _ = component.queue_room_message_from(source, message);
+            }
+        }
+    }
+
+    fn route_entity_variable_write(
+        &mut self,
+        wire: u32,
+        entity: Entity,
+        variable: u32,
+        value: crate::script_wire::Value,
+    ) {
+        if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) {
+            if state.alive() {
+                if let Some(runtime) = &mut state.runtime {
+                    let _ = runtime.set_entity_variable(variable, value);
+                }
+            }
+        } else if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
+            if !state.bot.dead && state.vitals.death().is_none() {
+                if let Some(enemy) = state
+                    .enemy
+                    .as_mut()
+                    .filter(|enemy| enemy.fault.is_none() && !enemy.scripts.retirement_requested)
+                {
+                    let _ = enemy.scripts.set_entity_variable(variable, value);
+                } else if let Some(script) = &mut state.stock_script {
+                    let _ = script.set_entity_variable(variable, value);
+                }
+            }
+        } else if let Some(pet) = self.room_pets.get_mut(&wire) {
+            if let Some(component) = pet.component.as_mut() {
+                let _ = component.set_entity_variable(
+                    variable,
+                    value,
+                    &mut crate::script_init::EmptyWorld,
+                );
+            }
+        } else if let Some(dep) = self.room_deployables.get_mut(&wire) {
+            if let Some(component) = dep.component.as_mut() {
+                let _ = component.set_entity_variable(
+                    variable,
+                    value,
+                    &mut crate::script_init::EmptyWorld,
+                );
             }
         }
     }

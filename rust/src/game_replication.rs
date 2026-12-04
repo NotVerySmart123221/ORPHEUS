@@ -151,6 +151,13 @@ pub(crate) trait OwnerBodyRuntime: Send + Sync {
         sender: u32,
         message: RoomMessage,
     ) -> Result<usize, InitFault>;
+    fn set_entity_variable(
+        &mut self,
+        _variable: u32,
+        _value: crate::script_wire::Value,
+    ) -> Result<(), InitFault> {
+        Ok(())
+    }
     fn set_wheel_cosmetics(&mut self, _cosmetics: crate::match_scene::WheelCosmetics) {}
     fn queue_wheel_selection(
         &mut self,

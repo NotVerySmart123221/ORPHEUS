@@ -209,6 +209,15 @@ impl EnemyScripts {
         self.body.queue_room_message_from(sender, message)
     }
 
+    pub(crate) fn set_entity_variable(
+        &mut self,
+        variable: u32,
+        value: Value,
+    ) -> Result<(), InitFault> {
+        self.body
+            .set_entity_variable(variable, value, &mut crate::script_init::EmptyWorld)
+    }
+
     pub(crate) fn take_scripted_damage(&mut self) -> Vec<EnemyDamage> {
         std::mem::take(&mut self.control_records.scripted_damage)
     }

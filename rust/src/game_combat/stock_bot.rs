@@ -1344,6 +1344,18 @@ impl StockBotScript {
         }
     }
 
+    pub(super) fn set_entity_variable(
+        &mut self,
+        variable: u32,
+        value: crate::script_wire::Value,
+    ) -> Result<(), crate::script_init::InitFault> {
+        if self.accepts_room_messages() {
+            self.component
+                .set_entity_variable(variable, value, &mut self.world)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn take_script_requests(&mut self) -> Vec<RoomScriptRequest> {
         let requests = self.world.script_requests.take();
         if self.accepts_room_messages() {

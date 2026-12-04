@@ -638,6 +638,40 @@ impl NodeObservations {
     }
 }
 
+/// Policy controlling how the StateScript VM handles unmodeled states, actions,
+/// and unresolved native expressions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownsPolicy {
+    /// Degrade safely and record non-blocking assumption entries in
+    /// `Snapshot::tolerated_unknowns` for the Inspector without blocking gameplay.
+    Tolerate,
+    /// Refuse unmodeled nodes/expressions loudly in `Snapshot::diagnostics`
+    /// with exact `(graph, node, class)` context.
+    #[default]
+    Refuse,
+}
+
+impl UnknownsPolicy {
+    /// Debug and `gametest` builds (`cfg!(debug_assertions)`) default to `Refuse`;
+    /// release builds default to `Tolerate`.
+    pub const fn default_for_build() -> Self {
+        if cfg!(debug_assertions) {
+            Self::Refuse
+        } else {
+            Self::Tolerate
+        }
+    }
+
+    pub const fn is_refuse(self) -> bool {
+        matches!(self, Self::Refuse)
+    }
+
+    pub const fn from_strict(strict: bool) -> Self {
+        if strict { Self::Refuse } else { Self::Tolerate }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub entity: u32,
@@ -657,6 +691,11 @@ pub struct Snapshot {
     pub resolved_bindings: IndexMap<(u16, u32), Value>,
     pub frame_actions: VecDeque<FrameAction>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Non-blocking assumptions recorded under `UnknownsPolicy::Tolerate`
+    /// (bounded to 256 deduplicated entries) so Inspector builds can surface gaps.
+    pub tolerated_unknowns: Vec<Diagnostic>,
+    /// Active unknowns policy (`Refuse` == `strict: true`, `Tolerate` == `strict: false`).
+    pub unknowns_policy: UnknownsPolicy,
     /// The component policy this snapshot was produced under. The projection
     /// applies the reference observer rule only to a non-strict snapshot:
     /// an active remote state whose class has no verified payload writer is

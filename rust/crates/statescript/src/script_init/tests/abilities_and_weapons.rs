@@ -3226,3 +3226,231 @@ fn fresh_press_only_leaf_predicate_stays_true_across_repeated_polls_while_held()
     }
     assert!(component.snapshot().unwrap().instances.contains_key(&1));
 }
+
+#[test]
+fn unknowns_policy_refuse_vs_tolerate_records_diagnostics_accurately() {
+    let g = graph(
+        910,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({ "m_outPlug": plug(&[(1, "m_inPlug")], &[]) }),
+            ),
+            node(
+                1,
+                "STU_SYNTHETIC_UNKNOWN_ACTION",
+                None,
+                json!({ "m_outPlug": plug(&[(2, "m_beginPlug")], &[]) }),
+            ),
+            node(2, "STU_SYNTHETIC_UNKNOWN_STATE", Some(0), json!({})),
+        ],
+        json!([2]),
+        json!([0]),
+    );
+    let store = Arc::new(store(vec![g]));
+
+    let refused = Component::start_with_unknowns_policy(
+        Arc::clone(&store),
+        42,
+        Variables::new(),
+        vec![Root::new(1, 910)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+        UnknownsPolicy::Refuse,
+    )
+    .unwrap();
+    let snap = refused.snapshot().unwrap();
+    assert_eq!(snap.unknowns_policy, UnknownsPolicy::Refuse);
+    assert!(!snap.initialization_complete());
+    assert!(snap.tolerated_unknowns.is_empty());
+    assert!(snap.diagnostics.iter().any(|d| {
+        d.site.graph == 910
+            && d.site.node == Some(1)
+            && matches!(&d.issue, Issue::UnsupportedAction(c) if c == "STU_SYNTHETIC_UNKNOWN_ACTION")
+    }));
+
+    let tolerated = Component::start_with_unknowns_policy(
+        store,
+        42,
+        Variables::new(),
+        vec![Root::new(1, 910)],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+        UnknownsPolicy::Tolerate,
+    )
+    .unwrap();
+    let snap = tolerated.snapshot().unwrap();
+    assert_eq!(snap.unknowns_policy, UnknownsPolicy::Tolerate);
+    assert!(snap.initialization_complete());
+    assert_eq!(snap.tolerated_unknowns.len(), 2);
+    assert!(snap.tolerated_unknowns.iter().any(|d| {
+        matches!(&d.issue, Issue::UnsupportedAction(c) if c == "STU_SYNTHETIC_UNKNOWN_ACTION")
+    }));
+    assert!(snap.tolerated_unknowns.iter().any(|d| {
+        matches!(&d.issue, Issue::UnsupportedState(c) if c == "STU_SYNTHETIC_UNKNOWN_STATE")
+    }));
+}
+
+#[test]
+fn field_driven_state_branches_on_condition_and_finishes_on_authored_duration() {
+    struct GenericPlayerWorld;
+    impl World for GenericPlayerWorld {
+        fn entity_variable(&mut self, _entity: u32, _id: u32) -> Option<Value> {
+            None
+        }
+        fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+            None
+        }
+        fn admits_generic_player_runtime(&self, _site: Site) -> bool {
+            true
+        }
+    }
+
+    let g = graph(
+        911,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({ "m_outPlug": plug(&[(1, "m_beginPlug")], &[]) }),
+            ),
+            node(
+                1,
+                "STUStatescriptStateHero",
+                Some(0),
+                json!({
+                    "m_condition": {"$": "STUConfigVarBool", "m_value": 1},
+                    "m_duration": {"$": "STUConfigVarFloat", "m_value": 0.032},
+                    "m_truePlug": plug(&[(2, "m_inPlug")], &[]),
+                    "m_onFinishedPlug": plug(&[(3, "m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 100},
+                    "m_value": {"$": "STUConfigVarInt", "m_value": 1},
+                }),
+            ),
+            node(
+                3,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 101},
+                    "m_value": {"$": "STUConfigVarInt", "m_value": 1},
+                }),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let mut world = GenericPlayerWorld;
+    let mut component = Component::start(
+        Arc::new(store(vec![g])),
+        42,
+        Variables::new(),
+        vec![Root::new(1, 911)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    // Condition branch fired immediately on begin; finish has not fired yet.
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&100),
+        Some(&Value::Integer(1))
+    );
+    assert_eq!(
+        component.snapshot().unwrap().instances[&1]
+            .variables
+            .get(&101),
+        None
+    );
+    // Advance 3 frames (48ms > 32ms) -> authored duration timer finishes state and fires m_onFinishedPlug.
+    for frame in 1..=3 {
+        component.advance_frame(frame, &mut world).unwrap();
+    }
+    let snap = component.snapshot().unwrap();
+    assert!(!snap.instances[&1].states[&0].active);
+    assert_eq!(
+        snap.instances[&1].variables.get(&101),
+        Some(&Value::Integer(1))
+    );
+}
+
+#[test]
+fn remote_set_var_routes_cross_entity_writes_to_world() {
+    struct RecordingWorld {
+        writes: Vec<(u32, u32, Value)>,
+    }
+    impl World for RecordingWorld {
+        fn entity_variable(&mut self, _entity: u32, _id: u32) -> Option<Value> {
+            None
+        }
+        fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+            None
+        }
+        fn admits_generic_player_runtime(&self, _site: Site) -> bool {
+            true
+        }
+        fn write_foreign_entity_variable(
+            &mut self,
+            _site: Site,
+            target: u32,
+            variable: u32,
+            value: Value,
+        ) -> bool {
+            self.writes.push((target, variable, value));
+            true
+        }
+    }
+
+    let g = graph(
+        912,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({ "m_outPlug": plug(&[(1, "m_inPlug")], &[]) }),
+            ),
+            node(
+                1,
+                "STU_0BDBC7B2",
+                None,
+                json!({
+                    "m_entity": {"$": "STUConfigVarDynamic", "m_identifier": 50},
+                    "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 777, "m_60DB8F99": 1},
+                    "m_value": {"$": "STUConfigVarInt", "m_value": 99},
+                }),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    );
+    let mut world = RecordingWorld { writes: Vec::new() };
+    let mut root = Root::new(1, 912);
+    root.variables.insert(50, Value::Entity(0xa000_0999));
+    let component = Component::start(
+        Arc::new(store(vec![g])),
+        0xa000_0100,
+        Variables::new(),
+        vec![root],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(component.snapshot().unwrap().initialization_complete());
+    assert_eq!(world.writes, vec![(0xa000_0999, 777, Value::Integer(99))]);
+}

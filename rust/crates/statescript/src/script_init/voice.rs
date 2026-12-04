@@ -374,6 +374,7 @@ pub(super) struct InstanceContext<'a, W> {
     pub(super) read_native: bool,
     pub(super) read_clock: bool,
     pub(super) untrusted_native: bool,
+    pub(super) tolerated_configs: Vec<String>,
 }
 
 /// The reference's TRUSTED_NATIVES (driver.py): config classes whose server
@@ -432,6 +433,12 @@ impl<W: World> InstanceContext<'_, W> {
 impl<W: World> Context for InstanceContext<'_, W> {
     fn strict(&self) -> bool {
         self.machine.strict
+    }
+
+    fn note_tolerated_config(&mut self, class: &str) {
+        if !self.tolerated_configs.iter().any(|seen| seen == class) {
+            self.tolerated_configs.push(class.to_owned());
+        }
     }
 
     fn asset_has_category(&mut self, asset: u64, kind: u64, id: u64) -> Option<bool> {

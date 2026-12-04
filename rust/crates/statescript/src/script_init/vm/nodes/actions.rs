@@ -136,6 +136,14 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 return self.run_retail_action(id, node, caller, depth, behavior);
             }
         }
+        if !self.machine.strict {
+            self.record_tolerated_unknown(
+                self.site(id, node),
+                Issue::UnsupportedAction(node.class.clone()),
+            );
+            self.follow(id, node, "m_outPlug", caller, depth)?;
+            return Ok(true);
+        }
         self.report_diagnostic(
             self.site(id, node),
             Issue::UnsupportedAction(node.class.clone()),

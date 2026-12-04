@@ -5834,6 +5834,196 @@ fn prepared_all_32_heroes_compile_start_and_step_cleanly() {
 }
 
 #[test]
+#[ignore = "requires separately prepared 104319 runtime"]
+fn all_32_heroes_targeted_abilities_crouch_emotes_and_refuse_audit() {
+    use crate::{
+        commands::Command,
+        game_clock::FIRST_TICK,
+        game_combat::{PlayerBodyState, RoomSimulation},
+        game_content::GameMap,
+        game_replication::BodyId,
+        scene_assets::SceneAssets,
+        script_graph::RoomSpatialNeeds,
+        script_init::UnknownsPolicy,
+    };
+    use std::path::PathBuf;
+
+    let runtime_dir = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+    let assets = SceneAssets::load(&runtime_dir).unwrap();
+    let heroes: Vec<_> = assets.heroes().heroes().cloned().collect();
+    assert_eq!(heroes.len(), 32, "expected 32 retail heroes");
+
+    let map = GameMap::practice_range();
+    let scene = assets.prepare(map).unwrap();
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.enable_spatial_queries(false, scene.test_combat_rays(), RoomSpatialNeeds::Queries);
+
+    // Place a live enemy and a live ally directly in front (+Z) so targeted
+    // abilities (Discord/Harmony Orb, Nano Boost, Guardian Angel, Hack, Hook,
+    // Repair Pack, Projected Barrier, etc.) exercise their real target paths.
+    let enemy_body = BodyId {
+        entity: 0xa000_0900,
+        generation: 1,
+    };
+    let ally_body = BodyId {
+        entity: 0xa000_0901,
+        generation: 1,
+    };
+    let solder = assets.heroes().find_hero("Soldier: 76").unwrap();
+    let enemy_mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 8.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    room.spawn_player_body(PlayerBodyState::new(
+        enemy_body,
+        0xa000_0800,
+        20,
+        1,
+        solder.guid,
+        enemy_mover,
+        None,
+        FIRST_TICK,
+        None,
+    ))
+    .unwrap();
+    let ally_mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [1.0, 0.0, 6.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    room.spawn_player_body(PlayerBodyState::new(
+        ally_body,
+        0xa000_0801,
+        21,
+        0,
+        solder.guid,
+        ally_mover,
+        None,
+        FIRST_TICK,
+        None,
+    ))
+    .unwrap();
+    room.prepare_spatial_frame(FIRST_TICK).unwrap();
+
+    let mut failures = Vec::new();
+    for (idx, hero) in heroes.iter().enumerate() {
+        let owner = BodyId {
+            entity: 0xa000_0200 + (idx as u32),
+            generation: 1,
+        };
+        let factory = match assets.compile_owner_factory(&scene, hero) {
+            Ok(f) => f,
+            Err(err) => {
+                failures.push(format!("{} compile: {err}", hero.name));
+                continue;
+            }
+        };
+        let mover = scene.player_spawn_mover(hero.body, 0).unwrap();
+        let mut player = match factory.start_with_setup(
+            OwnerBodySpawn {
+                controller: 0xa000_0100 + (idx as u32),
+                entity: owner.entity,
+                body_filter: crate::match_scene::team_bit(0).unwrap(),
+                slot: idx as u8,
+                frame: FIRST_TICK,
+                pose: Movement::default(),
+                eye_position: Some([0.0, crate::game_combat::eye_height(hero.guid, false), 0.0]),
+                quanta: RETAIL_QUANTA,
+                skin: 0,
+            },
+            OwnerBodySetup {
+                spatial_frame: room.spatial_frame(),
+                team_member_counts: Some(TeamMemberCounts::from_teams(false, [0, 1])),
+                room_activity: Some(scene.owner_room_activity()),
+                mover_settings: Default::default(),
+                is_transfer_spawn: false,
+            },
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                failures.push(format!("{} start: {err}", hero.name));
+                continue;
+            }
+        };
+        // Switch the live player component into strict `UnknownsPolicy::Refuse`
+        // so any unmodeled state/action/config expression surfaces loudly.
+        player.component.set_unknowns_policy(UnknownsPolicy::Refuse);
+        assert_eq!(
+            player.snapshot().unwrap().unknowns_policy,
+            UnknownsPolicy::Refuse,
+            "{} must run audit under UnknownsPolicy::Refuse",
+            hero.name
+        );
+        // Grant 100% ultimate charge so Ultimate (`0x20`) actually enters its ult state.
+        let _ = player.set_entity_variable(342, Value::Float(100.0));
+
+        let mut frame = FIRST_TICK;
+        // Include Crouch (`0x200`) + all targeted combat/ability/ult inputs.
+        let phases: &[(u32, u32, i8)] = &[
+            (0x0, 2, 0),
+            (0x200, 4, 0), // crouch hold
+            (0x0, 2, 0),
+            (0x8, 6, 127), // ability 1 (towards enemy/ally)
+            (0x0, 4, 0),
+            (0x10, 6, 127), // ability 2
+            (0x0, 4, 0),
+            (0x20, 8, 0), // ultimate at 100% charge
+            (0x0, 4, 0),
+            (0x1, 6, 0), // primary fire
+            (0x0, 4, 0),
+            (0x2, 6, 0), // secondary fire
+            (0x0, 4, 0),
+            (0x800, 4, 0), // quick melee
+            (0x0, 4, 0),
+        ];
+        'hero_loop: for &(buttons, ticks, forward) in phases {
+            for _ in 0..ticks {
+                frame += 1;
+                let cmd = Command {
+                    frame,
+                    buttons,
+                    forward,
+                    ..Command::default()
+                };
+                if let Err(err) = player.advance(cmd, &mover, BodyStep::Posed) {
+                    failures.push(format!("{} step({buttons:#x}@f{frame}): {err}", hero.name));
+                    break 'hero_loop;
+                }
+                let snap = player.snapshot().expect("stepped hero snapshot");
+                if !snap.initialization_complete() {
+                    failures.push(format!(
+                        "{} refuse-diags({buttons:#x}@f{frame}): {:?}",
+                        hero.name, snap.diagnostics
+                    ));
+                    break 'hero_loop;
+                }
+                if let Err(err) = player.encoder().project(snap, View::Owner) {
+                    failures.push(format!(
+                        "{} owner-proj({buttons:#x}@f{frame}): {err}",
+                        hero.name
+                    ));
+                    break 'hero_loop;
+                }
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "32-hero targeted/ult/crouch Refuse audit failures ({}/32):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
 fn cone_targets_directed_adds_yaw_offset_for_entity_origin_and_swept_falls_back_without_capsules() {
     use crate::{
         game_clock::FIRST_TICK,

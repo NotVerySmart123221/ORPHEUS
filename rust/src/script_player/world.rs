@@ -1128,6 +1128,22 @@ impl World for BodyWorld {
             .is_some_and(|frame| self.script_requests.queue_message(frame, target, message))
     }
 
+    fn write_foreign_entity_variable(
+        &mut self,
+        site: Site,
+        target: u32,
+        variable: u32,
+        value: Value,
+    ) -> bool {
+        if !self.is_player_site(site) || target == self.entity {
+            return false;
+        }
+        self.spatial_frame.as_deref().is_some_and(|frame| {
+            self.script_requests
+                .queue_entity_variable_write(frame, target, variable, value)
+        })
+    }
+
     fn queue_room_cue(
         &mut self,
         site: Site,

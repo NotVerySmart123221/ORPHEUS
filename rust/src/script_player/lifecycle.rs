@@ -176,6 +176,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.component.queue_room_message_from(sender, message)
     }
 
+    fn set_entity_variable(&mut self, variable: u32, value: Value) -> Result<(), InitFault> {
+        self.component
+            .set_entity_variable(variable, value, &mut self.world)
+    }
+
     fn set_wheel_cosmetics(&mut self, cosmetics: crate::match_scene::WheelCosmetics) {
         self.world.wheel_cosmetics = cosmetics;
     }

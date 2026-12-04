@@ -266,6 +266,9 @@ pub enum EquippedCosmetic {
 }
 
 pub trait Context {
+    /// Record an unresolved native config expression handled via `UnknownsPolicy::Tolerate`.
+    fn note_tolerated_config(&mut self, _class: &str) {}
+
     /// Signed native index; -1 means known no team, None means unavailable.
     fn entity_team(&mut self, _entity: u32) -> Option<i8> {
         None

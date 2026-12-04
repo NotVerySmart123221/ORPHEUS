@@ -495,6 +495,8 @@ impl Machine {
                 resolved_bindings: IndexMap::new(),
                 frame_actions: Default::default(),
                 diagnostics: Vec::new(),
+                tolerated_unknowns: Vec::new(),
+                unknowns_policy: super::types::UnknownsPolicy::Refuse,
                 strict: true,
                 #[cfg(feature = "node-observations")]
                 node_observations: Default::default(),

@@ -801,10 +801,20 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .state(usize::from(key.raw))
             .expect("active timer state");
         if parameter == 1
-            && (matches!(kind, StateKind::Wait | StateKind::RecallRewind)
-                || (kind == StateKind::Plain
-                    && (parent_owned_graph_duration(node).is_some()
-                        || crate::script_init::shapes::timed_position_duration(node).is_some())))
+            && (matches!(
+                kind,
+                StateKind::Wait | StateKind::RecallRewind | StateKind::FieldDrivenState
+            ) || (matches!(
+                kind,
+                StateKind::Plain
+                    | StateKind::EntityStatus { .. }
+                    | StateKind::UxPresenter
+                    | StateKind::AiTactic
+                    | StateKind::SyncVars
+                    | StateKind::HeroOverride
+                    | StateKind::SpatialQuery
+            ) && (parent_owned_graph_duration(node).is_some()
+                || crate::script_init::shapes::timed_position_duration(node).is_some())))
         {
             self.post(key.instance, Event::Finish(key.raw))?;
         }

@@ -926,7 +926,9 @@ mod tests {
                         entity: 0xa000_0001 + index as u32,
                         kind: "player",
                         now_ms: 1584,
+                        unknowns_policy: crate::script_init::UnknownsPolicy::Refuse,
                         diagnostics: 6,
+                        tolerated_unknowns: 0,
                         registration_rejections: 1,
                         registration_rejection_sites: vec![ScriptDiagnosticSite {
                             graph: 42,

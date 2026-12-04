@@ -65,6 +65,7 @@ impl RegistrationChecks {
 
 mod actions;
 mod arrays_entities;
+mod begin_activate;
 mod begin_state;
 
 impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
