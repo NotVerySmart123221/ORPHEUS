@@ -7,7 +7,7 @@ use std::{
     sync::OnceLock,
 };
 
-use orpheus_casc::Game;
+use orpheus_casc::{Game, RecordLocation};
 pub use orpheus_casc::{guid_from_parts, guid_name, guid_type, install_root};
 
 use crate::{Result, asset_error};
@@ -23,6 +23,7 @@ pub struct Install {
     speech_locale: String,
     root: PathBuf,
     strings: OnceLock<HashMap<u64, String>>,
+    english_strings: OnceLock<HashMap<u64, String>>,
 }
 
 impl Install {
@@ -42,6 +43,7 @@ impl Install {
             speech_locale: speech_locale.to_owned(),
             root,
             strings: OnceLock::new(),
+            english_strings: OnceLock::new(),
         })
     }
 
@@ -62,6 +64,7 @@ impl Install {
             speech_locale,
             root,
             strings: OnceLock::new(),
+            english_strings: OnceLock::new(),
         })
     }
 
@@ -78,8 +81,38 @@ impl Install {
         locate_client_program(&self.root)
     }
 
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    /// The direct or bundled CASC record JSON for `guid` (matching `CascRecords` /
+    /// `collision_keys_174.json` / `collision_props_174.json`).
+    pub fn record_json(&self, guid: u64) -> Result<serde_json::Value> {
+        let location = self
+            .game
+            .record_location(guid)
+            .map_err(|error| asset_error(format!("{}: {error}", guid_name(guid))))?;
+        Ok(match location {
+            RecordLocation::Encoded { ckey, ekey, size } => serde_json::json!({
+                "ckey": hex_lower(&ckey),
+                "ekey": hex_lower(&ekey),
+                "size": size,
+            }),
+            RecordLocation::Bundled { ckey, size, bundle } => serde_json::json!({
+                "ckey": hex_lower(&ckey),
+                "size": size,
+                "bundle": {
+                    "ckey": hex_lower(&bundle.ckey),
+                    "ekey": hex_lower(&bundle.ekey),
+                    "offset": bundle.offset,
+                    "size": bundle.size,
+                },
+            }),
+        })
     }
 
     pub fn locale(&self) -> &str {
@@ -151,6 +184,34 @@ impl Install {
         table.get(&guid).cloned()
     }
 
+    /// Read an English (`enUS`, falling back to the best available locale) `0x07C`
+    /// display string. Used for queue/card metadata that matches English Arcade tags.
+    pub fn english_string(&self, guid: u64) -> Option<String> {
+        if guid == 0 || guid_type(guid) != STRING {
+            return None;
+        }
+        if self.locale.eq_ignore_ascii_case("enUS") {
+            return self.string(guid);
+        }
+        let table = self.english_strings.get_or_init(|| {
+            let Ok((en_game, _, _)) = Game::open_resolved(&self.root, "enUS", &self.speech_locale)
+            else {
+                return HashMap::new();
+            };
+            let guids = en_game.guids(STRING);
+            en_game
+                .read_all(&guids)
+                .into_iter()
+                .filter_map(|(id, bytes)| {
+                    let bytes = bytes.ok()?;
+                    let text = String::from_utf8_lossy(bytes.get(2..)?);
+                    Some((id, text.trim_end_matches('\0').to_owned()))
+                })
+                .collect()
+        });
+        table.get(&guid).cloned()
+    }
+
     /// Read an `STU_96ABC153` description container's localized `m_94672A2A` string.
     pub fn description_string(&self, guid: u64) -> Option<String> {
         if guid == 0 {
@@ -179,6 +240,15 @@ fn decode(guid: u64, bytes: &[u8]) -> Result<orpheus_stu::Asset> {
 /// Format a GUID in ORPHEUS's canonical `0x0000000000000000` hex form.
 pub fn guid_hex(guid: u64) -> String {
     format!("0x{guid:016X}")
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 fn normalize_locale_tag(raw: &str) -> Option<String> {

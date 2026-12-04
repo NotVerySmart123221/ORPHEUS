@@ -119,7 +119,12 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
 
     selected = {PRACTICE_RANGE.map_guid, JUNKENSTEIN_MAP}
     data = view / "data"
-    rust_tables = {"arcade_cards_174.json", "game_heroes_174.json", "game_stats_174.json"}
+    rust_tables = {
+        "ai_spawners_174.json",
+        "arcade_cards_174.json",
+        "game_heroes_174.json",
+        "game_stats_174.json",
+    }
     core = set(gameplay.XML_TYPES) - {GRAPH, "game_queues_174.json", *rust_tables}
     missing_core = {name for name in core if not (data / name).is_file()}
     need_queues = not (data / "game_queues_174.json").is_file()
@@ -161,14 +166,12 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         for name in VOICE_CATALOGS:
             use(voice / "data" / name)
 
-    # Share STU exports between the map, gameplay, and Junkenstein world stages.
+    # Share STU exports between the remaining gameplay graph stages.
     xml = raw / "xml-guid-v1"
     families = {family for name in missing_core for family in gameplay.XML_TYPES[name]}
-    if need_geo or need_junkenstein_files:
-        families.update(("003", "09F", "0C5"))
     if need_geo:
         families.add("01B")
-    if need_junkenstein_files or not junkenstein:
+    if not junkenstein:
         families.update(("003", "01B", "075"))
     if not mode:
         families.update((*gameplay.XML_TYPES[GRAPH], "0C5"))
@@ -176,12 +179,8 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         families.add("003")
     if not projectiles or not statuses or not possessables:
         families.add("01B")
-    if need_rules or not (data / "retail_templates.json").is_file():
-        families.add("075")
     if need_rules:
-        families.update(("0C5", "0C6"))
-    if need_queues:
-        families.update(gameplay.XML_TYPES["game_queues_174.json"])
+        families.update(("075", "0C5", "0C6"))
 
     def export_xml(out, kind):
         helper = sdk_tool(ROOT / "scripts/tools/stu_xml/StuXml.csproj", scratch, tool.parent)
@@ -202,52 +201,33 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
 
     if any(not (data / name).is_file() for name in rust_tables):
         rt_dir = checkpoint(
-            raw / "gameplay-tables-v1",
-            lambda out: _orpheus_derive(ROOT, game, out, "arcade_cards", "heroes"),
+            raw / "gameplay-tables-v2",
+            lambda out: _orpheus_derive(ROOT, game, out, "arcade_cards", "heroes", "spawners"),
         )
         for name in rust_tables:
             use(rt_dir / "data" / name)
 
-    map_06c9 = None
     map_graph_roots = []
     collision_maps = set(selected)
-    if need_geo or need_junkenstein_files:
-        map_project = ROOT / "scripts/tools/map_entities/MapEntities.csproj"
-        map_schema = variant([map_project, *map_project.parent.glob("*.cs")])
-        headers = map_headers(extract_game_maps, xml)
-        targets = headers if need_geo else {JUNKENSTEIN_MAP: headers[JUNKENSTEIN_MAP]}
-        map_list = scratch / "map-headers.txt"
-        map_list.write_text(
-            "".join(f"{row['map']:X}:{row['index']:X}\n" for row in targets.values()), encoding="ascii",
-        )
-
-        def export_maps(out):
-            helper = sdk_tool(map_project, scratch, tool.parent)
-            subprocess.run([*helper, str(game), f"@{map_list}", str(out)], check=True)
-        exported = checkpoint(raw / f"map-placements-{map_schema}-{variant([map_list])}", export_maps)
-        exports = {guid: exported / f"{row['map']:04X}" for guid, row in targets.items()}
-        map_06c9 = exports[JUNKENSTEIN_MAP]
-
     if need_geo:
-        selected.update(pvp_headers(extract_game_maps, xml))
-        collision_maps.update(headers)
-        record_project = ROOT / "scripts/tools/casc_records/CascRecords.csproj"
-        def geometry(out):
-            helper = sdk_tool(record_project, scratch, tool.parent)
-            write_maps_and_geometry(
-                game, VERSION, collision_maps, helper, xml, data / "extracted_maps.json", map_06c9, out,
-                map_0688_dir=exports[PRACTICE_RANGE.map_guid], map_exports=exports,
-            )
-        geometry_sources = [
-            Path(__file__).with_name("runtime_map_records.py"),
-            Path(__file__).with_name("runtime_room_bindings.py"),
-            map_list, data / "extracted_maps.json", record_project, *record_project.parent.glob("*.cs"),
-        ]
-        geo = checkpoint(raw / f"server-map-geometry-{map_schema}-{variant(geometry_sources)}", geometry)
+        geo = checkpoint(
+            raw / "server-map-geometry-rust-v1",
+            lambda out: _orpheus_derive(ROOT, game, out, "maps", extra_args=("--aux-map-roots", out)),
+        )
         map_graph_roots = json.loads((geo / "map-graph-roots.json").read_text(encoding="utf-8"))
+        derived_maps = json.loads((geo / "data/game_maps_174.json").read_text(encoding="utf-8"))
+        collision_maps.update(int(k, 16) for k in derived_maps)
+        for key, row in derived_maps.items():
+            if (
+                row.get("escort_rail")
+                or row.get("hybrid_rail")
+                or row.get("assault_room_placeables")
+                or row.get("control_healing_rooms")
+            ):
+                selected.add(int(key, 16))
         if partial_maps:
             supplied = view / MAP_PLACEMENTS
-            combined = json.loads((geo / supplied.name).read_text(encoding="utf-8"))
+            combined = json.loads((geo / "data" / supplied.name).read_text(encoding="utf-8"))
             combined.update({
                 guid: row for guid, row in json.loads(supplied.read_text(encoding="utf-8")).items()
                 if isinstance(row, dict) and isinstance(row.get("placeables"), list)
@@ -257,7 +237,7 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         for name in geo_names[1:]:
             (data / name).unlink(missing_ok=True)
         for name in geo_names:
-            use(geo / name)
+            use(geo / "data" / name)
 
     caches = [view / name for name in collision_members(collision_maps)]
     if need_geo:
@@ -328,44 +308,15 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
                 link_input(local / file.name, file)
 
     if need_junkenstein_files:
-        def export_junkenstein(out):
-            out.mkdir(parents=True)
-            enums = extract_game_graphs.EnumTables(owlib / "TankLib/STU/Types")
-            npcs = extract_pve_npcs.extract(
-                xml, enums, ["1=175=Zomnic", "2=176=Shock-Tire", "3=177=Zombardier"]
-            )
-            (out / "junkenstein-npcs.json").write_text(
-                json.dumps(npcs, indent=2) + "\n", encoding="utf-8"
-            )
-            chunk = next((map_06c9 / "raw").glob("000B*06C9.0BC"), None)
-            if chunk is None:
-                raise ValueError("Missing 000B000006C9.0BC entity chunk in map-06C9 export")
-            world_types = extract_map_world.WorldTypes(owlib / "TankLib/STU/Types")
-            world = extract_map_world.collect(
-                0x6C9, map_06c9 / "entities_world.xml", chunk, xml / "003", world_types
-            )
-            (out / "junkenstein-map-world.json").write_text(
-                json.dumps(world, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-            )
-            print(
-                f"Prepared Junkenstein PvE data ({len(npcs['definitions'])} NPCs, "
-                f"{len(world['entities'])} map entities).",
-                flush=True,
-            )
-        j_out = checkpoint(raw / "junkenstein-v1", export_junkenstein)
+        j_out = checkpoint(
+            raw / "junkenstein-rust-v1",
+            lambda out: _orpheus_derive(ROOT, game, out, "junkenstein"),
+        )
         for rel in REQUIRED_JUNKENSTEIN:
             target = view / rel
             if not target.is_file():
-                link_input(j_out / Path(rel).name, target)
+                link_input(j_out / rel, target)
 
-    def strings(out):
-        out.mkdir()
-        run_data_tool(tool, game, "dump-strings", "--json", f"--out={out / 'strings_enUS.json'}", "--language=enUS")
-        if not (out / "strings_enUS.json").is_file():
-            raise ValueError("DataTool did not export the requested English string catalog")
-
-    if need_queues:
-        checkpoint(xml / "07C", strings)
     if missing_core:
         paths = {p.name: p for p in data.iterdir()}
         for name in core:
@@ -394,17 +345,11 @@ def generate(game, cache, raw, view, scratch, mode, tags, anchors, need_rules, p
         _orpheus_derive(ROOT, game, view, "lobby_templates")
         print("Synthesized clean-room lobby template messages in pure Rust.", flush=True)
     if need_queues:
-        paths = {p.name: p for p in data.iterdir()}
-        paths.setdefault("game_queues_174.json", data / "game_queues_174.json")
-        queue_deps = [
-            data / name
-            for name in ("collision_props_174.json", "extracted_heroes.json", "retail_templates.json")
-            if (data / name).is_file()
-        ]
-        q_stage = hashlib.sha256(b"game_queues_174.json").hexdigest()[:8]
-        q_out = checkpoint(raw / f"tables-{q_stage}-{variant(queue_deps)}", lambda out:
-                           gameplay.prepare_gameplay(xml, owlib, out, paths, {"game_queues_174.json"}, game=game, maps=selected))
-        use(q_out / "game_queues_174.json")
+        q_out = checkpoint(
+            raw / "queues-rust-v1",
+            lambda out: _orpheus_derive(ROOT, game, out, "queues"),
+        )
+        use(q_out / "data/game_queues_174.json")
 
     args = []
     if need_rules:

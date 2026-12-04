@@ -4,8 +4,9 @@
 use std::{fs, path::PathBuf};
 
 use orpheus_assets::{
-    Difference, Install, arcade_cards, build, client, diff, enriched, heroes, lists,
-    lobby_templates, model, resource_keys, status_scripts, voice,
+    Difference, Install, arcade_cards, build, client, diff, enriched, first_difference, heroes,
+    junkenstein, lists, lobby_templates, maps, model, queues, resource_keys, spawners,
+    status_scripts, voice,
 };
 use prost_reflect::DescriptorPool;
 
@@ -25,9 +26,9 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
 
     let install = Install::open_any_locale(&game_dir).unwrap();
     let written = build(&install, temp.path()).unwrap();
-    assert_eq!(written.len(), 24);
+    assert_eq!(written.len(), 31);
 
-    // Exact byte/JSON-value oracle parity across all 19 directly matching files.
+    // Exact byte/JSON-value oracle parity across all 24 directly matching files.
     for relative in [
         client::LOBBY_SCHEMAS,
         client::GAME_SCHEMAS,
@@ -48,6 +49,10 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         enriched::COMBAT_HURT_VOLUMES,
         enriched::COMBAT_VOICE,
         enriched::MAP_ENVIRONMENT,
+        maps::GAME_MAPS,
+        maps::COLLISION_KEYS,
+        spawners::AI_SPAWNERS,
+        queues::GAME_QUEUES,
     ] {
         let output = orpheus_assets::Output {
             path: relative.into(),
@@ -220,7 +225,127 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         lobby_templates::RETAIL_TEMPLATES
     );
 
-    // Verify auxiliary stock model anchors/skeletons (32 heroes) and wheel metadata.
+    // Verify collision_props_174.json: `_source`, `maps`, `defs`, `modes` match 100%,
+    // and every model in `models` has identical `ckey` and `size` (allowing an alternate
+    // equivalent unencrypted `09C` bundle slice when the same model exists in multiple bundles,
+    // since TACTLib's ConcurrentDictionary picks arbitrarily while orpheus-casc is deterministic).
+    let derived_props: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join(maps::COLLISION_PROPS)).unwrap())
+            .unwrap();
+    let oracle_props: serde_json::Value =
+        serde_json::from_slice(&fs::read(oracle_dir.join(maps::COLLISION_PROPS)).unwrap()).unwrap();
+    for key in ["_source", "maps", "defs", "modes"] {
+        assert_eq!(
+            first_difference(&derived_props[key], &oracle_props[key], key),
+            None,
+            "oracle mismatch in {} for {key}",
+            maps::COLLISION_PROPS
+        );
+    }
+    let derived_models = derived_props["models"].as_object().unwrap();
+    let oracle_models = oracle_props["models"].as_object().unwrap();
+    assert_eq!(derived_models.len(), oracle_models.len());
+    for (model_key, oracle_rec) in oracle_models {
+        let derived_rec = derived_models
+            .get(model_key)
+            .unwrap_or_else(|| panic!("missing model {model_key} in collision_props_174.json"));
+        assert_eq!(
+            derived_rec["ckey"], oracle_rec["ckey"],
+            "ckey mismatch for {model_key}"
+        );
+        assert_eq!(
+            derived_rec["size"], oracle_rec["size"],
+            "size mismatch for {model_key}"
+        );
+        if derived_rec != oracle_rec {
+            // Verify both bundles yield identical bytes via CASC storage.
+            let b = &derived_rec["bundle"];
+            let ob = &oracle_rec["bundle"];
+            let parse_hex16 = |s: &str| -> [u8; 16] {
+                let mut out = [0u8; 16];
+                for i in 0..16 {
+                    out[i] = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+                }
+                out
+            };
+            let size = derived_rec["size"].as_u64().unwrap() as usize;
+            let d_buf = install
+                .game()
+                .storage()
+                .read_ckey(&parse_hex16(b["ckey"].as_str().unwrap()))
+                .unwrap();
+            let o_buf = install
+                .game()
+                .storage()
+                .read_ckey(&parse_hex16(ob["ckey"].as_str().unwrap()))
+                .unwrap();
+            let d_off = b["offset"].as_u64().unwrap() as usize;
+            let o_off = ob["offset"].as_u64().unwrap() as usize;
+            assert_eq!(
+                &d_buf[d_off..d_off + size],
+                &o_buf[o_off..o_off + size],
+                "alternate bundle slice bytes differ for {model_key}"
+            );
+        }
+    }
+
+    // Verify Junkenstein NPC catalog & map world match the oracle structurally
+    // (provenance `source_sha256` / `sources` / definition `.source` use CASC asset digests
+    // instead of build-cache XML file paths).
+    let mut derived_npcs: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.path().join(junkenstein::JUNKENSTEIN_NPCS)).unwrap())
+            .unwrap();
+    let mut oracle_npcs: serde_json::Value =
+        serde_json::from_slice(&fs::read(oracle_dir.join(junkenstein::JUNKENSTEIN_NPCS)).unwrap())
+            .unwrap();
+    assert!(
+        !derived_npcs["source_sha256"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    derived_npcs
+        .as_object_mut()
+        .unwrap()
+        .remove("source_sha256");
+    oracle_npcs.as_object_mut().unwrap().remove("source_sha256");
+    assert_eq!(
+        first_difference(&derived_npcs, &oracle_npcs, ""),
+        None,
+        "oracle mismatch for {}",
+        junkenstein::JUNKENSTEIN_NPCS
+    );
+
+    let mut derived_world: serde_json::Value = serde_json::from_slice(
+        &fs::read(temp.path().join(junkenstein::JUNKENSTEIN_MAP_WORLD)).unwrap(),
+    )
+    .unwrap();
+    let mut oracle_world: serde_json::Value = serde_json::from_slice(
+        &fs::read(oracle_dir.join(junkenstein::JUNKENSTEIN_MAP_WORLD)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        derived_world["sources"]["chunk"]["sha256"], oracle_world["sources"]["chunk"]["sha256"],
+        "Junkenstein 000B000006C9.0BC chunk digest mismatch"
+    );
+    for doc in [&mut derived_world, &mut oracle_world] {
+        doc.as_object_mut().unwrap().remove("sources");
+        for def in doc["definitions"].as_object_mut().unwrap().values_mut() {
+            def.as_object_mut().unwrap().remove("source");
+        }
+    }
+    assert_eq!(
+        first_difference(&derived_world, &oracle_world, ""),
+        None,
+        "oracle mismatch for {}",
+        junkenstein::JUNKENSTEIN_MAP_WORLD
+    );
+
+    // Verify auxiliary map graph roots, stock model anchors/skeletons, and wheel metadata.
+    let map_roots = maps::map_graph_roots(&install).unwrap();
+    assert!(!map_roots.is_empty());
+    assert!(map_roots.windows(2).all(|w| w[0] < w[1]));
+
     let model_outputs = model::derive_stock_models(&install).unwrap();
     assert_eq!(model_outputs.len(), 2);
     let anchors_doc: serde_json::Value = serde_json::from_slice(&model_outputs[0].bytes).unwrap();

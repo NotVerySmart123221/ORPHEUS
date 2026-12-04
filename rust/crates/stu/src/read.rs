@@ -1,14 +1,18 @@
-//! The STUv2 decoder, ported from OWLib/TankLib (`7afe5f52`, MIT) and `imunproductive/lucy` (`9e86d7b0`, MIT).
+//! The STUv1 ("DUTS") and STUv2 decoder, ported from OWLib/TankLib (`7afe5f52`, MIT)
+//! and `imunproductive/lucy` (`9e86d7b0`, MIT).
+
+use std::collections::HashMap;
 
 use crate::{
     Asset, Error, Object, Value,
     types::{FieldType, Kind, Types},
 };
 
-/// Decode an asset. Fields the asset doesn't store take their defaults.
+/// Decode an STUv1 (`"DUTS"` / `"STUD"`) or STUv2 asset.
+/// For STUv2, fields the asset doesn't store take their defaults.
 pub fn read(bytes: &[u8]) -> Result<Asset, Error> {
-    if bytes.get(..4) == Some(b"STUD") {
-        return Err(Error("STUv1 assets are not supported".into()));
+    if bytes.get(..4) == Some(b"DUTS") || bytes.get(..4) == Some(b"STUD") {
+        return read_v1(bytes);
     }
     let header = bytes
         .get(..36)
@@ -274,6 +278,235 @@ impl Reader<'_> {
     }
 }
 
+struct V1Reader<'a> {
+    types: &'static Types,
+    data: Cursor<'a>,
+    offset_to_index: HashMap<usize, usize>,
+    instance_count: usize,
+}
+
+fn read_v1(bytes: &[u8]) -> Result<Asset, Error> {
+    if bytes.len() < 8 {
+        return Err(Error("truncated STUv1 header".into()));
+    }
+    let count = u32_at(bytes, 4) as usize;
+    let table_end = 8usize
+        .checked_add(count.saturating_mul(8))
+        .ok_or_else(|| corrupt("STUv1 instance count overflow"))?;
+    if table_end > bytes.len() {
+        return Err(corrupt("truncated STUv1 instance table"));
+    }
+    let mut records = Vec::with_capacity(count);
+    let mut offset_to_index = HashMap::with_capacity(count);
+    for i in 0..count {
+        let offset = i32_at(bytes, 8 + i * 8);
+        let offset = usize::try_from(offset).map_err(|_| corrupt("negative STUv1 offset"))?;
+        if offset < table_end || offset + 8 > bytes.len() {
+            return Err(corrupt("STUv1 instance offset out of range"));
+        }
+        let hash = u32_at(bytes, offset);
+        offset_to_index.entry(offset).or_insert(i);
+        records.push((offset, hash));
+    }
+    let mut reader = V1Reader {
+        types: Types::get(),
+        data: Cursor::new(bytes),
+        offset_to_index,
+        instance_count: count,
+    };
+    let mut objects = Vec::with_capacity(count);
+    for (offset, hash) in records {
+        let object = match reader.types.class(hash) {
+            Some(_) => Some(reader.object(hash, offset, 8)?),
+            None => None,
+        };
+        objects.push(object);
+    }
+    Ok(Asset { instances: objects })
+}
+
+impl V1Reader<'_> {
+    fn object(
+        &mut self,
+        class: u32,
+        instance_start: usize,
+        min_offset: u32,
+    ) -> Result<Object, Error> {
+        let class_info = self
+            .types
+            .class(class)
+            .ok_or_else(|| corrupt("unknown STUv1 class"))?;
+        let mut fields = Vec::new();
+        for field in self.types.fields_v1_order(class) {
+            if field.offset < min_offset {
+                return Err(corrupt("STUv1 field offset overlaps instance prefix"));
+            }
+            self.data.seek(instance_start + field.offset as usize)?;
+            let value = self.field(field.ty)?;
+            fields.push((field.hash, value));
+        }
+        let end = instance_start + class_info.size as usize;
+        if end <= self.data.bytes.len() {
+            self.data.position = end;
+        }
+        Ok(Object::new(class, fields))
+    }
+
+    fn field(&mut self, ty: FieldType) -> Result<Value, Error> {
+        if !ty.array {
+            return self.single(ty.kind);
+        }
+        let offset = self.data.i32()?;
+        let _pad = self.data.i32()?;
+        if offset <= 0 {
+            return Ok(Value::Null);
+        }
+        self.data.seek(offset as usize)?;
+        let count = self.data.i64()?;
+        let data_offset = self.data.i64()?;
+        if count < 0 || data_offset <= 0 {
+            return Ok(Value::Null);
+        }
+        let count = usize::try_from(count).map_err(|_| corrupt("STUv1 array count"))?;
+        self.data.seek(data_offset as usize)?;
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            items.push(self.element(ty.kind)?);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn single(&mut self, kind: Kind) -> Result<Value, Error> {
+        Ok(match kind {
+            Kind::String => {
+                let info_offset = self.data.i64()?;
+                let _pad = self.data.i64()?;
+                if info_offset <= 0 {
+                    return Ok(Value::Null);
+                }
+                let resume = self.data.position;
+                self.data.seek(info_offset as usize)?;
+                let value = self.string()?;
+                self.data.position = resume;
+                value
+            }
+            Kind::Guid => {
+                let _padding = self.data.u64()?;
+                Value::Guid(self.data.u64()?)
+            }
+            Kind::Embed => {
+                let offset = self.data.i32()?;
+                let _pad = self.data.i32()?;
+                if offset <= 0 {
+                    Value::Null
+                } else {
+                    self.offset_to_index
+                        .get(&(offset as usize))
+                        .copied()
+                        .map_or(Value::Null, Value::Instance)
+                }
+            }
+            Kind::Inline(class) => {
+                let _prefix = self.data.i64()?;
+                let start = self.data.position;
+                Value::Object(self.object(class, start, 0)?)
+            }
+            Kind::Map => self.map()?,
+            kind => scalar(&mut self.data, kind)?,
+        })
+    }
+
+    fn element(&mut self, kind: Kind) -> Result<Value, Error> {
+        Ok(match kind {
+            Kind::Inline(class) => {
+                let start = self.data.position;
+                let class_size = self
+                    .types
+                    .class(class)
+                    .ok_or_else(|| corrupt("unknown STUv1 inline class"))?
+                    .size as usize;
+                let obj = self.object(class, start, 0)?;
+                self.data.position = start + class_size;
+                Value::Object(obj)
+            }
+            Kind::String => {
+                let info_offset = self.data.i64()?;
+                let _mutability = self.data.i64()?;
+                if info_offset <= 0 {
+                    return Ok(Value::String(String::new()));
+                }
+                let resume = self.data.position;
+                self.data.seek(info_offset as usize)?;
+                let value = self.string()?;
+                self.data.position = resume;
+                value
+            }
+            Kind::Guid => {
+                let _padding = self.data.u64()?;
+                Value::Guid(self.data.u64()?)
+            }
+            Kind::Embed => {
+                let offset = self.data.i32()?;
+                let _pad = self.data.i32()?;
+                if offset <= 0 {
+                    Value::Null
+                } else {
+                    self.offset_to_index
+                        .get(&(offset as usize))
+                        .copied()
+                        .map_or(Value::Null, Value::Instance)
+                }
+            }
+            Kind::Map => return Err(corrupt("an array of hash maps")),
+            kind => scalar(&mut self.data, kind)?,
+        })
+    }
+
+    fn string(&mut self) -> Result<Value, Error> {
+        let size = self.data.i32()?;
+        if size == 0 {
+            return Ok(Value::String(String::new()));
+        }
+        let size = usize::try_from(size).map_err(|_| corrupt("negative STUv1 string size"))?;
+        let _checksum = self.data.u32()?;
+        let offset = self.data.i64()?;
+        let offset =
+            usize::try_from(offset).map_err(|_| corrupt("negative STUv1 string offset"))?;
+        self.data.seek(offset)?;
+        let bytes = self.data.take(size)?;
+        Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+    }
+
+    fn map(&mut self) -> Result<Value, Error> {
+        let offset = self.data.i32()?;
+        if offset <= 0 {
+            return Ok(Value::Map(Vec::new()));
+        }
+        self.data.seek(offset as usize)?;
+        let table_size = self.data.i32()?;
+        if table_size == 0 {
+            return Ok(Value::Map(Vec::new()));
+        }
+        let _unknown = self.data.u32()?;
+        let table = self.data.i64()?;
+        let entries = self.data.i64()?;
+        self.data
+            .seek(table as usize + 4 * (table_size as usize - 1))?;
+        let count = self.data.u32()?;
+        self.data.seek(entries as usize)?;
+        let mut map = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let key = self.data.u64()?;
+            let value = self.data.u64()? as i32;
+            let index = usize::try_from(value)
+                .ok()
+                .filter(|&index| index < self.instance_count);
+            map.push((key, index));
+        }
+        Ok(Value::Map(map))
+    }
+}
+
 fn scalar(cursor: &mut Cursor<'_>, kind: Kind) -> Result<Value, Error> {
     Ok(match kind {
         Kind::Int { bytes, signed } => {
@@ -426,8 +659,47 @@ mod tests {
     }
 
     #[test]
-    fn rejects_stuv1_and_truncated_headers() {
-        assert!(read(b"STUD\0\0\0\0").is_err());
+    fn decodes_stuv1_and_rejects_truncated_headers() {
+        // Empty STUv1 asset with 0 instances is valid.
+        assert_eq!(read(b"DUTS\0\0\0\0").unwrap().instances.len(), 0);
+        // Truncated V1 and V2 headers fail.
+        assert!(read(b"DUTS\x01\0\0\0").is_err());
         assert!(read(&[0u8; 12]).is_err());
+
+        // Synthetic STUv1 STUTargetTagInstanceData (0x64100592, size 48):
+        // offset 8: m_targetTags (teStructuredDataAssetRef[]), offset 24: m_2746D7E4 (teUUID)
+        let mut buf = vec![0u8; 128];
+        buf[0..4].copy_from_slice(b"DUTS");
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes()); // instance_count = 1
+        buf[8..12].copy_from_slice(&16i32.to_le_bytes()); // record[0].offset = 16
+        // Instance 0 at offset 16 (size 48 -> ends at 64)
+        buf[16..20].copy_from_slice(&0x6410_0592u32.to_le_bytes());
+        // m_targetTags array info offset at 16 + 8 = 24 -> points to 64
+        buf[24..28].copy_from_slice(&64i32.to_le_bytes());
+        // m_2746D7E4 UUID at 16 + 24 = 40
+        buf[40] = 0xAA;
+        buf[55] = 0xBB;
+        // Array info at 64: count = 1, data_offset = 80
+        buf[64..72].copy_from_slice(&1i64.to_le_bytes());
+        buf[72..80].copy_from_slice(&80i64.to_le_bytes());
+        // Asset ref at 80: u64 padding + u64 guid
+        let tag_guid = 0x0D60_0000_0000_0310u64;
+        buf[88..96].copy_from_slice(&tag_guid.to_le_bytes());
+
+        let asset = read(&buf).unwrap();
+        let root = asset.root().unwrap();
+        assert_eq!(root.class_name(), Some("STUTargetTagInstanceData"));
+        assert_eq!(
+            root.get("m_targetTags"),
+            Some(&Value::Array(vec![Value::Guid(tag_guid)]))
+        );
+        match root.get("m_2746D7E4") {
+            Some(Value::Bytes(uuid)) => {
+                assert_eq!(uuid.len(), 16);
+                assert_eq!(uuid[0], 0xAA);
+                assert_eq!(uuid[15], 0xBB);
+            }
+            other => panic!("unexpected UUID value: {other:?}"),
+        }
     }
 }

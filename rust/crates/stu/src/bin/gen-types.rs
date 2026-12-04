@@ -19,12 +19,14 @@ use std::{
 
 struct Class {
     hash: u32,
+    size: u32,
     parent: String,
     fields: Vec<Field>,
 }
 
 struct Field {
     hash: u32,
+    offset: u32,
     name: String,
     kind: String,
     reader: &'static str,
@@ -35,6 +37,7 @@ struct Field {
 struct Enums {
     underlying: BTreeMap<String, String>,
     members: BTreeMap<(String, String), String>,
+    ordered: BTreeMap<String, Vec<(String, String)>>,
 }
 
 fn main() -> io::Result<ExitCode> {
@@ -58,14 +61,24 @@ fn main() -> io::Result<ExitCode> {
     )?;
     for (name, underlying) in &enums.underlying {
         writeln!(out, "enum {name} {underlying}")?;
+        if let Some(list) = enums.ordered.get(name) {
+            for (member, raw_val) in list {
+                let value = parse_enum_int(raw_val);
+                writeln!(out, "member {value} {member}")?;
+            }
+        }
     }
     for (name, class) in &classes {
-        writeln!(out, "class {:08X} {name} {}", class.hash, class.parent)?;
+        writeln!(
+            out,
+            "class {:08X} {name} {} {}",
+            class.hash, class.parent, class.size
+        )?;
         for field in &class.fields {
             write!(
                 out,
-                "field {:08X} {} {} {}",
-                field.hash, field.name, field.kind, field.reader
+                "field {:08X} {} {} {} {}",
+                field.hash, field.name, field.kind, field.reader, field.offset
             )?;
             if let Some(default) = &field.default {
                 write!(out, " {}", literal(default, &field.kind, &enums))?;
@@ -95,14 +108,19 @@ fn collect(folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 
 fn parse(text: &str, classes: &mut BTreeMap<String, Class>, enums: &mut Enums) {
-    let mut class_hash = None;
+    let mut class_attr: Option<(u32, u32)> = None;
     let mut enum_pending = false;
     let mut current: Option<String> = None;
     let mut current_enum: Option<String> = None;
-    let mut field: Option<(u32, &'static str)> = None;
+    let mut field: Option<(u32, u32, &'static str)> = None;
     for line in text.lines().map(str::trim) {
         if let Some(rest) = line.strip_prefix("[STU(") {
-            class_hash = hex_before(rest, ',');
+            let inside = rest.split(')').next().unwrap_or(rest);
+            let mut parts = inside.split(',').map(str::trim);
+            if let Some(hash) = parts.next().and_then(parse_hex_u32) {
+                let size = parts.next().and_then(parse_u32).unwrap_or(0);
+                class_attr = Some((hash, size));
+            }
         } else if line.starts_with("[STUEnum(") {
             enum_pending = true;
         } else if let Some(rest) = line.strip_prefix("public class ") {
@@ -112,11 +130,12 @@ fn parse(text: &str, classes: &mut BTreeMap<String, Class>, enums: &mut Enums) {
             };
             current = None;
             current_enum = None;
-            if let Some(hash) = class_hash.take() {
+            if let Some((hash, size)) = class_attr.take() {
                 classes.insert(
                     name.to_owned(),
                     Class {
                         hash,
+                        size,
                         parent: parent.to_owned(),
                         fields: Vec::new(),
                     },
@@ -139,10 +158,16 @@ fn parse(text: &str, classes: &mut BTreeMap<String, Class>, enums: &mut Enums) {
             if let Some(enumeration) = &current_enum {
                 if let Some((_, member)) = rest.split_once(']') {
                     if let Some((member, value)) = member.split_once('=') {
-                        enums.members.insert(
-                            (enumeration.clone(), member.trim().to_owned()),
-                            value.trim().trim_end_matches(',').trim().to_owned(),
-                        );
+                        let member_name = member.trim().to_owned();
+                        let val_str = value.trim().trim_end_matches(',').trim().to_owned();
+                        enums
+                            .members
+                            .insert((enumeration.clone(), member_name.clone()), val_str.clone());
+                        enums
+                            .ordered
+                            .entry(enumeration.clone())
+                            .or_default()
+                            .push((member_name, val_str));
                     }
                 }
                 continue;
@@ -154,11 +179,18 @@ fn parse(text: &str, classes: &mut BTreeMap<String, Class>, enums: &mut Enums) {
             } else {
                 "-"
             };
-            field = hex_before(rest, ',')
-                .or_else(|| hex_before(rest, ')'))
-                .map(|hash| (hash, reader));
+            let inside = rest.split(')').next().unwrap_or(rest);
+            let mut parts = inside.split(',').map(str::trim);
+            if let Some(hash) = parts.next().and_then(parse_hex_u32) {
+                let offset = parts
+                    .next()
+                    .filter(|part| !part.contains('='))
+                    .and_then(parse_u32)
+                    .unwrap_or(0);
+                field = Some((hash, offset, reader));
+            }
         } else if let Some(rest) = line.strip_prefix("public ") {
-            let Some((hash, reader)) = field.take() else {
+            let Some((hash, offset, reader)) = field.take() else {
                 continue;
             };
             let (declaration, default) = match rest.split_once('=') {
@@ -175,6 +207,7 @@ fn parse(text: &str, classes: &mut BTreeMap<String, Class>, enums: &mut Enums) {
             if let Some(class) = current.as_ref().and_then(|name| classes.get_mut(name)) {
                 class.fields.push(Field {
                     hash,
+                    offset,
                     name: name.to_owned(),
                     kind: kind.to_owned(),
                     reader,
@@ -232,7 +265,38 @@ fn number(text: &str) -> String {
     text.to_owned()
 }
 
-fn hex_before(text: &str, end: char) -> Option<u32> {
-    let value = text.split(end).next()?.trim();
-    u32::from_str_radix(value.strip_prefix("0x")?, 16).ok()
+fn parse_hex_u32(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok()
+}
+
+fn parse_u32(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x") {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        trimmed.parse::<u32>().ok()
+    }
+}
+
+fn parse_enum_int(text: &str) -> i64 {
+    let trimmed = text.trim();
+    let (neg, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
+    let raw = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).unwrap_or_else(|_| panic!("enum hex {text}"))
+    } else {
+        digits
+            .parse::<u64>()
+            .unwrap_or_else(|_| panic!("enum int {text}"))
+    };
+    if neg {
+        (raw as i64).wrapping_neg()
+    } else {
+        raw as i64
+    }
 }

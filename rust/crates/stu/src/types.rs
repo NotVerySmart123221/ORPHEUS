@@ -41,6 +41,7 @@ pub struct FieldType {
 #[derive(Debug)]
 pub struct Field {
     pub hash: u32,
+    pub offset: u32,
     pub name: &'static str,
     pub ty: FieldType,
     /// OWLib's C# element type (`teVec3`, `uint`, `STUGraphPlug`, ...),
@@ -54,6 +55,7 @@ pub struct Field {
 #[derive(Debug)]
 pub struct Class {
     pub hash: u32,
+    pub size: u32,
     pub name: &'static str,
     parent: Option<u32>,
     fields: Vec<Field>,
@@ -62,6 +64,7 @@ pub struct Class {
 pub struct Types {
     classes: HashMap<u32, Class>,
     by_name: HashMap<&'static str, u32>,
+    enum_members: HashMap<&'static str, Vec<(i64, &'static str)>>,
 }
 
 impl Types {
@@ -113,6 +116,45 @@ impl Types {
         .flatten()
     }
 
+    /// Every field of the class and its ancestors, in TankLib's V1 field order
+    /// (root-most ancestor's fields first, down to `class`'s own fields).
+    pub fn fields_v1_order(&self, class: u32) -> Vec<&Field> {
+        let mut chain = Vec::new();
+        let mut current = self.classes.get(&class);
+        while let Some(item) = current {
+            chain.push(item);
+            current = item.parent.and_then(|parent| self.classes.get(&parent));
+        }
+        chain.reverse();
+        chain
+            .into_iter()
+            .flat_map(|item| item.fields.iter())
+            .collect()
+    }
+
+    /// Whether `type_name` is a known STU enum.
+    pub fn is_enum(&self, type_name: &str) -> bool {
+        self.enum_members.contains_key(type_name)
+    }
+
+    /// The first declared member name of `enum_name` matching `value`.
+    pub fn enum_member(&self, enum_name: &str, value: i64) -> Option<&'static str> {
+        self.enum_members
+            .get(enum_name)?
+            .iter()
+            .find(|(v, _)| *v == value)
+            .map(|(_, name)| *name)
+    }
+
+    /// The numeric value of `member` in `enum_name`.
+    pub fn enum_value(&self, enum_name: &str, member: &str) -> Option<i64> {
+        self.enum_members
+            .get(enum_name)?
+            .iter()
+            .find(|(_, name)| *name == member)
+            .map(|(v, _)| *v)
+    }
+
     /// Whether `class` is `ancestor` or derives from it.
     pub fn is_a(&self, class: u32, ancestor: u32) -> bool {
         let mut current = Some(class);
@@ -127,45 +169,64 @@ impl Types {
 
     fn parse(text: &'static str) -> Types {
         let mut enums = HashMap::new();
+        let mut enum_members: HashMap<&'static str, Vec<(i64, &'static str)>> = HashMap::new();
+        let mut current_enum: Option<&'static str> = None;
         let mut raw = Vec::new();
         for line in text
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
         {
-            let words: Vec<&'static str> = line.splitn(6, ' ').collect();
+            let words: Vec<&'static str> = line.splitn(7, ' ').collect();
             match words.as_slice() {
                 ["enum", name, underlying] => {
                     enums.insert(*name, *underlying);
+                    enum_members.entry(*name).or_default();
+                    current_enum = Some(*name);
                 }
-                ["class", hash, name, parent] => {
-                    raw.push((hex(hash), *name, *parent, Vec::new()));
+                ["member", value, member_name] => {
+                    let en = current_enum.expect("a member follows its enum");
+                    let parsed = value.parse::<i64>().expect("enum integer value");
+                    enum_members
+                        .entry(en)
+                        .or_default()
+                        .push((parsed, *member_name));
                 }
-                ["field", hash, name, kind, reader] => {
+                ["class", hash, name, parent, size] => {
+                    current_enum = None;
+                    let size = size.parse::<u32>().expect("class byte size");
+                    raw.push((hex(hash), size, *name, *parent, Vec::new()));
+                }
+                ["field", hash, name, kind, reader, offset] => {
                     let class = raw.last_mut().expect("a field follows its class");
-                    class.3.push((hex(hash), *name, *kind, *reader, None));
-                }
-                ["field", hash, name, kind, reader, default] => {
-                    let class = raw.last_mut().expect("a field follows its class");
+                    let offset = offset.parse::<u32>().expect("field byte offset");
                     class
-                        .3
-                        .push((hex(hash), *name, *kind, *reader, Some(*default)));
+                        .4
+                        .push((hex(hash), offset, *name, *kind, *reader, None));
+                }
+                ["field", hash, name, kind, reader, offset, default] => {
+                    let class = raw.last_mut().expect("a field follows its class");
+                    let offset = offset.parse::<u32>().expect("field byte offset");
+                    class
+                        .4
+                        .push((hex(hash), offset, *name, *kind, *reader, Some(*default)));
                 }
                 _ => panic!("malformed type table line {line:?}"),
             }
         }
         let by_name: HashMap<&'static str, u32> = raw
             .iter()
-            .map(|(hash, name, _, _)| (*name, *hash))
+            .map(|(hash, _, name, _, _)| (*name, *hash))
             .collect();
         let classes = raw
             .into_iter()
-            .map(|(hash, name, parent, fields)| {
+            .map(|(hash, size, name, parent, fields)| {
                 let fields = fields
                     .into_iter()
-                    .map(|(hash, name, kind, reader, default)| {
+                    .map(|(hash, offset, name, kind, reader, default)| {
                         let ty = field_type(kind, reader, &enums, &by_name);
                         Field {
                             hash,
+                            offset,
                             name,
                             default: default_value(ty, default),
                             ty,
@@ -175,6 +236,7 @@ impl Types {
                     .collect();
                 let class = Class {
                     hash,
+                    size,
                     name,
                     parent: by_name.get(parent).copied(),
                     fields,
@@ -182,7 +244,11 @@ impl Types {
                 (hash, class)
             })
             .collect();
-        Types { classes, by_name }
+        Types {
+            classes,
+            by_name,
+            enum_members,
+        }
     }
 }
 

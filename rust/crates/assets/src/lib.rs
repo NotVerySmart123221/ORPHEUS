@@ -14,10 +14,15 @@ pub mod enriched;
 pub mod guid_names;
 pub mod heroes;
 mod install;
+pub mod junkenstein;
 pub mod lists;
 pub mod lobby_templates;
+pub mod maps;
 pub mod model;
+pub mod prop_shapes;
+pub mod queues;
 pub mod resource_keys;
+pub mod spawners;
 pub mod status_scripts;
 pub mod voice;
 
@@ -136,6 +141,22 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "lobby_templates",
         derive: lobby_templates::derive,
+    },
+    Derivation {
+        name: "maps",
+        derive: maps::derive,
+    },
+    Derivation {
+        name: "spawners",
+        derive: spawners::derive,
+    },
+    Derivation {
+        name: "queues",
+        derive: queues::derive,
+    },
+    Derivation {
+        name: "junkenstein",
+        derive: junkenstein::derive,
     },
 ];
 

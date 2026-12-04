@@ -46,6 +46,30 @@ type BundleTable = HashMap<u64, (u64, u32)>;
 /// One asset of [`Game::read_all`]: its GUID and its bytes.
 pub type Read = (u64, Result<Vec<u8>>);
 
+/// Where a bundled asset sits inside its containing `0x09C` bundle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundleSlice {
+    pub ckey: [u8; 16],
+    pub ekey: [u8; 16],
+    pub offset: u32,
+    pub size: u32,
+}
+
+/// The storage record describing how to read a single CASC asset directly by key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordLocation {
+    Encoded {
+        ckey: [u8; 16],
+        ekey: [u8; 16],
+        size: u32,
+    },
+    Bundled {
+        ckey: [u8; 16],
+        size: u32,
+        bundle: BundleSlice,
+    },
+}
+
 /// The asset type of a GUID, such as `0x01B` for statescript graphs. It sits
 /// bit-reversed, minus one, at bits 48..59.
 pub fn guid_type(guid: u64) -> u16 {
@@ -390,6 +414,56 @@ impl Game {
             || self
                 .asset(guid)
                 .is_some_and(|asset| self.storage.encoding.find(&asset.ckey).is_some())
+    }
+
+    /// The direct or bundled storage record (content key, encoding key, size,
+    /// and optional bundle slice) for a locally stored asset.
+    pub fn record_location(&self, guid: u64) -> Result<RecordLocation> {
+        let asset = self.record(guid)?;
+        if let Some(&(bundle_guid, offset)) = self.bundled.get(&guid) {
+            let bundle_asset = self.record(bundle_guid)?;
+            let bundle_ekey = self
+                .storage
+                .encoding
+                .find(&bundle_asset.ckey)
+                .ok_or_else(|| {
+                    Error::NotFound(format!(
+                        "bundle {} has no encoding entry",
+                        guid_name(bundle_guid)
+                    ))
+                })?;
+            if self.storage.index.find(&bundle_ekey).is_none() {
+                return Err(Error::NotFound(format!(
+                    "bundle {} is not stored in local archives",
+                    guid_name(bundle_guid)
+                )));
+            }
+            return Ok(RecordLocation::Bundled {
+                ckey: asset.ckey,
+                size: asset.size,
+                bundle: BundleSlice {
+                    ckey: bundle_asset.ckey,
+                    ekey: bundle_ekey,
+                    offset,
+                    size: bundle_asset.size,
+                },
+            });
+        }
+        let ekey =
+            self.storage.encoding.find(&asset.ckey).ok_or_else(|| {
+                Error::NotFound(format!("{} has no encoding entry", guid_name(guid)))
+            })?;
+        if self.storage.index.find(&ekey).is_none() {
+            return Err(Error::NotFound(format!(
+                "{} is not stored in local archives",
+                guid_name(guid)
+            )));
+        }
+        Ok(RecordLocation::Encoded {
+            ckey: asset.ckey,
+            ekey,
+            size: asset.size,
+        })
     }
 
     /// The asset's bytes, checked against its content key.
