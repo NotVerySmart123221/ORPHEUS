@@ -23,10 +23,10 @@ use crate::{
     game_clock::FIRST_TICK,
 };
 
-const GRAPH_SOURCE: &str = include_str!("../scripts/patrol.statescript.json");
+const GRAPH_SOURCE: &str = include_str!("../../assets/ai/patrol.statescript.json");
 pub(crate) const STATESCRIPT_ABI: u32 = 1;
 #[cfg(all(test, feature = "lua-debug"))]
-pub(crate) const LUA_SOURCE: &str = include_str!("../scripts/patrol.lua");
+pub(crate) const LUA_SOURCE: &str = include_str!("../../assets/ai/patrol.lua");
 
 const INSTANCE: u16 = 1;
 const SPAWN: u64 = 0x0240_0000_0000_f001;

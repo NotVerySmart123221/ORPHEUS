@@ -10,8 +10,9 @@ use std::{
 use orpheus::server::{Server, ServerConfig, bind_host};
 
 fn bin_output(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
+    Command::new(env!("CARGO_BIN_EXE_orpheus"))
         .env_remove("ORPHEUS_RUNTIME_DIR")
+        .arg("serve")
         .args(args)
         .output()
         .unwrap()

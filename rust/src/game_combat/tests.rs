@@ -4828,8 +4828,8 @@ fn live_room_lua_mods_apply_rules_hooks_actions_and_hot_reload() {
     };
     use std::sync::Mutex;
 
-    let low_grav_src = include_str!("../../scripts/mods/low_gravity_arena.lua");
-    let headshot_src = include_str!("../../scripts/mods/headshot_only_practice.lua");
+    let low_grav_src = include_str!("../../../assets/mods/low_gravity_arena.lua");
+    let headshot_src = include_str!("../../../assets/mods/headshot_only_practice.lua");
 
     let host = Arc::new(Mutex::new(
         ModHost::from_source("low_gravity_arena.lua", low_grav_src).unwrap(),
@@ -5055,7 +5055,7 @@ fn lua_mod_abi_v2_dance_party_chat_bots_status_and_voice_cues() {
     };
     use std::sync::Mutex;
 
-    let dance_src = include_str!("../../scripts/mods/dance_party_workshop.lua");
+    let dance_src = include_str!("../../../assets/mods/dance_party_workshop.lua");
     let host = Arc::new(Mutex::new(
         ModHost::from_source("dance_party_workshop.lua", dance_src).unwrap(),
     ));

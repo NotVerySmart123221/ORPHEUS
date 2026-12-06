@@ -103,8 +103,7 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
             Some("--stall-port") => config.stall_port = parse_port(value, HOST_USAGE)?,
             Some("--rpc-port") => config.rpc_port = parse_port(value, HOST_USAGE)?,
             Some("--debug-port") => {
-                let p = parse_port(value, HOST_USAGE)?;
-                config.debug_port = (p != 0).then_some(p);
+                config.debug_port = Some(parse_port(value, HOST_USAGE)?);
             }
             Some("--workshop-script") => config.workshop_script = Some(PathBuf::from(value)),
             Some("--mod-script") => {

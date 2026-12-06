@@ -10,7 +10,7 @@ fn orpheus_bin() -> Command {
 }
 
 #[test]
-fn unified_cli_help_lists_all_eight_subcommands() {
+fn unified_cli_help_lists_all_nine_subcommands() {
     let out = orpheus_bin().arg("--help").output().unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -19,6 +19,7 @@ fn unified_cli_help_lists_all_eight_subcommands() {
         "serve",
         "host",
         "join",
+        "proton",
         "doctor",
         "check-runtime",
         "script-query",

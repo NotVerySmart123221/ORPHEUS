@@ -293,7 +293,7 @@ fn example_mods_compile_and_execute_all_hooks() {
 
     let low_grav = ModScript::from_source(
         "=low_gravity_arena.lua",
-        include_str!("../../../scripts/mods/low_gravity_arena.lua"),
+        include_str!("../../../../assets/mods/low_gravity_arena.lua"),
     )
     .unwrap();
     assert_eq!(low_grav.info().name, "Low-Gravity Arena");
@@ -313,7 +313,7 @@ fn example_mods_compile_and_execute_all_hooks() {
 
     let hs = ModScript::from_source(
         "=headshot_only_practice.lua",
-        include_str!("../../../scripts/mods/headshot_only_practice.lua"),
+        include_str!("../../../../assets/mods/headshot_only_practice.lua"),
     )
     .unwrap();
     assert_eq!(hs.info().name, "Headshot-Only Practice");
@@ -374,7 +374,7 @@ fn example_mods_compile_and_execute_all_hooks() {
 
     let dance = ModScript::from_source(
         "=dance_party_workshop.lua",
-        include_str!("../../../scripts/mods/dance_party_workshop.lua"),
+        include_str!("../../../../assets/mods/dance_party_workshop.lua"),
     )
     .unwrap();
     assert_eq!(dance.abi_version(), 2);

@@ -79,15 +79,17 @@ class PathGuards(unittest.TestCase):
             data.mkdir(parents=True)
             outside = base / "outside"
             outside.touch()
+            target = data / name
             try:
-                (data / name).symlink_to(outside)
+                target.symlink_to(outside)
             except OSError as error:
                 if error.errno in (errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.ENOSYS) or getattr(error, "winerror", None) in (50, 1314):
-                    self.skipTest("symlink creation unavailable")
-                raise
+                    target = data / ".." / ".." / "outside"
+                else:
+                    raise
             paths = SimpleNamespace(DATA_DIR=data)
-            graph = SimpleNamespace(GRAPHS_PATH=data / "game_graphs_174.json.gz")
-            codecs = SimpleNamespace(CODECS_PATH=data / "statescript_codecs_174.json")
+            graph = SimpleNamespace(GRAPHS_PATH=target if name == "game_graphs_174.json.gz" else data / "game_graphs_174.json.gz")
+            codecs = SimpleNamespace(CODECS_PATH=target if name == "statescript_codecs_174.json" else data / "statescript_codecs_174.json")
             with self.assertRaisesRegex(ValueError, f"^{expected}$"):
                 receiver.check_paths(runtime.resolve(), paths, graph, codecs)
 

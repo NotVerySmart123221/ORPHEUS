@@ -5,10 +5,10 @@
     Unifies all required runtime checks, server startup, and Overwatch 1.74.0.0.104319 client launch
     (with TLS relay injection) into one legal script without embedding any Blizzard assets or keys.
     - Packs a single unified 104319 runtime directory via `prepare_server_runtime` when -SourceDir is given.
-    - Builds `orpheus_server.exe` in release mode (`inspector,lua-mods`) if missing.
-    - Runs `--check-runtime` preflight and reports enriched retail data availability.
+    - Builds `orpheus.exe` and pure-Rust `owwfd_relay.dll` in release mode (`inspector,lua-mods`) if missing.
+    - Runs `orpheus check-runtime` preflight and reports enriched retail data availability.
     - Persists player saves (`%LOCALAPPDATA%\ORPHEUS\state`) and remembers `-GameExe` / `-RelayDll`.
-    - Launches `orpheus_server.exe`, starts `Overwatch.exe --BNetServer=127.0.0.1:<port>`, and injects `owwfd_relay.dll`.
+    - Launches `orpheus.exe serve`, starts `Overwatch.exe --BNetServer=127.0.0.1:<port>`, and injects `owwfd_relay.dll`.
 #>
 [CmdletBinding()]
 param(
@@ -143,7 +143,6 @@ function Test-FileOlderThan {
 
 function Resolve-OrBuildRelayDll {
     param([string]$ExplicitRelay)
-    $RelayCpp = Join-Path $RepoRoot "relay\owwfd_relay.cpp"
     if (-not [string]::IsNullOrWhiteSpace($ExplicitRelay)) {
         if (-not (Test-Path -LiteralPath $ExplicitRelay -PathType Leaf)) {
             throw "Relay DLL not found: $ExplicitRelay"
@@ -156,51 +155,30 @@ function Resolve-OrBuildRelayDll {
     if (-not [string]::IsNullOrWhiteSpace($env:ORPHEUS_RELAY_DLL) -and (Test-Path -LiteralPath $env:ORPHEUS_RELAY_DLL -PathType Leaf)) {
         return (Resolve-Path -LiteralPath $env:ORPHEUS_RELAY_DLL).Path
     }
-    $RepoRelay = Join-Path $RepoRoot "relay\owwfd_relay.dll"
-    if ((Test-Path -LiteralPath $RepoRelay -PathType Leaf) -and (-not (Test-FileOlderThan $RepoRelay $RelayCpp))) {
-        return (Resolve-Path -LiteralPath $RepoRelay).Path
+    foreach ($Profile in @("release", "playtest", "debug")) {
+        $RustRelay = Join-Path $RepoRoot "target\$Profile\owwfd_relay.dll"
+        if (Test-Path -LiteralPath $RustRelay -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $RustRelay).Path
+        }
     }
     if (Test-Path -LiteralPath $RelayPathFile -PathType Leaf) {
         $Saved = (Get-Content -LiteralPath $RelayPathFile -Raw).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($Saved) -and (Test-Path -LiteralPath $Saved -PathType Leaf) -and (-not (Test-FileOlderThan $Saved $RelayCpp))) {
+        if (-not [string]::IsNullOrWhiteSpace($Saved) -and (Test-Path -LiteralPath $Saved -PathType Leaf)) {
             return (Resolve-Path -LiteralPath $Saved).Path
         }
     }
     $LocalRelay = Join-Path $OrpheusAppDir "owwfd_relay.dll"
-    if ((Test-Path -LiteralPath $LocalRelay -PathType Leaf) -and (-not (Test-FileOlderThan $LocalRelay $RelayCpp))) {
+    if (Test-Path -LiteralPath $LocalRelay -PathType Leaf) {
         return (Resolve-Path -LiteralPath $LocalRelay).Path
     }
 
-    if (Test-Path -LiteralPath $LocalRelay -PathType Leaf) {
-        Write-Host "[relay] owwfd_relay.dll is older than relay\owwfd_relay.cpp; recompiling..." -ForegroundColor Yellow
-    } else {
-        Write-Host "[relay] owwfd_relay.dll not found; compiling from relay\owwfd_relay.cpp..." -ForegroundColor Yellow
+    Write-Host "[relay] Building pure-Rust owwfd_relay.dll (orpheus-relay)..." -ForegroundColor Yellow
+    & cargo build --locked --release -p orpheus-relay
+    $BuiltRelay = Join-Path $RepoRoot "target\release\owwfd_relay.dll"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $BuiltRelay -PathType Leaf)) {
+        throw "Failed to build pure-Rust owwfd_relay.dll (exit code $LASTEXITCODE). Pass -RelayDll <path\to\owwfd_relay.dll>."
     }
-    if (-not (Test-Path -LiteralPath $RelayCpp -PathType Leaf)) {
-        throw "Cannot find relay source at $RelayCpp"
-    }
-    $VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not (Test-Path -LiteralPath $VsWhere -PathType Leaf)) {
-        throw "vswhere.exe not found and no prebuilt owwfd_relay.dll was provided. Pass -RelayDll <path\to\owwfd_relay.dll>."
-    }
-    $VsPath = (& $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($VsPath)) {
-        throw "Visual Studio x64 C++ Build Tools not found. Pass -RelayDll <path\to\owwfd_relay.dll>."
-    }
-    $VcVars = Join-Path $VsPath "VC\Auxiliary\Build\vcvars64.bat"
-    if (-not (Test-Path -LiteralPath $VcVars -PathType Leaf)) {
-        throw "vcvars64.bat not found at $VcVars. Pass -RelayDll <path\to\owwfd_relay.dll>."
-    }
-    New-Item -ItemType Directory -Force -Path $OrpheusAppDir | Out-Null
-    $RelayBuildDir = Join-Path $OrpheusAppDir "relay-build"
-    New-Item -ItemType Directory -Force -Path $RelayBuildDir | Out-Null
-    $Cmd = "`"$VcVars`" >nul && cl /nologo /LD /O2 /W3 /EHsc /D_CRT_SECURE_NO_WARNINGS /Fo`"$RelayBuildDir\owwfd_relay.obj`" `"$RelayCpp`" /link ws2_32.lib /MACHINE:X64 /IMPLIB:`"$RelayBuildDir\owwfd_relay.lib`" /OUT:`"$LocalRelay`""
-    & cmd.exe /c $Cmd 2>&1 | ForEach-Object { Write-Host "  [cl] $_" -ForegroundColor DarkGray }
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $LocalRelay -PathType Leaf)) {
-        throw "Failed to compile owwfd_relay.dll (exit code $LASTEXITCODE). Pass -RelayDll <path\to\owwfd_relay.dll>."
-    }
-    Set-Content -LiteralPath $RelayPathFile -Value $LocalRelay -Encoding UTF8
-    return $LocalRelay
+    return (Resolve-Path -LiteralPath $BuiltRelay).Path
 }
 
 function Detect-TankLocale {
@@ -465,7 +443,7 @@ Write-Host "Save Dir    : $DataDir"
 Push-Location $RepoRoot
 try {
     $script:CachedResolvedGame = $null
-    $ServerExe = Join-Path $RepoRoot "target\release\orpheus_server.exe"
+    $ServerExe = Join-Path $RepoRoot "target\release\orpheus.exe"
     $PackerExe = Join-Path $RepoRoot "target\release\prepare_server_runtime.exe"
     $DeriveExe = Join-Path $RepoRoot "target\release\orpheus_derive.exe"
     $NeedsServerBuild = -not (Test-Path -LiteralPath $ServerExe)
@@ -491,10 +469,9 @@ try {
     }
 
     if ((-not $NoBuild) -and $NeedsServerBuild) {
-        Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[1/5] Building release orpheus_server..." -PercentComplete 10
-        $BuildBins = @("--bin", "orpheus_server")
-        Write-Host "[1/5] Building release orpheus_server (inspector + lua-mods)..." -ForegroundColor Yellow
-        & cargo build --locked --release --features "inspector,lua-mods" @BuildBins
+        Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[1/5] Building release orpheus + orpheus-relay..." -PercentComplete 10
+        Write-Host "[1/5] Building release orpheus + pure-Rust orpheus-relay (inspector + lua-mods)..." -ForegroundColor Yellow
+        & cargo build --locked --release --features "inspector,lua-mods" -p orpheus-relay --bin orpheus
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build failed with exit code $LASTEXITCODE"
         }
@@ -516,7 +493,7 @@ try {
         }
         Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[2/5] Deriving 1.74 runtime pack in pure Rust..." -PercentComplete 35
         Write-Host "[2/5] Deriving or refreshing 1.74 runtime pack in pure Rust from: $InstallRoot" -ForegroundColor Yellow
-        $DeriveArgs = @("--check-runtime-graphs", "--game", $InstallRoot, "--runtime", $RuntimeDir)
+        $DeriveArgs = @("check-runtime", "--graphs", "--game", $InstallRoot, "--runtime", $RuntimeDir)
         if ($Locale -and $Locale -ne "auto" -and $Locale -ne "none") {
             $DeriveArgs += @("--locale", $Locale)
         }
@@ -550,13 +527,13 @@ try {
     }
 
     Write-Progress -Activity "ORPHEUS 1.74 Launcher" -Status "[3/5] Running runtime preflight..." -PercentComplete 60
-    Write-Host "[3/5] Running unified runtime preflight (--check-runtime)..." -ForegroundColor Yellow
-    & $ServerExe --check-runtime --runtime $RuntimeDir
+    Write-Host "[3/5] Running unified runtime preflight (orpheus check-runtime)..." -ForegroundColor Yellow
+    & $ServerExe check-runtime --runtime $RuntimeDir
     if ($LASTEXITCODE -ne 0) {
         if ([string]::IsNullOrWhiteSpace($SourceDir) -and (-not $ClientOnly) -and (-not $NeedsAutoRuntimeRefresh)) {
             Write-Host "[3/5] Runtime preflight rejected existing pack; attempting automatic refresh..." -ForegroundColor Yellow
             Invoke-AutoRuntimeRefresh
-            & $ServerExe --check-runtime --runtime $RuntimeDir
+            & $ServerExe check-runtime --runtime $RuntimeDir
         }
         if ($LASTEXITCODE -ne 0) {
             throw "Runtime preflight failed with exit code $LASTEXITCODE"
@@ -576,6 +553,7 @@ try {
     }
 
     $ServerArgs = @(
+        "serve",
         "--runtime", $RuntimeDir,
         "--data-dir", $DataDir,
         "--stall-port", $StallPort.ToString()

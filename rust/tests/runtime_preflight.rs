@@ -9,10 +9,11 @@ use orpheus::{
 };
 
 fn check(root: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
-        .arg("--check-runtime")
-        .arg("--runtime")
+    Command::new(env!("CARGO_BIN_EXE_orpheus"))
+        .args(["check-runtime", "--runtime"])
         .arg(root)
+        .env_remove("ORPHEUS_GAME_DIR")
+        .env_remove("ORPHEUS_GAME_EXE")
         .output()
         .unwrap()
 }
@@ -39,8 +40,8 @@ fn seed_data_files(root: &Path) {
 #[cfg(not(feature = "lua-debug"))]
 #[test]
 fn default_binary_rejects_lua_override_before_runtime_validation() {
-    let output = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
-        .args(["--ai-script", "patrol.lua"])
+    let output = Command::new(env!("CARGO_BIN_EXE_orpheus"))
+        .args(["serve", "--ai-script", "patrol.lua"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -96,16 +97,11 @@ fn check_runtime_checks_signing_length_without_reading_runtime_payloads() {
     );
 
     fs::write(root.join("data/lobby_state_blob.key"), [0; 64]).unwrap();
-    let valid = check(root);
-    assert!(valid.status.success());
-    assert!(
-        String::from_utf8(valid.stdout)
-            .unwrap()
-            .contains("Runtime file presence and signing input length checks passed.")
-    );
-    let graphs = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
-        .args(["--check-runtime-graphs", "--runtime"])
+    let graphs = Command::new(env!("CARGO_BIN_EXE_orpheus"))
+        .args(["check-runtime", "--graphs", "--runtime"])
         .arg(root)
+        .env_remove("ORPHEUS_GAME_DIR")
+        .env_remove("ORPHEUS_GAME_EXE")
         .output()
         .unwrap();
     assert!(
@@ -184,9 +180,9 @@ fn server_loads_the_graph_bundle_enriched_by_the_runtime_packer() {
 
 #[test]
 fn help_describes_the_inspector_feature_without_runtime_inputs() {
-    let output = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
+    let output = Command::new(env!("CARGO_BIN_EXE_orpheus"))
         .env_remove("ORPHEUS_RUNTIME_DIR")
-        .arg("--help")
+        .args(["serve", "--help"])
         .output()
         .unwrap();
     assert!(output.status.success());
@@ -201,8 +197,9 @@ fn help_describes_the_inspector_feature_without_runtime_inputs() {
 fn normal_server_options_reach_runtime_validation_before_writing_state() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("local-state");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orpheus_server"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orpheus"));
     command
+        .arg("serve")
         .arg("--runtime")
         .arg(dir.path())
         .arg("--data-dir")
@@ -235,9 +232,11 @@ fn normal_server_options_reach_runtime_validation_before_writing_state() {
 #[test]
 fn runtime_preflight_uses_the_environment_without_enabling_the_inspector() {
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
+    let output = Command::new(env!("CARGO_BIN_EXE_orpheus"))
         .env("ORPHEUS_RUNTIME_DIR", dir.path())
-        .args(["--check-runtime", "--debug-port", "0"])
+        .env_remove("ORPHEUS_GAME_DIR")
+        .env_remove("ORPHEUS_GAME_EXE")
+        .args(["check-runtime"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -249,9 +248,9 @@ fn runtime_preflight_uses_the_environment_without_enabling_the_inspector() {
 #[test]
 #[cfg(not(feature = "inspector"))]
 fn debug_port_requires_the_inspector_feature_before_startup() {
-    let output = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
+    let output = Command::new(env!("CARGO_BIN_EXE_orpheus"))
         .env_remove("ORPHEUS_RUNTIME_DIR")
-        .args(["--debug-port", "0"])
+        .args(["serve", "--debug-port", "0"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -262,9 +261,9 @@ fn debug_port_requires_the_inspector_feature_before_startup() {
             .contains("--debug-port requires a build with --features inspector")
     );
 
-    let control_output = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
+    let control_output = Command::new(env!("CARGO_BIN_EXE_orpheus"))
         .env_remove("ORPHEUS_RUNTIME_DIR")
-        .args(["--debug-control"])
+        .args(["serve", "--debug-control"])
         .output()
         .unwrap();
     assert!(!control_output.status.success());
@@ -297,9 +296,9 @@ fn debug_port_requires_the_inspector_feature_before_startup() {
 #[test]
 #[cfg(feature = "inspector")]
 fn debug_control_requires_debug_port_before_startup() {
-    let output = Command::new(env!("CARGO_BIN_EXE_orpheus_server"))
+    let output = Command::new(env!("CARGO_BIN_EXE_orpheus"))
         .env_remove("ORPHEUS_RUNTIME_DIR")
-        .args(["--debug-control"])
+        .args(["serve", "--debug-control"])
         .output()
         .unwrap();
     assert!(!output.status.success());

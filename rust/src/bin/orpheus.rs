@@ -1,8 +1,9 @@
-//! Unified ORPHEUS CLI entrypoint (`orpheus play | serve | host | join | doctor | check-runtime | script-query | test-affected`).
+//! Unified ORPHEUS CLI entrypoint (`orpheus play | serve | host | join | proton | doctor | check-runtime | script-query | test-affected`).
 
 #![forbid(unsafe_code)]
 
 mod orpheus_cli;
+mod orpheus_proton_cmd;
 
 use std::{
     env,
@@ -39,6 +40,7 @@ Usage:
   orpheus serve [options]          Auto-derive runtime (if --game available) and run dedicated server
   orpheus host [options]           Start LAN/host dedicated server (defaults --host 0.0.0.0)
   orpheus join [host:port] [opts]  Launch Overwatch 1.74 connected to a local or LAN server
+  orpheus proton [options]         Linux Steam/Proton Wine session resolver and relay helper
   orpheus doctor [options]         Inspect install, runtime cache, relay DLL, and local ports
   orpheus check-runtime [options]  Verify (or auto-derive) a 104319 runtime pack and StateScript graphs
   orpheus script-query [options]   Query 104319 StateScript graphs, nodes, and hero bindings
@@ -64,10 +66,13 @@ const SERVE_USAGE: &str =
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
        [--debug-control] [--junkenstein-validation <json>]
-       [--mod-script <lua-file>] [--ai-script <lua-file>]
+       [--workshop-script <ow-file>] [--mod-script <lua-file>] [--ai-script <lua-file>]
 
-Starts the native 1.74 server. When --game is passed (or a saved 104319 install
-is discoverable), automatically derives and caches %LOCALAPPDATA%\\ORPHEUS\\runtime-104319.";
+Starts the native 1.74 server. --host must name a concrete private or loopback IPv4
+address (defaults to 127.0.0.1). The loopback 3D inspector (--debug-port) and room
+Host Console (--debug-control, disabled by default) require a build with
+--features inspector. When --game is passed (or a saved 104319 install is
+discoverable), automatically derives %LOCALAPPDATA%\\ORPHEUS\\runtime-104319.";
 
 const DOCTOR_USAGE: &str = "Usage: orpheus doctor [--game <ow1-dir-or-exe>] [--runtime <dir>]
        [--relay-dll <dll>] [--locale <tag>]
@@ -107,6 +112,7 @@ fn main() -> ExitCode {
         Some("serve") => cmd_serve(args).map(|()| true),
         Some("host") => orpheus_cli::cmd_host(args).map(|()| true),
         Some("join") => orpheus_cli::cmd_join(args).map(|()| true),
+        Some("proton") => return orpheus_proton_cmd::cmd_proton(args),
         Some("doctor") => cmd_doctor(args),
         Some("check-runtime") => cmd_check_runtime(args).map(|()| true),
         Some("script-query") => orpheus_cli::cmd_script_query(args).map(|()| true),
@@ -216,8 +222,7 @@ fn parse_server_options(
             Some("--rpc-port") => opts.config.rpc_port = parse_port(value, usage)?,
             Some("--second-rpc-port") => opts.config.second_rpc_port = parse_port(value, usage)?,
             Some("--debug-port") => {
-                let p = parse_port(value, usage)?;
-                opts.config.debug_port = (p != 0).then_some(p);
+                opts.config.debug_port = Some(parse_port(value, usage)?);
                 opts.debug_port_explicit = true;
             }
             Some("--junkenstein-validation") => {
@@ -413,7 +418,7 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
 
     let repo_root = env::current_dir()
         .ok()
-        .filter(|dir| dir.join("relay").is_dir());
+        .filter(|dir| dir.join("rust/crates/relay/Cargo.toml").is_file());
     stages.stage(3, "Resolving client TLS relay DLL");
     let launch_opts = LaunchOptions {
         game_install,
@@ -638,15 +643,12 @@ fn cmd_doctor(mut args: impl Iterator<Item = OsString>) -> io::Result<bool> {
     // 3. Client TLS relay check
     let repo_root = env::current_dir()
         .ok()
-        .filter(|dir| dir.join("relay").is_dir());
+        .filter(|dir| dir.join("rust/crates/relay/Cargo.toml").is_file());
     if let Some(dll) = find_existing_relay_dll(relay_dll.as_deref(), repo_root.as_deref()) {
         println!("[OK]   Client TLS relay DLL: {}", dll.display());
-    } else if repo_root
-        .as_ref()
-        .is_some_and(|r| r.join("relay/owwfd_relay.cpp").is_file())
-    {
+    } else if repo_root.is_some() {
         println!(
-            "[WARN] owwfd_relay.dll not yet built (will auto-compile from relay/owwfd_relay.cpp on Windows)"
+            "[WARN] owwfd_relay.dll not yet built (will auto-build pure-Rust `orpheus-relay` on launch)"
         );
     } else {
         println!("[WARN] owwfd_relay.dll not found (pass --relay-dll <path> for client launch)");

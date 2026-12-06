@@ -18,7 +18,6 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Child, Command},
-    time::SystemTime,
 };
 
 use orpheus_assets::{
@@ -141,15 +140,12 @@ fn build_rust_relay_dll(repo_root: &Path) -> io::Result<PathBuf> {
     )))
 }
 
-/// Locate an existing up-to-date `owwfd_relay.dll` (preferring pure-Rust
-/// `orpheus-relay`), or build it via `cargo` before falling back to MSVC `cl.exe`.
+/// Locate an existing pure-Rust `owwfd_relay.dll` or build `orpheus-relay` via
+/// Cargo when running inside a workspace checkout.
 pub fn resolve_or_build_relay_dll(
     explicit: Option<&Path>,
     repo_root: Option<&Path>,
 ) -> io::Result<PathBuf> {
-    let relay_cpp = repo_root
-        .map(|root| root.join("relay").join("owwfd_relay.cpp"))
-        .filter(|path| path.is_file());
     if let Some(path) = explicit {
         if !path.is_file() {
             return Err(io::Error::new(
@@ -176,39 +172,26 @@ pub fn resolve_or_build_relay_dll(
     if let Some(rust_dll) = find_rust_relay_dll(repo_root) {
         return Ok(fs::canonicalize(&rust_dll).unwrap_or(rust_dll));
     }
-    if let Some(root) = repo_root {
-        let repo_dll = root.join("relay").join("owwfd_relay.dll");
-        if repo_dll.is_file() && !is_older_than(&repo_dll, relay_cpp.as_deref()) {
-            return Ok(fs::canonicalize(&repo_dll).unwrap_or(repo_dll));
-        }
-    }
     if let Some(app_dir) = default_app_dir() {
         let saved_file = app_dir.join("relay_path.txt");
         if let Ok(raw) = fs::read_to_string(saved_file) {
             let trimmed = raw.trim().trim_start_matches('\u{feff}').trim_matches('"');
             if !trimmed.is_empty() {
                 let candidate = PathBuf::from(trimmed);
-                if candidate.is_file() && !is_older_than(&candidate, relay_cpp.as_deref()) {
+                if candidate.is_file() {
                     return Ok(fs::canonicalize(&candidate).unwrap_or(candidate));
                 }
             }
         }
         let local_dll = app_dir.join("owwfd_relay.dll");
-        if local_dll.is_file() && !is_older_than(&local_dll, relay_cpp.as_deref()) {
+        if local_dll.is_file() {
             return Ok(fs::canonicalize(&local_dll).unwrap_or(local_dll));
         }
     }
     if let Some(root) = repo_root {
         if root.join("rust/crates/relay/Cargo.toml").is_file() {
-            if let Ok(built) = build_rust_relay_dll(root) {
-                return Ok(built);
-            }
+            return build_rust_relay_dll(root);
         }
-    }
-
-    #[cfg(windows)]
-    if let Some(cpp) = relay_cpp {
-        return build_relay_dll_windows(&cpp);
     }
 
     Err(io::Error::new(
@@ -233,12 +216,6 @@ pub fn find_existing_relay_dll(
     }
     if let Some(rust_dll) = find_rust_relay_dll(repo_root) {
         return Some(rust_dll);
-    }
-    if let Some(root) = repo_root {
-        let repo_dll = root.join("relay").join("owwfd_relay.dll");
-        if repo_dll.is_file() {
-            return Some(repo_dll);
-        }
     }
     if let Some(app_dir) = default_app_dir() {
         if let Ok(raw) = fs::read_to_string(app_dir.join("relay_path.txt")) {
@@ -310,98 +287,8 @@ pub fn launch_and_inject_client(options: &LaunchOptions) -> io::Result<Child> {
 pub fn launch_and_inject_client(_options: &LaunchOptions) -> io::Result<Child> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "direct Overwatch.exe launch/injection is only supported on Windows; on Linux, run `orpheus serve` and attach via `orpheus_proton`",
+        "direct Overwatch.exe launch/injection is only supported on Windows; on Linux, run `orpheus serve` and attach via `orpheus proton`",
     ))
-}
-
-fn is_older_than(target: &Path, source: Option<&Path>) -> bool {
-    let Some(source) = source else {
-        return false;
-    };
-    let (Ok(target_meta), Ok(source_meta)) = (fs::metadata(target), fs::metadata(source)) else {
-        return false;
-    };
-    let (Ok(t_mod), Ok(s_mod)) = (target_meta.modified(), source_meta.modified()) else {
-        return false;
-    };
-    t_mod < s_mod || s_mod > SystemTime::now()
-}
-
-#[cfg(windows)]
-fn build_relay_dll_windows(relay_cpp: &Path) -> io::Result<PathBuf> {
-    let program_files_x86 = env::var_os("ProgramFiles(x86)").ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "ProgramFiles(x86) is not set; pass --relay-dll <path/to/owwfd_relay.dll>",
-        )
-    })?;
-    let vswhere = PathBuf::from(program_files_x86)
-        .join("Microsoft Visual Studio")
-        .join("Installer")
-        .join("vswhere.exe");
-    if !vswhere.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "vswhere.exe not found; pass --relay-dll <path/to/owwfd_relay.dll>",
-        ));
-    }
-    let output = Command::new(&vswhere)
-        .args([
-            "-latest",
-            "-products",
-            "*",
-            "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-            "-property",
-            "installationPath",
-        ])
-        .output()?;
-    let vs_path = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    if vs_path.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "Visual Studio x64 C++ Build Tools not found; pass --relay-dll <path/to/owwfd_relay.dll>",
-        ));
-    }
-    let vcvars = PathBuf::from(&vs_path)
-        .join("VC")
-        .join("Auxiliary")
-        .join("Build")
-        .join("vcvars64.bat");
-    let app_dir = default_app_dir().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "cannot resolve %LOCALAPPDATA%\\ORPHEUS",
-        )
-    })?;
-    let build_dir = app_dir.join("relay-build");
-    fs::create_dir_all(&build_dir)?;
-    let out_dll = app_dir.join("owwfd_relay.dll");
-    let cmd_str = format!(
-        "\"{}\" >nul && cl /nologo /LD /O2 /W3 /EHsc /D_CRT_SECURE_NO_WARNINGS /Fo\"{}\" \"{}\" /link ws2_32.lib /MACHINE:X64 /IMPLIB:\"{}\" /OUT:\"{}\"",
-        vcvars.display(),
-        build_dir.join("owwfd_relay.obj").display(),
-        relay_cpp.display(),
-        build_dir.join("owwfd_relay.lib").display(),
-        out_dll.display(),
-    );
-    let status = Command::new("cmd.exe").args(["/c", &cmd_str]).status()?;
-    if !status.success() || !out_dll.is_file() {
-        return Err(io::Error::other(format!(
-            "failed to compile owwfd_relay.dll (exit {:?})",
-            status.code()
-        )));
-    }
-    let _ = fs::write(
-        app_dir.join("relay_path.txt"),
-        format!("{}\n", out_dll.display()),
-    );
-    Ok(out_dll)
 }
 
 #[cfg(test)]
@@ -424,11 +311,8 @@ mod tests {
     fn prefers_pure_rust_relay_dll_in_target_playtest() {
         let root = tempfile::tempdir().unwrap();
         let rust_dll = root.path().join("target/playtest/owwfd_relay.dll");
-        let cpp_dll = root.path().join("relay/owwfd_relay.dll");
         fs::create_dir_all(rust_dll.parent().unwrap()).unwrap();
-        fs::create_dir_all(cpp_dll.parent().unwrap()).unwrap();
         fs::write(&rust_dll, b"rust-relay").unwrap();
-        fs::write(&cpp_dll, b"cpp-relay").unwrap();
 
         let found = find_existing_relay_dll(None, Some(root.path())).expect("relay DLL found");
         assert_eq!(found, rust_dll);

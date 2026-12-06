@@ -1,22 +1,39 @@
-//! Portable Linux Proton runtime resolver and explicit relay helper runner.
-//!
-//! Resolves `WINEPREFIX`, active Proton tool (strictly confirmed via `/proc/<pid>/maps`),
-//! and Wine sync flags from a running Linux process, then invokes the Windows x64 helper
-//! (`owwfd_inject.exe`) inside that Wine session without guessing target processes.
+//! Portable Linux Proton runtime resolver and explicit relay helper runner
+//! (`orpheus proton`).
 
-#![forbid(unsafe_code)]
+use std::{ffi::OsString, process::ExitCode};
 
-use std::process::ExitCode;
+pub(crate) const PROTON_USAGE: &str = "Usage:
+  1. List matching Windows processes in the active Proton session (Linux only):
+     orpheus proton --list --inject-exe <path/to/owwfd_inject.exe> [--runtime-pid <linux-pid>]
+                    [--exe-name <Overwatch.exe>] [--game-exe <windows-path>] [--timeout <secs>]
+
+  2. Inject using the exact win_pid, creation_time, and path printed by --list:
+     orpheus proton --inject-exe <path/to/owwfd_inject.exe> [--relay-dll <target/playtest/owwfd_relay.dll>]
+                    [--runtime-pid <linux-pid>] --win-pid <pid> --creation-time <filetime>
+                    --game-exe <windows-path> [--timeout <secs>] [--start-worker]
+
+Notes:
+  - --runtime-pid only resolves WINEPREFIX, active Proton runtime, and Wine sync env.
+    It does NOT assert Linux-to-Windows PID identity.
+  - Build the pure-Rust relay DLL with:
+    cargo build --locked --profile playtest -p orpheus-relay";
 
 #[cfg(not(target_os = "linux"))]
-fn main() -> ExitCode {
-    eprintln!("orpheus_proton: this tool is only supported on Linux hosts running Steam/Proton.");
+pub(crate) fn cmd_proton(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    if args.any(|a| a == "--help" || a == "-h") {
+        println!("{PROTON_USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    eprintln!(
+        "orpheus proton: this subcommand is only supported on Linux hosts running Steam/Proton."
+    );
     ExitCode::FAILURE
 }
 
 #[cfg(target_os = "linux")]
-fn main() -> ExitCode {
-    linux_impl::main()
+pub(crate) fn cmd_proton(args: impl Iterator<Item = OsString>) -> ExitCode {
+    linux_impl::run_cli(args)
 }
 
 #[cfg(target_os = "linux")]
@@ -32,25 +49,7 @@ mod linux_impl {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    const USAGE: &str = "Usage:
-  1. List matching Windows processes in the active Proton session:
-     orpheus_proton --list --inject-exe <path/to/owwfd_inject.exe> [--runtime-pid <linux-pid>]
-                    [--exe-name <Overwatch.exe>] [--game-exe <windows-path>] [--timeout <secs>]
-
-  2. Inject using the exact win_pid, creation_time, and path printed by --list:
-     orpheus_proton --inject-exe <path/to/owwfd_inject.exe> [--relay-dll <relay/owwfd_relay.dll>]
-                    [--runtime-pid <linux-pid>] --win-pid <pid> --creation-time <filetime>
-                    --game-exe <windows-path> [--timeout <secs>] [--start-worker]
-
-Notes:
-  - --runtime-pid only resolves WINEPREFIX, active Proton runtime, and Wine sync env.
-    It does NOT assert Linux-to-Windows PID identity.
-  - --start-worker explicitly invokes an exported worker() entry point after LoadLibraryW
-    (for relay DLL builds that export worker, such as main PR #22).
-  - Set ORPHEUS_INJECT_EXE to avoid passing --inject-exe on every run.
-  - Build the Windows helper on Linux with MinGW:
-    x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -municode -static \\
-      -o owwfd_inject.exe relay/owwfd_inject.cpp";
+    use super::PROTON_USAGE as USAGE;
 
     const SYNC_ENV_KEYS: [&str; 5] = [
         "WINEFSYNC",
@@ -86,18 +85,18 @@ Notes:
         stderr: String,
     }
 
-    pub(super) fn main() -> ExitCode {
-        match run() {
+    pub(super) fn run_cli(args: impl Iterator<Item = OsString>) -> ExitCode {
+        match run(args) {
             Ok(code) => ExitCode::from(code),
             Err((code, err)) => {
-                eprintln!("orpheus_proton: {err}");
+                eprintln!("orpheus proton: {err}");
                 ExitCode::from(code)
             }
         }
     }
 
-    fn run() -> Result<u8, (u8, String)> {
-        let Some(args) = parse_args().map_err(|err| (2, err))? else {
+    fn run(args: impl Iterator<Item = OsString>) -> Result<u8, (u8, String)> {
+        let Some(args) = parse_args(args).map_err(|err| (2, err))? else {
             return Ok(0);
         };
 
@@ -236,7 +235,7 @@ Notes:
         Ok(out.code)
     }
 
-    fn parse_args() -> Result<Option<CliArgs>, String> {
+    fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<CliArgs>, String> {
         let mut parsed = CliArgs {
             list_only: false,
             runtime_pid: None,
@@ -245,12 +244,11 @@ Notes:
             exe_name: "Overwatch.exe".to_owned(),
             game_exe: None,
             inject_exe: env::var_os("ORPHEUS_INJECT_EXE").map(PathBuf::from),
-            relay_dll: PathBuf::from("relay/owwfd_relay.dll"),
+            relay_dll: PathBuf::from("target/playtest/owwfd_relay.dll"),
             timeout_ms: 30_000,
             start_worker: false,
         };
 
-        let mut args = env::args_os().skip(1);
         while let Some(arg) = args.next() {
             if arg == "--help" || arg == "-h" {
                 println!("{USAGE}");
