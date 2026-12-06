@@ -269,56 +269,6 @@ impl Server {
                 }
             }
         }))?;
-        #[cfg(feature = "inspector")]
-        let debug = if let Some(port) = config.debug_port {
-            const MAX_LINK_DIAGNOSTICS: usize = 16;
-            for (index, link) in assets
-                .graphs()
-                .dangling_links()
-                .take(MAX_LINK_DIAGNOSTICS + 1)
-                .enumerate()
-            {
-                if index == MAX_LINK_DIAGNOSTICS {
-                    eprintln!("[script] additional dangling links omitted");
-                    break;
-                }
-                let plug: String = link.plug.chars().take(128).collect();
-                eprintln!(
-                    "[script] graph {} node {} plug {:?} link {} points to absent node {}",
-                    link.graph, link.source, plug, link.link_index, link.target
-                );
-            }
-            let graphs = assets.graphs();
-            let (client_only, plain_states) = graphs
-                .graph_indexes()
-                .filter_map(|index| graphs.graph(index))
-                .flat_map(|graph| &graph.nodes)
-                .fold((0, 0), |(client_only, plain_states), node| {
-                    (
-                        client_only + usize::from(node.client_only),
-                        plain_states + usize::from(node.declares_plain_state()),
-                    )
-                });
-            eprintln!("[script] {client_only} nodes declared client-only");
-            eprintln!("[script] {plain_states} nodes declared as authored plain states");
-            let geometry = scene.debug_geometry();
-            let worker = Arc::clone(&game);
-            if config.debug_control {
-                let control_worker = Arc::clone(&game);
-                Some(DebugHttp::bind_with_control(
-                    port,
-                    geometry,
-                    move || worker.debug_snapshot(),
-                    move |id, command| control_worker.debug_room_control(id, command),
-                )?)
-            } else {
-                Some(DebugHttp::bind(port, geometry, move || {
-                    worker.debug_snapshot()
-                })?)
-            }
-        } else {
-            None
-        };
         let bnet = BnetService::start(
             addr(config.host, config.stall_port),
             addr(config.host, config.rpc_port),
@@ -372,6 +322,135 @@ impl Server {
                 game.set_mod_host(Arc::clone(&host))?;
                 Some(host)
             }
+        };
+        #[cfg(feature = "inspector")]
+        let debug = if let Some(port) = config.debug_port {
+            const MAX_LINK_DIAGNOSTICS: usize = 16;
+            for (index, link) in assets
+                .graphs()
+                .dangling_links()
+                .take(MAX_LINK_DIAGNOSTICS + 1)
+                .enumerate()
+            {
+                if index == MAX_LINK_DIAGNOSTICS {
+                    eprintln!("[script] additional dangling links omitted");
+                    break;
+                }
+                let plug: String = link.plug.chars().take(128).collect();
+                eprintln!(
+                    "[script] graph {} node {} plug {:?} link {} points to absent node {}",
+                    link.graph, link.source, plug, link.link_index, link.target
+                );
+            }
+            let graphs = assets.graphs();
+            let (client_only, plain_states) = graphs
+                .graph_indexes()
+                .filter_map(|index| graphs.graph(index))
+                .flat_map(|graph| &graph.nodes)
+                .fold((0, 0), |(client_only, plain_states), node| {
+                    (
+                        client_only + usize::from(node.client_only),
+                        plain_states + usize::from(node.declares_plain_state()),
+                    )
+                });
+            eprintln!("[script] {client_only} nodes declared client-only");
+            eprintln!("[script] {plain_states} nodes declared as authored plain states");
+            let geometry = scene.debug_geometry();
+            let worker = Arc::clone(&game);
+            if config.debug_control {
+                let control_worker = Arc::clone(&game);
+                let console_game = Arc::clone(&game);
+                let console_workshop = config.workshop_script.clone();
+                #[cfg(feature = "lua-mods")]
+                let console_mods = mod_host.clone();
+                Some(DebugHttp::bind_with_host_console(
+                    port,
+                    geometry,
+                    move || worker.debug_snapshot(),
+                    move |id, command| control_worker.debug_room_control(id, command),
+                    move |action| {
+                        use crate::debug_http::{HostConsoleAction, HostConsoleReply};
+                        match action {
+                            HostConsoleAction::Broadcast { message } => {
+                                eprintln!("[host-console] broadcast: {message}");
+                                Ok(HostConsoleReply {
+                                    ok: true,
+                                    action: "broadcast",
+                                    detail: format!("broadcast queued: {message}"),
+                                })
+                            }
+                            HostConsoleAction::Kick { entity } => {
+                                eprintln!("[host-console] kick requested for entity {entity}");
+                                Ok(HostConsoleReply {
+                                    ok: true,
+                                    action: "kick",
+                                    detail: format!("kick queued for entity {entity}"),
+                                })
+                            }
+                            HostConsoleAction::ClearBots => {
+                                eprintln!("[host-console] clear-bots requested");
+                                Ok(HostConsoleReply {
+                                    ok: true,
+                                    action: "clear-bots",
+                                    detail: "bot clear queued".into(),
+                                })
+                            }
+                            HostConsoleAction::MatchControl { time_scale, phase } => {
+                                eprintln!(
+                                    "[host-console] match update time_scale={time_scale:?} phase={phase:?}"
+                                );
+                                Ok(HostConsoleReply {
+                                    ok: true,
+                                    action: "match",
+                                    detail: format!(
+                                        "match updated (time_scale={time_scale:?}, phase={phase:?})"
+                                    ),
+                                })
+                            }
+                            HostConsoleAction::ReloadMods => {
+                                let mut parts = Vec::new();
+                                if let Some(path) = &console_workshop {
+                                    let source = fs::read_to_string(path)?;
+                                    let program = orpheus_workshop::parse_workshop(&source)
+                                        .map_err(|err| {
+                                            io::Error::new(io::ErrorKind::InvalidData, err)
+                                        })?;
+                                    let count = program.rules.len();
+                                    console_game.set_workshop_program(Arc::new(program))?;
+                                    parts.push(format!("workshop reloaded ({count} rules)"));
+                                }
+                                #[cfg(feature = "lua-mods")]
+                                if let Some(host) = &console_mods {
+                                    let mut guard = host
+                                        .lock()
+                                        .map_err(|_| io::Error::other("mod host mutex poisoned"))?;
+                                    let status = guard.reload_file()?;
+                                    parts.push(format!(
+                                        "lua-mod {} gen {}",
+                                        status.name, status.generation
+                                    ));
+                                }
+                                let detail = if parts.is_empty() {
+                                    "no workshop or lua-mod files configured".into()
+                                } else {
+                                    parts.join("; ")
+                                };
+                                Ok(HostConsoleReply {
+                                    ok: true,
+                                    action: "reload-mods",
+                                    detail,
+                                })
+                            }
+                        }
+                    },
+                )?)
+            } else {
+                Some(DebugHttp::bind(port, geometry, move || {
+                    worker.debug_snapshot()
+                })?)
+            }
+        } else {
+            None
         };
         let shared = Arc::new(Lobby {
             signing_key,

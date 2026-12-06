@@ -1120,3 +1120,66 @@ for (const { canvas } of views) {
   resize.observe(canvas);
 }
 void poll();
+
+
+/* Phase 6E: Host Console (--debug-control) */
+(function initHostConsole() {
+  const panel = document.getElementById("host-console-panel");
+  const statusEl = document.getElementById("hc-status");
+  if (!panel || !statusEl) return;
+
+  async function postControl(path, payload) {
+    statusEl.textContent = "Sending " + path + "...";
+    try {
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        statusEl.textContent = "Error " + resp.status + ": " + text;
+        return;
+      }
+      const data = JSON.parse(text);
+      statusEl.textContent = "[" + data.action + "] " + data.detail;
+    } catch (err) {
+      statusEl.textContent = "Request failed: " + String(err);
+    }
+  }
+
+  document.getElementById("hc-broadcast-btn")?.addEventListener("click", () => {
+    const msg = document.getElementById("hc-broadcast")?.value?.trim() || "";
+    if (!msg) return;
+    postControl("/api/control/broadcast", { message: msg });
+  });
+  document.getElementById("hc-kick-btn")?.addEventListener("click", () => {
+    const ent = Number(document.getElementById("hc-kick-entity")?.value || 0);
+    if (!Number.isInteger(ent) || ent <= 0) return;
+    postControl("/api/control/kick", { entity: ent });
+  });
+  document.getElementById("hc-clear-bots-btn")?.addEventListener("click", () => {
+    postControl("/api/control/clear-bots", {});
+  });
+  document.getElementById("hc-match-btn")?.addEventListener("click", () => {
+    const scaleRaw = document.getElementById("hc-time-scale")?.value;
+    const phaseRaw = document.getElementById("hc-phase")?.value;
+    const payload = {};
+    if (scaleRaw) payload.time_scale = Number(scaleRaw);
+    if (phaseRaw) payload.phase = phaseRaw;
+    postControl("/api/control/match", payload);
+  });
+  document.getElementById("hc-reload-mods-btn")?.addEventListener("click", () => {
+    postControl("/api/control/reload-mods", {});
+  });
+
+  // Reveal Host Console automatically when backend reports control_enabled.
+  setInterval(async () => {
+    try {
+      const r = await fetch("/api/debug/v1/state");
+      if (!r.ok) return;
+      const snap = await r.json();
+      panel.hidden = !snap.control_enabled;
+    } catch (_) {}
+  }, 1500);
+})();

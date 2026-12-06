@@ -135,3 +135,26 @@ td.coordinates { font-family: ui-monospace, Consolas, monospace; }
 @media (max-width: 46rem) {
   .views { grid-template-columns: 1fr; }
 }
+
+
+.host-console-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+.host-console-grid label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+}
+.host-console-grid input,
+.host-console-grid select {
+  background: var(--surface, #161b22);
+  color: inherit;
+  border: 1px solid var(--border, #30363d);
+  border-radius: 4px;
+  padding: 0.2rem 0.45rem;
+}

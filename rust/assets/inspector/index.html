@@ -137,6 +137,32 @@
       <p id="luamod-info" class="notes"></p>
     </section>
 
+    <section id="host-console-panel" class="entity-panel" aria-labelledby="host-console-heading" hidden>
+      <h2 id="host-console-heading">Host Console <span class="code">--debug-control</span></h2>
+      <div class="host-console-grid">
+        <label>Broadcast <input id="hc-broadcast" type="text" maxlength="240" placeholder="System announcement..."></label>
+        <button id="hc-broadcast-btn" type="button">Send Broadcast</button>
+        <label>Kick Entity <input id="hc-kick-entity" type="number" min="1" placeholder="Entity ID"></label>
+        <button id="hc-kick-btn" type="button">Kick</button>
+        <label>Time Scale <input id="hc-time-scale" type="number" min="0.05" max="4.0" step="0.05" value="1.0"></label>
+        <label>Phase
+          <select id="hc-phase">
+            <option value="">(unchanged)</option>
+            <option value="waiting">waiting</option>
+            <option value="assemble">assemble</option>
+            <option value="setup">setup</option>
+            <option value="active">active</option>
+            <option value="overtime">overtime</option>
+            <option value="complete">complete</option>
+          </select>
+        </label>
+        <button id="hc-match-btn" type="button">Apply Match</button>
+        <button id="hc-clear-bots-btn" type="button">Clear Bots</button>
+        <button id="hc-reload-mods-btn" type="button">Hot-Reload Mods</button>
+      </div>
+      <p id="hc-status" class="notes code"></p>
+    </section>
+
     <section id="vm-panel" class="entity-panel" aria-labelledby="vm-heading" hidden>
       <h2 id="vm-heading">StateScript VM <span id="vm-count" class="code"></span></h2>
       <div class="vm-controls">
