@@ -84,7 +84,7 @@ pub(super) struct StockBotWorld {
 
 impl StockBotWorld {
     fn filter_flags(&self) -> u64 {
-        1 | (0x0080_0000 << self.team) | if self.dead { 0x10 } else { 0 }
+        crate::entity_script_host::EntityScriptHost::encode_body_filter_flags(self.team, self.dead)
     }
 }
 
@@ -229,36 +229,20 @@ impl World for StockBotWorld {
             return Some(Vec::new());
         };
         let own_team = Some(self.team);
-        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
-        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
-        let relation = match (team_mode, hostile_flag) {
-            (1, 0) => 1u64,
-            (2, _) | (_, 1) => 2u64,
-            _ => 0u64,
-        };
-        let any_mask = filter.get("m_84065FD1").and_then(Json::as_u64).unwrap_or(0);
-        let all_mask = filter.get("m_1E14CCA8").and_then(Json::as_u64).unwrap_or(0);
-        let exclude_mask = filter.get("m_4EA686DB").and_then(Json::as_u64).unwrap_or(0);
         let mut matches = Vec::new();
         for candidate in frame.candidates() {
-            let team_ok = match relation {
-                1 => candidate.team == own_team,
-                2 => candidate.entity != self.entity && candidate.team != own_team,
-                _ => true,
-            };
-            if !team_ok {
+            let flags = self
+                .entity_filter_flags(site, candidate.entity)
+                .unwrap_or(crate::match_scene::HERO_BIT);
+            if !crate::entity_script_host::EntityScriptHost::matches_participant_filter(
+                self.entity,
+                own_team,
+                candidate.entity,
+                candidate.team,
+                filter,
+                Some(flags),
+            ) {
                 continue;
-            }
-            if (any_mask | all_mask | exclude_mask) != 0 {
-                let flags = self
-                    .entity_filter_flags(site, candidate.entity)
-                    .unwrap_or(crate::match_scene::HERO_BIT);
-                if !((any_mask == 0 || any_mask == 0x3fff_ffff || (flags & any_mask) != 0)
-                    && (flags & all_mask) == all_mask
-                    && (flags & exclude_mask) == 0)
-                {
-                    continue;
-                }
             }
             matches.push(candidate.entity);
         }

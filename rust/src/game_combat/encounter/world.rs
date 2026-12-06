@@ -227,10 +227,12 @@ impl World for EncounterWorld<'_> {
     }
 
     fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
-        if entity == self.gate.entity {
-            return Some(self.gate_variables.get(&id).cloned().unwrap_or(Value::Null));
-        }
-        None
+        crate::entity_script_host::EntityScriptHost::resolve_mode_entity_variable(
+            entity,
+            self.gate.entity,
+            self.gate_variables,
+            id,
+        )
     }
 
     fn static_target(&self, tag: u64) -> Option<u32> {

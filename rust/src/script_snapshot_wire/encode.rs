@@ -15,6 +15,30 @@ use super::{
     ProjectedState, ProjectedVariables, SnapshotEncoder, SnapshotError, StateSite, View,
 };
 
+fn write_observer_delta_header(
+    out: &mut BitWriter,
+    graph: &Graph,
+    instance: u16,
+    parent: Option<(u16, u16)>,
+    entity_variables: &Variables,
+    instance_variables: &ProjectedVariables,
+    changed_slots: &BTreeSet<usize>,
+) -> Result<(), WireError> {
+    out.bits(0, 2)?; // H=0, observer delta
+    out.w_u16(instance);
+    out.bit(false); // instance is present
+    out.bit(parent.is_some());
+    if let Some(parent) = parent {
+        let index = u16::try_from(graph.index).map_err(|_| WireError::GraphIndex(graph.index))?;
+        script_wire::write_descriptor(out, index, Some(parent))?;
+    }
+    out.w_u16(0);
+    script_wire::variable_list(out, entity_variables, ValueEncoding::Compact)?;
+    write_delta_variables(out, instance, graph, instance_variables)?;
+    write_mask(out, graph.remote_nodes.len(), changed_slots);
+    Ok(())
+}
+
 pub(crate) fn encounter_countdown_delta(
     graph: &Graph,
     codecs: &CodecTable,
@@ -40,21 +64,17 @@ pub(crate) fn encounter_countdown_delta(
         .filter(|codec| !codec.stec())
         .ok_or(WireError::InvalidValue)?;
     let mut out = BitWriter::new();
-    out.bits(0, 2)?; // H=0, existing encounter instance
-    out.w_u16(instance);
-    out.bits(0, 2)?; // no removal or descriptor
-    out.w_u16(0);
-    script_wire::variable_list(
+    let entity_vars = Variables::from([(COUNTDOWN_VAR, countdown.value.clone())]);
+    let changed_slots: BTreeSet<usize> = states.keys().copied().collect();
+    write_observer_delta_header(
         &mut out,
-        &Variables::from([(COUNTDOWN_VAR, countdown.value.clone())]),
-        ValueEncoding::Compact,
+        graph,
+        instance,
+        None,
+        &entity_vars,
+        &ProjectedVariables::default(),
+        &changed_slots,
     )?;
-    write_delta_variables(&mut out, instance, graph, &ProjectedVariables::default())?;
-    write_mask(
-        &mut out,
-        graph.remote_nodes.len(),
-        &states.keys().copied().collect(),
-    );
     for chase in states.into_values() {
         out.bit(chase.is_some());
         if let Some(chase) = chase {
@@ -122,30 +142,20 @@ pub(crate) fn encounter_states_delta(
 
     let (id, parent) = instance;
     let mut out = BitWriter::new();
-    out.bits(0, 2)?; // H=0, observer delta
-    out.w_u16(id);
-    out.bit(false); // instance is present
-    out.bit(parent.is_some());
-    if let Some(parent) = parent {
-        let index = u16::try_from(graph.index).map_err(|_| WireError::GraphIndex(graph.index))?;
-        script_wire::write_descriptor(&mut out, index, Some(parent))?;
-    }
-    out.w_u16(0);
-    script_wire::variable_list(&mut out, entity_variables, ValueEncoding::Compact)?;
-    write_delta_variables(
+    let inst_vars = ProjectedVariables {
+        values: instance_variables,
+        ..Default::default()
+    };
+    let changed_slots: BTreeSet<usize> = slots.keys().copied().collect();
+    write_observer_delta_header(
         &mut out,
-        id,
         graph,
-        &ProjectedVariables {
-            values: instance_variables,
-            ..Default::default()
-        },
+        id,
+        parent,
+        entity_variables,
+        &inst_vars,
+        &changed_slots,
     )?;
-    write_mask(
-        &mut out,
-        graph.remote_nodes.len(),
-        &slots.keys().copied().collect(),
-    );
     for (active, stec, payload) in slots.into_values() {
         if stec {
             out.bit(true);

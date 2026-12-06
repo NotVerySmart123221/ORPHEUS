@@ -214,6 +214,7 @@ impl<'a> SnapshotEncoder<'a> {
                                 | StateKind::DelayedSwitch { .. }
                                 | StateKind::ChaseVar
                                 | StateKind::Ability { .. }
+                                | StateKind::ClientPulse { .. }
                                 | StateKind::Registered { next: Some(_) }
                         )
                 });

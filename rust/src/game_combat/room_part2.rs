@@ -18,6 +18,94 @@ impl RoomSimulation {
         self.game_params = params;
     }
 
+    /// Synchronize all 4 combat actor families (`Player`, `StockBot`, `EncounterEnemy`,
+    /// `Deployable`) into unified `bevy_ecs` `CombatActorSummary` components in `self.world`
+    /// and return them via a single ECS query.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn query_ecs_combat_actors(&mut self) -> Vec<crate::sim_ecs::CombatActorSummary> {
+        use crate::sim_ecs::{CombatActorKind, CombatActorSummary};
+
+        let mut snapshots = Vec::new();
+        for (&wire, &entity) in &self.players_by_wire {
+            if let Some(player) = self.world.get::<PlayerBodyState>(entity) {
+                let (alive, health, max_health) = player.vitals().map_or((true, 0.0, 0.0), |v| {
+                    (v.death().is_none(), v.total(), v.maximum())
+                });
+                snapshots.push(CombatActorSummary {
+                    wire_entity: wire,
+                    kind: CombatActorKind::Player,
+                    team: player.team,
+                    position: player.mover.pose().position,
+                    alive,
+                    health,
+                    max_health,
+                });
+            }
+        }
+        for (&wire, &entity) in &self.by_wire {
+            if let Some(state) = self.world.get::<BotState>(entity) {
+                let kind = if state.enemy.is_some() {
+                    CombatActorKind::EncounterEnemy
+                } else {
+                    CombatActorKind::StockBot
+                };
+                snapshots.push(CombatActorSummary {
+                    wire_entity: wire,
+                    kind,
+                    team: state.bot.spawn.team,
+                    position: state.bot.position,
+                    alive: !state.bot.dead,
+                    health: state.vitals.total(),
+                    max_health: state.vitals.maximum(),
+                });
+            }
+        }
+        for (&wire, dep) in &self.room_deployables {
+            let (alive, health, max_health) = dep.vitals.as_ref().map_or((true, 0.0, 0.0), |v| {
+                (v.death().is_none(), v.total(), v.maximum())
+            });
+            snapshots.push(CombatActorSummary {
+                wire_entity: wire,
+                kind: CombatActorKind::Deployable,
+                team: dep.team,
+                position: dep.position,
+                alive,
+                health,
+                max_health,
+            });
+        }
+        for (&wire, pet) in &self.room_pets {
+            let (alive, health, max_health) = pet.vitals.as_ref().map_or((true, 0.0, 0.0), |v| {
+                (v.death().is_none(), v.total(), v.maximum())
+            });
+            snapshots.push(CombatActorSummary {
+                wire_entity: wire,
+                kind: CombatActorKind::Deployable,
+                team: pet.team,
+                position: pet.position,
+                alive,
+                health,
+                max_health,
+            });
+        }
+
+        // Refresh unified ECS summary entities and read back through a single bevy_ecs Query.
+        let stale: Vec<Entity> = {
+            let mut q = self
+                .world
+                .query_filtered::<Entity, bevy_ecs::query::With<CombatActorSummary>>();
+            q.iter(&self.world).collect()
+        };
+        for entity in stale {
+            let _ = self.world.despawn(entity);
+        }
+        for summary in snapshots {
+            self.world.spawn(summary);
+        }
+        let mut query = self.world.query::<&CombatActorSummary>();
+        query.iter(&self.world).copied().collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_spawn_anchors(&mut self, anchors: Arc<crate::scene_assets::SpawnAnchors>) {
         self.spawn_anchors = Some(anchors);

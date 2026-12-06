@@ -7,6 +7,28 @@ use bevy_ecs::component::Component;
 use bevy_ecs::resource::Resource;
 use serde::{Deserialize, Serialize};
 
+/// Unified combat actor family tag across all 4 combat actor types in `RoomSimulation`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Component, Serialize, Deserialize)]
+pub enum CombatActorKind {
+    Player,
+    StockBot,
+    EncounterEnemy,
+    Deployable,
+}
+
+/// Unified pure-data combat actor summary synchronized into `RoomSimulation.world`
+/// for single-ECS spatial, targeting, and telemetry queries across all 4 actor families.
+#[derive(Clone, Copy, Debug, PartialEq, Component, Serialize, Deserialize)]
+pub struct CombatActorSummary {
+    pub wire_entity: u32,
+    pub kind: CombatActorKind,
+    pub team: u8,
+    pub position: [f64; 3],
+    pub alive: bool,
+    pub health: f64,
+    pub max_health: f64,
+}
+
 /// Pure-data actor identity shared by human players, AI heroes, PvE units, and deployables.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Component, Serialize, Deserialize)]
 pub struct IdentityComponent {

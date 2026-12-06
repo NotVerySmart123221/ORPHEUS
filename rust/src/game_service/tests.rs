@@ -8,6 +8,7 @@ pub(crate) mod harness;
 mod isolation;
 mod junkenstein_validation;
 mod npc_fire;
+mod playtest_audit;
 mod same_schedule;
 mod world_harness;
 

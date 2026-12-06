@@ -11,7 +11,6 @@ use crate::{
     game_combat::RoomSimulation,
     scene_assets::{JunkensteinGate, SpawnAnchors},
     script_codecs::CodecTable,
-    script_expr::native_shape,
     script_graph::GraphStore,
     script_init::{self, Site, World},
     script_wire::{Value, Variables},
@@ -223,15 +222,19 @@ impl World for GateWorld<'_> {
     }
 
     fn native(&mut self, _site: Site, config: &serde_json::Value) -> Option<Value> {
-        native_shape(config, "STU_A3DEF368", None).then_some(Value::Entity(GAME_MODE_ENTITY))
+        crate::entity_script_host::EntityScriptHost::resolve_mode_entity_native(
+            config,
+            GAME_MODE_ENTITY,
+        )
     }
 
     fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
-        if entity == GAME_MODE_ENTITY {
-            Some(self.mode_variables.get(&id).cloned().unwrap_or(Value::Null))
-        } else {
-            None
-        }
+        crate::entity_script_host::EntityScriptHost::resolve_mode_entity_variable(
+            entity,
+            GAME_MODE_ENTITY,
+            self.mode_variables,
+            id,
+        )
     }
 
     fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
