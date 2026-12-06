@@ -16,8 +16,12 @@ use std::{
 };
 
 mod custom_rooms;
+mod launcher;
+mod router;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
+use launcher::MatchLaunchSpec;
+use router::{LobbyRoute, route_lobby_message};
 
 use crate::{
     accounts::{Account, Accounts, load_or_create_profile},
@@ -27,7 +31,7 @@ use crate::{
     bnet_session_key::session_key,
     catalog::ItemDb,
     collection::Collection,
-    game_content::{GameMap, JUNKENSTEIN_MAP, MapCatalog},
+    game_content::{GameMap, MapCatalog},
     game_service::{AiPolicyStatus, AiReloadReport, GameService},
     jam_codec::{Fields, Schemas, Value},
     lobby_arcade::Arcade,
@@ -39,7 +43,7 @@ use crate::{
     lobby_menu::{MenuHero, extra_preload_themes},
     lobby_mode_rules::{CareerProfileRequest, owl_live_reply, player_names_reply},
     lobby_player_messages::{self as player, SettingsRequest},
-    lobby_practice::{self, SoloPracticeHandoff},
+    lobby_practice,
     lobby_presence::{PRO_ACCOUNT_BITS, Presence},
     lobby_ranked::{LeaderboardPlaces, Ranked},
     lobby_session::{LobbySession, LoginContent, LoginRequest, PreparedLogin, SoloLoginParty},
@@ -47,6 +51,7 @@ use crate::{
     match_handoff::{
         LobbySeat, general_channel, join_chat_channel, leave_chat_channel, match_channel,
     },
+    queue_catalog::QueueCatalog,
     retail_templates::RetailTemplates,
     runtime::{BNET_DESCRIPTORS, check_practice_runtime},
     scene_assets::{PreparedScene, SceneAssets},
@@ -170,6 +175,7 @@ impl Server {
         let presence = Presence::new(&templates)?;
         let ranked = Ranked::new(&templates)?;
         let arcade = Arcade::load(data.join("arcade_cards_174.json"), &templates)?;
+        let queues = QueueCatalog::load(data.join("game_queues_174.json"))?;
         let celebrations = Celebrations::load(&data, &templates)?;
         let lootbox = LootBoxEngine::new(&collection);
         let extra_skins = extra_preload_themes(&items).collect();
@@ -376,6 +382,7 @@ impl Server {
             presence,
             ranked,
             arcade,
+            queues,
             celebrations,
             extra_skins,
             assets,
@@ -571,6 +578,7 @@ struct Lobby {
     presence: Presence,
     ranked: Ranked,
     arcade: Arcade,
+    queues: QueueCatalog,
     celebrations: Celebrations,
     extra_skins: Vec<u64>,
     assets: SceneAssets,
@@ -972,182 +980,188 @@ impl Lobby {
             lease.poll_custom_room(transport, now)?;
             Ok(lease.current())
         })? {
-            if self.chat_request(&lease, &request, &mut session)? {
+            let Some(route) = route_lobby_message(request.0, request.1) else {
                 continue;
-            }
-            if let Some(settings) = SettingsRequest::read(&request) {
-                if let Err(error) = settings.apply(&login.account) {
-                    eprintln!("[lobby] ignoring invalid settings update: {error}");
+            };
+            match route {
+                LobbyRoute::Chat => {
+                    self.chat_request(&lease, &request, &mut session)?;
                 }
-                continue;
-            }
-            if let Some(ux) = crate::lobby_player_messages::UxStateRequest::read(&request) {
-                match ux.apply(&login.account) {
-                    Ok(reply) => {
+                LobbyRoute::Settings => {
+                    if let Some(settings) = SettingsRequest::read(&request) {
+                        if let Err(error) = settings.apply(&login.account) {
+                            eprintln!("[lobby] ignoring invalid settings update: {error}");
+                        }
+                    }
+                }
+                LobbyRoute::UxState => {
+                    if let Some(ux) = crate::lobby_player_messages::UxStateRequest::read(&request) {
+                        match ux.apply(&login.account) {
+                            Ok(reply) => {
+                                session.send(&reply)?;
+                            }
+                            Err(error) => {
+                                eprintln!("[lobby] ignoring invalid UX state update: {error}");
+                            }
+                        }
+                    }
+                }
+                LobbyRoute::SeasonSeen => {
+                    if let Some(seen) = crate::lobby_ranked::SeasonSeenRequest::read(&request) {
+                        if let Err(error) = seen.apply(&login.account) {
+                            eprintln!("[lobby] ignoring invalid season-seen update: {error}");
+                        }
+                    }
+                }
+                LobbyRoute::Equip => {
+                    if let Some(equip) = EquipRequest::read(&request) {
+                        if let Some(equipped) = equip.apply(&login, &self.collection, wall_time)? {
+                            if let (Some(seat), Some(skin)) = (&lease.seat, equipped.skin) {
+                                self.game.update_skin(&seat.handoff, equip.hero, skin)?;
+                            }
+                            for message in equipped.messages {
+                                session.send(&message)?;
+                            }
+                        }
+                    }
+                }
+                LobbyRoute::OpenLootBox => {
+                    if let Some(open_box) = OpenBoxRequest::read(&request) {
+                        for message in
+                            self.lootbox
+                                .open_box(&login, &self.collection, open_box.box_id)?
+                        {
+                            session.send(&message)?;
+                        }
+                    }
+                }
+                LobbyRoute::PurchaseUnlock => {
+                    if let Some(purchase) = PurchaseRequest::read(&request) {
+                        for message in
+                            self.lootbox
+                                .purchase(&login, &self.collection, purchase.guid)?
+                        {
+                            session.send(&message)?;
+                        }
+                    }
+                }
+                LobbyRoute::CareerProfile => {
+                    if let Some(career) = CareerProfileRequest::read(&request) {
+                        let now_secs = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map_err(io::Error::other)?
+                            .as_secs();
+                        let cards = {
+                            let profile = login.account.profile();
+                            self.arcade
+                                .state(&profile, self.ranked.season(&profile), now_secs)?
+                                .competitive_cards
+                        };
+                        for message in career.reply(
+                            &login,
+                            &self.collection,
+                            &self.ranked,
+                            &cards,
+                            now_secs,
+                        )? {
+                            session.send(&message)?;
+                        }
+                    }
+                }
+                LobbyRoute::PlayerNames => {
+                    if let Some(reply) = player_names_reply(&request, &self.accounts)? {
                         session.send(&reply)?;
                     }
-                    Err(error) => {
-                        eprintln!("[lobby] ignoring invalid UX state update: {error}");
+                }
+                LobbyRoute::OwlLive => {
+                    if let Some(reply) = owl_live_reply(&request) {
+                        session.send(&reply)?;
                     }
                 }
-                continue;
-            }
-            if let Some(seen) = crate::lobby_ranked::SeasonSeenRequest::read(&request) {
-                if let Err(error) = seen.apply(&login.account) {
-                    eprintln!("[lobby] ignoring invalid season-seen update: {error}");
-                }
-                continue;
-            }
-            if let Some(equip) = EquipRequest::read(&request) {
-                if let Some(equipped) = equip.apply(&login, &self.collection, wall_time)? {
-                    if let (Some(seat), Some(skin)) = (&lease.seat, equipped.skin) {
-                        self.game.update_skin(&seat.handoff, equip.hero, skin)?;
-                    }
-                    for message in equipped.messages {
-                        session.send(&message)?;
-                    }
-                }
-                continue;
-            }
-            if let Some(open_box) = OpenBoxRequest::read(&request) {
-                for message in self
-                    .lootbox
-                    .open_box(&login, &self.collection, open_box.box_id)?
-                {
-                    session.send(&message)?;
-                }
-                continue;
-            }
-            if let Some(purchase) = PurchaseRequest::read(&request) {
-                for message in self
-                    .lootbox
-                    .purchase(&login, &self.collection, purchase.guid)?
-                {
-                    session.send(&message)?;
-                }
-                continue;
-            }
-            if let Some(career) = CareerProfileRequest::read(&request) {
-                let now_secs = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(io::Error::other)?
-                    .as_secs();
-                let cards = {
-                    let profile = login.account.profile();
-                    self.arcade
-                        .state(&profile, self.ranked.season(&profile), now_secs)?
-                        .competitive_cards
-                };
-                for message in
-                    career.reply(&login, &self.collection, &self.ranked, &cards, now_secs)?
-                {
-                    session.send(&message)?;
-                }
-                continue;
-            }
-            if let Some(reply) = player_names_reply(&request, &self.accounts)? {
-                session.send(&reply)?;
-                continue;
-            }
-            if let Some(reply) = owl_live_reply(&request) {
-                session.send(&reply)?;
-                continue;
-            }
-            if self.custom_rooms.lock().expect("custom rooms").request(
-                self,
-                &login,
-                &session,
-                &request,
-                lease.seat.as_ref(),
-                &mut browser_initialized,
-            )? {
-                continue;
-            }
-            let arcade = lobby_practice::arcade_queue(&request).and_then(|(card, key)| {
-                Arcade::junkenstein_queue(card, &login.account.profile(), wall_time)
-                    .map(|rules| (rules, key))
-            });
-            if arcade.is_none() && !lobby_practice::is_request(&request) {
-                continue;
-            }
-            if let Some(old) = &lease.seat {
-                if self.game.seat_exists(&old.handoff)? {
-                    continue;
-                }
-            }
-            self.custom_rooms
-                .lock()
-                .expect("custom rooms")
-                .leave(lease.room_session, &self.game)?;
-            lease.poll_custom_room(session.transport_mut(), Instant::now())?;
-            let host = self.game.local_addr().ip().to_string();
-            let input = SoloPracticeHandoff::new(match_id()?, &host);
-            if let Some((rules, key)) = arcade {
-                if let Some(map) = self.maps.game_map(
-                    JUNKENSTEIN_MAP,
-                    rules.mode,
-                    "Junkenstein's Revenge",
-                    false,
-                    &[rules.players, 0],
-                ) {
-                    let result = lobby_practice::dispatch_junkenstein(
-                        (map, rules, key.clone()),
+                LobbyRoute::CustomRoom => {
+                    self.custom_rooms.lock().expect("custom rooms").request(
+                        self,
                         &login,
-                        &self.game,
-                        input,
-                        (&self.assets, &self.collection),
-                        |message| session.send(message),
-                    );
-                    match result {
-                        Ok(seat) => lease.set_seat(Some(seat)),
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::NotFound | io::ErrorKind::Unsupported
-                            ) =>
-                        {
-                            session.send(&lobby_practice::queue_unavailable(key.clone()))?;
-                        }
-                        Err(error) => return Err(error),
-                    }
-                } else {
-                    session.send(&lobby_practice::queue_unavailable(key.clone()))?;
+                        &session,
+                        &request,
+                        lease.seat.as_ref(),
+                        &mut browser_initialized,
+                    )?;
                 }
-                continue;
-            }
-            let seat = lobby_practice::dispatch_scene(
-                &request,
-                &login,
-                &self.game,
-                input,
-                (&self.assets, &self.collection),
-                |map| {
-                    let first = self.first_scene.lock().expect("prepared scene").take();
-                    first.map_or_else(
-                        || {
-                            let resolved = self
-                                .maps
-                                .game_map(
-                                    map.map_guid,
-                                    map.mode_guid,
-                                    &map.mode_name,
-                                    map.free_for_all,
-                                    &map.team_sizes,
-                                )
-                                .unwrap_or(map);
-                            self.assets.prepare(resolved)
+                LobbyRoute::CreateOrPractice => {
+                    if self.custom_rooms.lock().expect("custom rooms").request(
+                        self,
+                        &login,
+                        &session,
+                        &request,
+                        lease.seat.as_ref(),
+                        &mut browser_initialized,
+                    )? {
+                        continue;
+                    }
+                    if !lobby_practice::is_request(&request) {
+                        continue;
+                    }
+                    if self.seat_is_active(&lease)? {
+                        continue;
+                    }
+                    self.leave_custom_room_before_launch(&mut lease, &mut session)?;
+                    let seat = launcher::launch_solo_match(
+                        self,
+                        &login,
+                        MatchLaunchSpec::PracticeRange,
+                        |message| session.send(message),
+                    )?;
+                    lease.set_seat(seat);
+                }
+                LobbyRoute::MatchmakeQueue => {
+                    let Some((card, key)) = lobby_practice::matchmake_queue(&request) else {
+                        continue;
+                    };
+                    if self.seat_is_active(&lease)? {
+                        continue;
+                    }
+                    self.leave_custom_room_before_launch(&mut lease, &mut session)?;
+                    let seat = launcher::launch_solo_match(
+                        self,
+                        &login,
+                        MatchLaunchSpec::Queue {
+                            card,
+                            key,
+                            wall_time,
                         },
-                        Ok,
-                    )
-                },
-                |message| session.send(message),
-            )?;
-            lease.set_seat(seat);
+                        |message| session.send(message),
+                    )?;
+                    if seat.is_some() {
+                        lease.set_seat(seat);
+                    }
+                }
+                LobbyRoute::MatchmakeCancel => {}
+            }
         }
         if !lease.current() {
             session.send_disconnect(SIGNED_IN_ELSEWHERE)?;
         }
         Ok(())
+    }
+
+    fn seat_is_active(&self, lease: &LoginLease<'_>) -> io::Result<bool> {
+        let Some(old) = &lease.seat else {
+            return Ok(false);
+        };
+        self.game.seat_exists(&old.handoff)
+    }
+
+    fn leave_custom_room_before_launch(
+        &self,
+        lease: &mut LoginLease<'_>,
+        session: &mut LobbySession<'_>,
+    ) -> io::Result<()> {
+        self.custom_rooms
+            .lock()
+            .expect("custom rooms")
+            .leave(lease.room_session, &self.game)?;
+        lease.poll_custom_room(session.transport_mut(), Instant::now())
     }
 }
 

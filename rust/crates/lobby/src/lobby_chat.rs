@@ -7,6 +7,8 @@ use crate::{
 };
 
 pub const CHAT_OUT: u32 = 0x28a2_a1cd;
+pub const CHAT_POST: u32 = 21700;
+pub const CHAT_MEMBERS: u32 = 21701;
 const MAX_TEXT_BYTES: usize = 4096;
 
 pub enum ChatRequest<'a> {

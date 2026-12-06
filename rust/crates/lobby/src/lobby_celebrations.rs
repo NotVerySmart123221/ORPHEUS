@@ -133,6 +133,25 @@ fn active_events(names: &[String]) -> io::Result<Vec<Event>> {
     Ok(events)
 }
 
+/// Return active seasonal celebration type GUIDs (`0x0D8...`) corresponding to
+/// the profile's enabled event names (used to resolve holiday map variants in
+/// `game_queues_174.json`).
+pub fn active_celebration_types(names: &[String]) -> Vec<u64> {
+    let Ok(events) = active_events(names) else {
+        return Vec::new();
+    };
+    let mut kinds = Vec::new();
+    for event in events {
+        if event.kind != 0 {
+            let guid = CELEBRATION_TYPE_BASE | u64::from(event.kind);
+            if !kinds.contains(&guid) {
+                kinds.push(guid);
+            }
+        }
+    }
+    kinds
+}
+
 struct Challenge {
     event: Event,
     rewards: [u64; 3],

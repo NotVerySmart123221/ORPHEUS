@@ -201,9 +201,7 @@ impl PreparedScene {
     }
 
     pub(crate) fn movement_ready(&self) -> bool {
-        (self.custom_slot.is_some() || is_practice_range(&self.map) || self.map.is_junkenstein())
-            && self.bot_scripts_ready()
-            && self.contacts.is_some()
+        self.bot_scripts_ready() && self.contacts.is_some()
     }
 
     #[cfg(test)]

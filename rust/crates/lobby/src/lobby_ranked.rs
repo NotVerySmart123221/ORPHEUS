@@ -33,7 +33,7 @@ pub const PC_POOL: u64 = 16_025_156;
 
 const STATE: u32 = 36300;
 const CARD_RATINGS: u32 = 36302;
-const MARK_SEASON_SEEN: u32 = 36200;
+pub const MARK_SEASON_SEEN: u32 = 36200;
 const CURRENT_SEASON: u64 = 32;
 const FIRST_ROLE_SEASON: u64 = 18;
 const SEASON_DATES: [u32; 4] = [0x20, 0x28, 0x30, 0x38];

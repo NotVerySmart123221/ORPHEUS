@@ -5,7 +5,7 @@ use std::io;
 use crate::{
     accounts::battle_tag,
     collection::Collection,
-    game_content::{GameMap, JunkensteinCard},
+    game_content::GameMap,
     game_service::{GameService, MatchPlayer},
     jam_codec::{Fields, Value},
     lobby_session::PreparedLogin,
@@ -19,11 +19,16 @@ use crate::{
 
 pub const GAME_REQUEST: u32 = 0xa6e5_3896;
 pub const CREATE_GAME: u32 = 24000;
-const MATCHMAKE: u32 = 0x1c6e_c712;
+pub const MATCHMAKE: u32 = 0x1c6e_c712;
+pub const QUEUE_JOIN: u32 = 44100;
+pub const QUEUE_CANCEL: u32 = 44101;
+pub const QUEUE_CANCEL_ALT: u32 = 44102;
+pub const ROLE_QUEUE_JOIN: u32 = 44110;
+pub const ROLE_QUEUE_JOIN_PASS: u32 = 44111;
 const QUEUE: u32 = 0xb4f8_bc62;
 
 pub fn arcade_queue((crc, id, fields): &LobbyMessage) -> Option<(u64, &Fields)> {
-    if (*crc, *id) != (MATCHMAKE, 44100) {
+    if (*crc, *id) != (MATCHMAKE, QUEUE_JOIN) {
         return None;
     }
     let Value::Struct(key) = fields.get(&0x78)? else {
@@ -36,6 +41,50 @@ pub fn arcade_queue((crc, id, fields): &LobbyMessage) -> Option<(u64, &Fields)> 
         return None;
     };
     Some((*card, key))
+}
+
+/// Decode any matchmaking queue join request (`44100` standard/arcade/open queue
+/// or `44110`/`44111` role-queue join) into `(card_guid, queue_key_fields)`.
+pub fn matchmake_queue((crc, id, fields): &LobbyMessage) -> Option<(u64, Fields)> {
+    if *crc != MATCHMAKE {
+        return None;
+    }
+    match *id {
+        QUEUE_JOIN => arcade_queue(&(*crc, *id, fields.clone())).map(|(c, k)| (c, k.clone())),
+        ROLE_QUEUE_JOIN | ROLE_QUEUE_JOIN_PASS => {
+            let Value::Unsigned(card) = fields.get(&0x78)? else {
+                return None;
+            };
+            let roles = match fields.get(&0x80) {
+                Some(Value::Unsigned(v)) => *v,
+                _ => 0,
+            };
+            let f32_a = match fields.get(&0x88) {
+                Some(Value::Unsigned(v)) => *v,
+                _ => 0,
+            };
+            let f32_b = match fields.get(&0x8c) {
+                Some(Value::Unsigned(v)) => *v,
+                _ => 0,
+            };
+            let key = Fields::from([
+                (
+                    0,
+                    Value::Struct(Fields::from([
+                        (0, Value::Unsigned(*card)),
+                        (8, Value::Unsigned(roles)),
+                        (16, Value::Unsigned(0)),
+                        (24, Value::Unsigned(0)),
+                    ])),
+                ),
+                (32, Value::Unsigned(f32_a)),
+                (36, Value::Unsigned(f32_b)),
+                (40, Value::Unsigned(0)),
+            ]);
+            Some((*card, key))
+        }
+        _ => None,
+    }
 }
 
 pub fn queue_unavailable(key: Fields) -> LobbyMessage {
@@ -251,33 +300,77 @@ pub fn dispatch_scene(
     )
 }
 
-pub fn dispatch_junkenstein(
-    (map, rules, key): (GameMap, JunkensteinCard, Fields),
+/// Prepared solo match parameters for [`transfer_prepared_solo`].
+pub struct SoloTransfer {
+    pub scene: PreparedScene,
+    pub team: u8,
+    pub ranked: bool,
+    pub queue: Option<Fields>,
+}
+
+/// Reserve a solo UDP seat for an already-prepared `PreparedScene` (Practice Range,
+/// Quick Play, Play vs. AI, Competitive, or Arcade including Junkenstein) and send
+/// the retail handoff sequence in order.
+pub fn transfer_prepared_solo(
+    transfer: SoloTransfer,
     login: &PreparedLogin,
     game: &GameService,
     input: SoloPracticeHandoff<'_>,
     (assets, collection): (&SceneAssets, &Collection),
-    send: impl FnMut(&LobbyMessage) -> io::Result<bool>,
+    mut send: impl FnMut(&LobbyMessage) -> io::Result<bool>,
 ) -> io::Result<LobbySeat> {
-    transfer(
-        login,
-        game,
-        input,
-        (map, 0, Some(key)),
-        |game, id, map, players| {
-            let scene = assets
-                .prepare_junkenstein(map, rules, players[0].team)
-                .map_err(|error| {
-                    if error.kind() == io::ErrorKind::InvalidData {
-                        io::Error::new(io::ErrorKind::Unsupported, error)
-                    } else {
-                        error
-                    }
-                })?;
-            open_with_card(login, game, id, players, (assets, collection), scene)
-        },
-        send,
-    )
+    let SoloTransfer {
+        scene,
+        team,
+        ranked,
+        queue,
+    } = transfer;
+    let player = MatchPlayer {
+        name: login.account.name.clone(),
+        team,
+        tournament: login.tournament,
+        ranked,
+    };
+    let card = player_card(login, assets, collection)?;
+    let handoff = game.open_prepared_solo(input.match_id, scene, player, card)?;
+    let result = (|| {
+        if handoff.match_id != input.match_id {
+            return Err(io::Error::other(
+                "the reserved UDP seat is for another match",
+            ));
+        }
+        let [leave, join, ticket] = enter_game(
+            input.general,
+            input.match_channel,
+            &handoff,
+            input.host,
+            game.local_addr().port(),
+        )?;
+        if let Some(key) = queue {
+            send(&(QUEUE, 44201, queue_joined(&key)))?;
+            send(&queue_popped(key.clone()))?;
+            for message in game_found(key, input.match_id, None) {
+                send(&message)?;
+            }
+        }
+        send(&leave)?;
+        send(&join)?;
+        if !send(&ticket)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the client did not announce the game handoff protocol",
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        return Err(release(game, handoff.conn, error));
+    }
+    Ok(LobbySeat {
+        account_lo: login.account.account_lo,
+        lobby_session: login.identity.session[0],
+        handoff,
+    })
 }
 
 fn open_with_card(

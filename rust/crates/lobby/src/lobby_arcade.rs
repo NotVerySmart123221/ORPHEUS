@@ -196,6 +196,21 @@ impl Arcade {
         self.cards.get(&(card as u32)).and_then(|card| card.pool)
     }
 
+    pub fn is_event_card(&self, card: u64) -> bool {
+        card & !u64::from(u32::MAX) == CARD_BASE && self.event_cards.contains(&(card as u32))
+    }
+
+    pub fn is_offered(&self, card: u64, profile: &Profile, now: u64) -> bool {
+        if card & !u64::from(u32::MAX) != CARD_BASE {
+            return false;
+        }
+        let index = card as u32;
+        if !self.event_cards.contains(&index) {
+            return true;
+        }
+        card_order(&profile.events, now).contains(&index)
+    }
+
     pub fn state(&self, profile: &Profile, season: Season, now: u64) -> io::Result<ArcadeState> {
         let cards = card_order(&profile.events, now);
         let competitive_cards = cards

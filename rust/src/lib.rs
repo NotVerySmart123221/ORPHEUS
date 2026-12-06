@@ -9,7 +9,7 @@ pub use orpheus_lobby::{
     accounts, battle_tag_query, collection, lobby_arcade, lobby_celebrations, lobby_chat,
     lobby_clock, lobby_custom_room, lobby_gallery, lobby_login, lobby_lootbox, lobby_menu,
     lobby_mode_rules, lobby_party, lobby_passes, lobby_player_messages, lobby_presence,
-    lobby_ranked, lobby_session, lobby_transport, match_handoff, retail_templates,
+    lobby_ranked, lobby_session, lobby_transport, match_handoff, queue_catalog, retail_templates,
 };
 pub use orpheus_physics::{
     collision_cache, collision_index, collision_scene, contact_body, contact_cache, contact_gjk,

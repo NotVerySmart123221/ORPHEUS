@@ -25,8 +25,9 @@ const SETTINGS_BLOCKS: [(u32, &str); 4] = [
     (22202, "+0x10D"),
     (22203, "+0x120"),
 ];
+pub const SETTINGS_MSG_IDS: [u32; 5] = [22200, 22201, 22202, 22203, 22204];
 const SETTINGS_VALUES_MSG: u32 = 22204;
-const UX_STATE_MSG: u32 = 22207;
+pub const UX_STATE_MSG: u32 = 22207;
 const UX_STATES_REPLY: u32 = 20812;
 
 const ACCOUNT_FEATURES: [u64; 8] = [

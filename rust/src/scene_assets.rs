@@ -565,13 +565,7 @@ impl SceneAssets {
             combat_rays,
             combat_sweeps,
             contacts,
-        } = self.map_collision(
-            &map,
-            custom_slot.is_some()
-                || is_practice_range(&map)
-                || map.is_junkenstein()
-                || bots.iter().any(|bot| !bot.spawn.route.is_empty()),
-        )?;
+        } = self.map_collision(&map, true)?;
         let breakables = Arc::new(crate::collision_scene::BreakableState::new());
         if let Some(world) = &contacts {
             for bot in bots.iter_mut().filter(|bot| !bot.spawn.route.is_empty()) {
