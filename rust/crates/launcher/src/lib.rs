@@ -32,6 +32,7 @@ use orpheus_casc::{BuildInfo, install_root};
 pub struct LaunchOptions {
     pub game_install: PathBuf,
     pub relay_dll: Option<PathBuf>,
+    pub server_host: Option<String>,
     pub stall_port: u16,
     pub rpc_port: u16,
     pub locale: Option<String>,
@@ -91,8 +92,57 @@ pub fn detect_tank_locale(install: &Path, requested: Option<&str>) -> Option<Str
     installed.into_iter().next()
 }
 
-/// Locate an existing up-to-date `owwfd_relay.dll` or compile it from `relay/owwfd_relay.cpp`
-/// on Windows when MSVC Build Tools are installed.
+fn find_rust_relay_dll(repo_root: Option<&Path>) -> Option<PathBuf> {
+    if let Some(root) = repo_root {
+        for profile in ["playtest", "release", "debug"] {
+            let candidate = root.join("target").join(profile).join("owwfd_relay.dll");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("owwfd_relay.dll");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    None
+}
+
+fn build_rust_relay_dll(repo_root: &Path) -> io::Result<PathBuf> {
+    let manifest = repo_root.join("rust/crates/relay/Cargo.toml");
+    if !manifest.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "rust/crates/relay/Cargo.toml not found",
+        ));
+    }
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--locked",
+            "--profile",
+            "playtest",
+            "-p",
+            "orpheus-relay",
+        ])
+        .current_dir(repo_root)
+        .status()?;
+    let built = repo_root.join("target/playtest/owwfd_relay.dll");
+    if status.success() && built.is_file() {
+        return Ok(fs::canonicalize(&built).unwrap_or(built));
+    }
+    Err(io::Error::other(format!(
+        "cargo build -p orpheus-relay failed (exit {:?})",
+        status.code()
+    )))
+}
+
+/// Locate an existing up-to-date `owwfd_relay.dll` (preferring pure-Rust
+/// `orpheus-relay`), or build it via `cargo` before falling back to MSVC `cl.exe`.
 pub fn resolve_or_build_relay_dll(
     explicit: Option<&Path>,
     repo_root: Option<&Path>,
@@ -123,6 +173,9 @@ pub fn resolve_or_build_relay_dll(
             return Ok(fs::canonicalize(&path).unwrap_or(path));
         }
     }
+    if let Some(rust_dll) = find_rust_relay_dll(repo_root) {
+        return Ok(fs::canonicalize(&rust_dll).unwrap_or(rust_dll));
+    }
     if let Some(root) = repo_root {
         let repo_dll = root.join("relay").join("owwfd_relay.dll");
         if repo_dll.is_file() && !is_older_than(&repo_dll, relay_cpp.as_deref()) {
@@ -145,6 +198,13 @@ pub fn resolve_or_build_relay_dll(
             return Ok(fs::canonicalize(&local_dll).unwrap_or(local_dll));
         }
     }
+    if let Some(root) = repo_root {
+        if root.join("rust/crates/relay/Cargo.toml").is_file() {
+            if let Ok(built) = build_rust_relay_dll(root) {
+                return Ok(built);
+            }
+        }
+    }
 
     #[cfg(windows)]
     if let Some(cpp) = relay_cpp {
@@ -153,7 +213,7 @@ pub fn resolve_or_build_relay_dll(
 
     Err(io::Error::new(
         io::ErrorKind::NotFound,
-        "owwfd_relay.dll not found; pass --relay-dll <path/to/owwfd_relay.dll> or build relay/owwfd_relay.cpp",
+        "owwfd_relay.dll not found; build `cargo build --profile playtest -p orpheus-relay` or pass --relay-dll <path/to/owwfd_relay.dll>",
     ))
 }
 
@@ -170,6 +230,9 @@ pub fn find_existing_relay_dll(
         if path.is_file() {
             return Some(path);
         }
+    }
+    if let Some(rust_dll) = find_rust_relay_dll(repo_root) {
+        return Some(rust_dll);
     }
     if let Some(root) = repo_root {
         let repo_dll = root.join("relay").join("owwfd_relay.dll");
@@ -211,8 +274,13 @@ pub fn launch_and_inject_client(options: &LaunchOptions) -> io::Result<Child> {
         resolve_or_build_relay_dll(options.relay_dll.as_deref(), options.repo_root.as_deref())?;
     let locale = detect_tank_locale(&options.game_install, options.locale.as_deref());
 
+    let host = options
+        .server_host
+        .as_deref()
+        .filter(|h| !h.is_empty())
+        .unwrap_or("127.0.0.1");
     let mut cmd = Command::new(&exe);
-    cmd.arg(format!("--BNetServer=127.0.0.1:{}", options.stall_port));
+    cmd.arg(format!("--BNetServer={host}:{}", options.stall_port));
     if let Some(loc) = locale {
         cmd.arg(format!("--tank_Locale={loc}"));
     }
@@ -227,6 +295,7 @@ pub fn launch_and_inject_client(options: &LaunchOptions) -> io::Result<Child> {
     if let Some(parent) = exe.parent() {
         cmd.current_dir(parent);
     }
+    cmd.env("ORPHEUS_RELAY_HOST", host);
     cmd.env("ORPHEUS_RELAY_RPC_PORT", options.rpc_port.to_string());
 
     let mut child = cmd.spawn()?;
@@ -349,5 +418,19 @@ mod tests {
             detect_tank_locale(dir.path(), Some("zhCN")),
             Some("zhCN".to_owned())
         );
+    }
+
+    #[test]
+    fn prefers_pure_rust_relay_dll_in_target_playtest() {
+        let root = tempfile::tempdir().unwrap();
+        let rust_dll = root.path().join("target/playtest/owwfd_relay.dll");
+        let cpp_dll = root.path().join("relay/owwfd_relay.dll");
+        fs::create_dir_all(rust_dll.parent().unwrap()).unwrap();
+        fs::create_dir_all(cpp_dll.parent().unwrap()).unwrap();
+        fs::write(&rust_dll, b"rust-relay").unwrap();
+        fs::write(&cpp_dll, b"cpp-relay").unwrap();
+
+        let found = find_existing_relay_dll(None, Some(root.path())).expect("relay DLL found");
+        assert_eq!(found, rust_dll);
     }
 }

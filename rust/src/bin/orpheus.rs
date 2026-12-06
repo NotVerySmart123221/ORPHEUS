@@ -1,6 +1,8 @@
-//! Unified ORPHEUS CLI entrypoint (`orpheus play | serve | doctor | check-runtime`).
+//! Unified ORPHEUS CLI entrypoint (`orpheus play | serve | host | join | doctor | check-runtime | script-query | test-affected`).
 
 #![forbid(unsafe_code)]
+
+mod orpheus_cli;
 
 use std::{
     env,
@@ -35,8 +37,12 @@ const ROOT_USAGE: &str = "ORPHEUS 1.74.0.0.104319 Unified CLI
 Usage:
   orpheus play [options]           Auto-derive runtime, start server, and launch Overwatch 1.74
   orpheus serve [options]          Auto-derive runtime (if --game available) and run dedicated server
+  orpheus host [options]           Start LAN/host dedicated server (defaults --host 0.0.0.0)
+  orpheus join [host:port] [opts]  Launch Overwatch 1.74 connected to a local or LAN server
   orpheus doctor [options]         Inspect install, runtime cache, relay DLL, and local ports
   orpheus check-runtime [options]  Verify (or auto-derive) a 104319 runtime pack and StateScript graphs
+  orpheus script-query [options]   Query 104319 StateScript graphs, nodes, and hero bindings
+  orpheus test-affected [options]  Map git changes across the Cargo DAG to affected crate tests
 
 Run `orpheus <subcommand> --help` for subcommand options.";
 
@@ -99,8 +105,12 @@ fn main() -> ExitCode {
         }
         Some("play") => cmd_play(args).map(|()| true),
         Some("serve") => cmd_serve(args).map(|()| true),
+        Some("host") => orpheus_cli::cmd_host(args).map(|()| true),
+        Some("join") => orpheus_cli::cmd_join(args).map(|()| true),
         Some("doctor") => cmd_doctor(args),
         Some("check-runtime") => cmd_check_runtime(args).map(|()| true),
+        Some("script-query") => orpheus_cli::cmd_script_query(args).map(|()| true),
+        Some("test-affected") => orpheus_cli::cmd_test_affected(args).map(|()| true),
         _ => {
             eprintln!("orpheus: unknown subcommand {:?}\n\n{ROOT_USAGE}", cmd);
             return ExitCode::FAILURE;
@@ -244,7 +254,7 @@ fn parse_server_options(
     Ok(Some(opts))
 }
 
-fn validate_inspector_flags(config: &ServerConfig, usage: &str) -> io::Result<()> {
+pub(crate) fn validate_inspector_flags(config: &ServerConfig, usage: &str) -> io::Result<()> {
     if config.debug_port.is_some() && !cfg!(feature = "inspector") {
         return Err(usage_error(
             "--debug-port requires a build with --features inspector",
@@ -263,7 +273,7 @@ fn validate_inspector_flags(config: &ServerConfig, usage: &str) -> io::Result<()
     Ok(())
 }
 
-fn resolve_runtime_pack(
+pub(crate) fn resolve_runtime_pack(
     runtime: &mut PathBuf,
     explicit_game: Option<&Path>,
     preferred_locale: Option<&str>,
@@ -408,6 +418,7 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let launch_opts = LaunchOptions {
         game_install,
         relay_dll: opts.relay_dll,
+        server_host: None,
         stall_port,
         rpc_port,
         locale: opts.locale,
@@ -661,7 +672,7 @@ fn cmd_doctor(mut args: impl Iterator<Item = OsString>) -> io::Result<bool> {
     Ok(ok)
 }
 
-fn print_server_banner(
+pub(crate) fn print_server_banner(
     server: &Server,
     debug_control_enabled: bool,
     ai_script_configured: bool,
@@ -705,7 +716,7 @@ fn print_server_banner(
     Ok(())
 }
 
-fn run_interactive_loop(
+pub(crate) fn run_interactive_loop(
     server: &Server,
     ai_script_configured: bool,
     mod_script_configured: bool,
@@ -764,20 +775,20 @@ fn is_tcp_port_in_use(port: u16) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
 }
 
-fn parse_port(value: OsString, usage: &str) -> io::Result<u16> {
+pub(crate) fn parse_port(value: OsString, usage: &str) -> io::Result<u16> {
     value
         .to_str()
         .and_then(|value| value.parse().ok())
         .ok_or_else(|| usage_error("invalid port", usage))
 }
 
-fn parse_host(value: OsString, usage: &str) -> io::Result<Ipv4Addr> {
+pub(crate) fn parse_host(value: OsString, usage: &str) -> io::Result<Ipv4Addr> {
     let value = value
         .into_string()
         .map_err(|_| usage_error("invalid --host address", usage))?;
     bind_host(&value).map_err(|error| usage_error(&error.to_string(), usage))
 }
 
-fn usage_error(message: &str, usage: &str) -> io::Error {
+pub(crate) fn usage_error(message: &str, usage: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{message}\n\n{usage}"))
 }

@@ -894,8 +894,8 @@ impl EnemyWorld<'_> {
                     return None;
                 };
                 let catalog = match self.binding.game_params.as_deref() {
-                    Some(catalog) => catalog,
-                    None => {
+                    Some(catalog) if !catalog.is_empty() => catalog,
+                    _ => {
                         #[cfg(test)]
                         {
                             crate::game_params::GameParamsCatalog::test_env_cached()
