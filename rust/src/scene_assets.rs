@@ -234,6 +234,7 @@ pub struct SceneAssets {
     heroes: Arc<HeroCatalog>,
     pools: Arc<PoolCatalog>,
     game_params: Arc<crate::game_params::GameParamsCatalog>,
+    skin_resolver: Arc<crate::skin_resolver::SkinResolver>,
 }
 
 mod encounter;
@@ -295,6 +296,9 @@ impl SceneAssets {
             game_params: Arc::new(crate::game_params::GameParamsCatalog::load_optional(
                 data.join("game_params_174.json"),
             )?),
+            skin_resolver: Arc::new(
+                crate::skin_resolver::SkinResolver::load(&data).unwrap_or_default(),
+            ),
         })
     }
 
@@ -648,6 +652,7 @@ impl SceneAssets {
         simulation.set_stats_catalog(Arc::clone(&self.stats), map.mode_guid);
         simulation.set_ability_rules(Arc::clone(&self.ability_rules));
         simulation.set_game_params(Arc::clone(&self.game_params));
+        simulation.set_skin_resolver(Arc::clone(&self.skin_resolver));
         simulation.enable_received_damage_feedback();
         simulation.enable_authored_hit_feedback(1.0);
         simulation.enable_authored_elimination_feedback();

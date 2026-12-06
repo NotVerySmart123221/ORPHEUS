@@ -548,6 +548,10 @@ impl<'a> Parser<'a> {
             "victim" => Ok(WorkshopExpr::Victim),
             "healer" => Ok(WorkshopExpr::Healer),
             "event damage" => Ok(WorkshopExpr::EventDamage),
+            "empty array" => Ok(WorkshopExpr::EmptyArray),
+            "current array element" => Ok(WorkshopExpr::CurrentArrayElement),
+            "current array index" => Ok(WorkshopExpr::CurrentArrayIndex),
+            "last text id" => Ok(WorkshopExpr::LastTextId),
             _ => Ok(WorkshopExpr::String(name)),
         }
     }
@@ -967,6 +971,87 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             };
             Ok(WorkshopAction::Wait { seconds, behavior })
         }
+        "create hud text" => {
+            if args.len() < 4 {
+                return Err(err(0, "Create HUD Text expects at least 4 arguments"));
+            }
+            let mut it = args.into_iter();
+            let visible_to = it.next().unwrap();
+            let header = it.next().unwrap();
+            let subheader = it.next().unwrap();
+            let text = it.next().unwrap();
+            let location = it
+                .next()
+                .map(|e| expr_as_label(&e))
+                .unwrap_or_else(|| "Left".into());
+            let sort_order = it.next().unwrap_or(WorkshopExpr::Number(0.0));
+            Ok(WorkshopAction::CreateHudText {
+                visible_to,
+                header,
+                subheader,
+                text,
+                location,
+                sort_order,
+            })
+        }
+        "destroy hud text" => {
+            let id = args
+                .into_iter()
+                .next()
+                .ok_or_else(|| err(0, "Destroy HUD Text expects 1 argument"))?;
+            Ok(WorkshopAction::DestroyHudText { id })
+        }
+        "destroy all hud text" => Ok(WorkshopAction::DestroyAllHudText),
+        "chase global variable over time" | "chase global variable at rate" => {
+            if args.len() < 3 {
+                return Err(err(0, "Chase Global Variable expects at least 3 arguments"));
+            }
+            let mut it = args.into_iter();
+            let name = expr_as_label(&it.next().unwrap());
+            let destination = it.next().unwrap();
+            let rate_or_duration = it.next().unwrap();
+            Ok(WorkshopAction::ChaseGlobalVariable {
+                name,
+                destination,
+                rate_or_duration,
+                over_time: lower.ends_with("over time"),
+            })
+        }
+        "stop chasing global variable" => {
+            let name = args
+                .into_iter()
+                .next()
+                .ok_or_else(|| err(0, "Stop Chasing Global Variable expects 1 argument"))?;
+            Ok(WorkshopAction::StopChasingGlobalVariable {
+                name: expr_as_label(&name),
+            })
+        }
+        "chase player variable over time" | "chase player variable at rate" => {
+            if args.len() < 4 {
+                return Err(err(0, "Chase Player Variable expects at least 4 arguments"));
+            }
+            let mut it = args.into_iter();
+            let target = it.next().unwrap();
+            let name = expr_as_label(&it.next().unwrap());
+            let destination = it.next().unwrap();
+            let rate_or_duration = it.next().unwrap();
+            Ok(WorkshopAction::ChasePlayerVariable {
+                target,
+                name,
+                destination,
+                rate_or_duration,
+                over_time: lower.ends_with("over time"),
+            })
+        }
+        "stop chasing player variable" => {
+            if args.len() != 2 {
+                return Err(err(0, "Stop Chasing Player Variable expects 2 arguments"));
+            }
+            let mut it = args.into_iter();
+            let target = it.next().unwrap();
+            let name = expr_as_label(&it.next().unwrap());
+            Ok(WorkshopAction::StopChasingPlayerVariable { target, name })
+        }
         other => Err(err(0, format!("unsupported workshop action '{other}'"))),
     }
 }
@@ -1061,6 +1146,9 @@ fn parse_modify_op(label: &str) -> Result<WorkshopModifyOp, WorkshopParseError> 
         "divide" => Ok(WorkshopModifyOp::Divide),
         "min" => Ok(WorkshopModifyOp::Min),
         "max" => Ok(WorkshopModifyOp::Max),
+        "append to array" => Ok(WorkshopModifyOp::AppendToArray),
+        "remove from array by value" => Ok(WorkshopModifyOp::RemoveFromArrayByValue),
+        "remove from array by index" => Ok(WorkshopModifyOp::RemoveFromArrayByIndex),
         other => Err(err(0, format!("unsupported modify operation '{other}'"))),
     }
 }

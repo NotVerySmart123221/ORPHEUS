@@ -136,3 +136,91 @@ rule("Vampiric Damage")
         Some(&WorkshopValue::Number(3.0))
     );
 }
+
+#[test]
+fn arrays_hud_text_and_chase_variables_execute_deterministically() {
+    let source = r#"
+rule("Array Operations")
+{
+    event
+    {
+        Ongoing - Global;
+    }
+    actions
+    {
+        Set Global Variable(A, Empty Array);
+        Modify Global Variable(A, Append To Array, 10);
+        Modify Global Variable(A, Append To Array, 25);
+        Modify Global Variable(A, Append To Array, 5);
+        Set Global Variable(B, Filtered Array(Global.A, Current Array Element >= 10));
+        Set Global Variable(C, Count Of(Global.B));
+        Set Global Variable(D, Value In Array(Global.B, 1));
+        Set Global Variable(E, First Of(Global.B));
+        Set Global Variable(F, Last Of(Global.B));
+        Set Global Variable(G, Array Contains(Global.B, 25));
+        Modify Global Variable(B, Remove From Array By Value, 10);
+        Set Global Variable(H, Count Of(Global.B));
+    }
+}
+
+rule("HUD Text Lifecycle")
+{
+    event
+    {
+        Ongoing - Global;
+    }
+    actions
+    {
+        Create HUD Text(Null, "Score", "Round 1", Global.C, Left, 0);
+        Set Global Variable(T, Last Text ID);
+    }
+}
+
+rule("Chase Over Time And Rate")
+{
+    event
+    {
+        Ongoing - Global;
+    }
+    actions
+    {
+        Set Global Variable(X, 0);
+        Chase Global Variable Over Time(X, 100, 1.0);
+        Set Global Variable(Y, 0);
+        Chase Global Variable At Rate(Y, 10, 20);
+    }
+}
+"#;
+    let program = parse_workshop(source).expect("parse arrays/hud/chase");
+    let mut vm = WorkshopVm::new(program);
+    let snap = WorkshopWorldSnapshot {
+        tick: 1,
+        players: Vec::new(),
+    };
+    let effects = vm.step_tick(&snap);
+    assert_eq!(vm.global_var("C"), Some(&WorkshopValue::Number(2.0)));
+    assert_eq!(vm.global_var("D"), Some(&WorkshopValue::Number(25.0)));
+    assert_eq!(vm.global_var("E"), Some(&WorkshopValue::Number(10.0)));
+    assert_eq!(vm.global_var("F"), Some(&WorkshopValue::Number(25.0)));
+    assert_eq!(vm.global_var("G"), Some(&WorkshopValue::Bool(true)));
+    assert_eq!(vm.global_var("H"), Some(&WorkshopValue::Number(1.0)));
+    assert_eq!(vm.global_var("T"), Some(&WorkshopValue::Number(1.0)));
+    assert_eq!(vm.hud_texts().len(), 1);
+    assert!(effects
+        .iter()
+        .any(|e| matches!(e, WorkshopEffect::CreateHudText { hud } if hud.id == 1 && hud.header == "Score")));
+    assert_eq!(vm.status().active_hud_texts, 1);
+    assert_eq!(vm.status().active_chases, 2);
+
+    // Advance 63 ticks (~1.008s at 62.5 Hz): both X (100 over 1.0s) and Y (10 at 20/s) reach destination.
+    for tick in 2..=65 {
+        let s = WorkshopWorldSnapshot {
+            tick,
+            players: Vec::new(),
+        };
+        let _ = vm.step_tick(&s);
+    }
+    assert_eq!(vm.global_var("X"), Some(&WorkshopValue::Number(100.0)));
+    assert_eq!(vm.global_var("Y"), Some(&WorkshopValue::Number(10.0)));
+    assert_eq!(vm.status().active_chases, 0);
+}

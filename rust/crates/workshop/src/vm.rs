@@ -15,6 +15,8 @@ use crate::ast::{
 
 const TICKS_PER_SECOND: f64 = 62.5;
 const MAX_ACTIONS_PER_STEP: usize = 256;
+const MAX_ARRAY_LEN: usize = 256;
+const MAX_HUD_TEXTS: usize = 128;
 
 /// Runtime value stored in OW1 Workshop global/player variables and expression stacks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,6 +27,7 @@ pub enum WorkshopValue {
     Vector([f64; 3]),
     Entity(u32),
     String(String),
+    Array(Vec<WorkshopValue>),
 }
 
 impl WorkshopValue {
@@ -36,6 +39,7 @@ impl WorkshopValue {
             Self::Vector(v) => v[0] != 0.0 || v[1] != 0.0 || v[2] != 0.0,
             Self::Entity(e) => *e != 0,
             Self::String(s) => !s.is_empty(),
+            Self::Array(items) => !items.is_empty(),
         }
     }
 
@@ -61,6 +65,14 @@ impl WorkshopValue {
         }
     }
 
+    pub fn as_array(&self) -> Vec<WorkshopValue> {
+        match self {
+            Self::Array(items) => items.clone(),
+            Self::Null => Vec::new(),
+            other => vec![other.clone()],
+        }
+    }
+
     pub fn as_display_string(&self) -> String {
         match self {
             Self::Null => String::from("Null"),
@@ -75,6 +87,11 @@ impl WorkshopValue {
             Self::Vector(v) => format!("({:.2}, {:.2}, {:.2})", v[0], v[1], v[2]),
             Self::Entity(e) => format!("Entity(0x{e:08X})"),
             Self::String(s) => s.clone(),
+            Self::Array(items) => {
+                let rendered: Vec<String> =
+                    items.iter().map(WorkshopValue::as_display_string).collect();
+                format!("[{}]", rendered.join(", "))
+            }
         }
     }
 }
@@ -178,6 +195,31 @@ pub enum WorkshopEffect {
         audience: Option<u32>,
         text: String,
     },
+    CreateHudText {
+        hud: WorkshopHudText,
+    },
+    DestroyHudText {
+        id: u32,
+    },
+    DestroyAllHudText,
+}
+
+/// Active Workshop HUD Text entry created via `Create HUD Text`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkshopHudText {
+    pub id: u32,
+    pub audience: Option<u32>,
+    pub header: String,
+    pub subheader: String,
+    pub text: String,
+    pub location: String,
+    pub sort_order: f64,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveChase {
+    destination: f64,
+    rate_per_sec: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -200,6 +242,8 @@ pub struct WorkshopStatus {
     pub active_rules: usize,
     pub global_variables: BTreeMap<String, String>,
     pub pending_waits: usize,
+    pub active_hud_texts: usize,
+    pub active_chases: usize,
 }
 
 /// Per-room deterministic Layer 2 OW1 Workshop virtual machine.
@@ -211,6 +255,11 @@ pub struct WorkshopVm {
     /// Edge-triggered condition memory for `Ongoing - Global` / `Ongoing - Each Player` rules.
     ongoing_latched: HashMap<(usize, u32), bool>,
     suspended: Vec<SuspendedRule>,
+    hud_texts: BTreeMap<u32, WorkshopHudText>,
+    next_hud_id: u32,
+    last_text_id: u32,
+    global_chases: BTreeMap<String, ActiveChase>,
+    player_chases: HashMap<(u32, String), ActiveChase>,
 }
 
 impl WorkshopVm {
@@ -221,6 +270,11 @@ impl WorkshopVm {
             player_vars: HashMap::new(),
             ongoing_latched: HashMap::new(),
             suspended: Vec::new(),
+            hud_texts: BTreeMap::new(),
+            next_hud_id: 1,
+            last_text_id: 0,
+            global_chases: BTreeMap::new(),
+            player_chases: HashMap::new(),
         }
     }
 
@@ -238,6 +292,14 @@ impl WorkshopVm {
             .and_then(|map| map.get(&name.to_ascii_lowercase()))
     }
 
+    pub fn hud_texts(&self) -> &BTreeMap<u32, WorkshopHudText> {
+        &self.hud_texts
+    }
+
+    pub fn last_text_id(&self) -> u32 {
+        self.last_text_id
+    }
+
     pub fn status(&self) -> WorkshopStatus {
         WorkshopStatus {
             rule_count: self.program.rules.len(),
@@ -248,11 +310,56 @@ impl WorkshopVm {
                 .map(|(k, v)| (k.clone(), v.as_display_string()))
                 .collect(),
             pending_waits: self.suspended.len(),
+            active_hud_texts: self.hud_texts.len(),
+            active_chases: self.global_chases.len() + self.player_chases.len(),
         }
     }
 
-    /// Advance all `Wait` timers and evaluate `Ongoing - Global` & `Ongoing - Each Player` rules.
+    fn advance_chases(&mut self) {
+        let dt = 1.0 / TICKS_PER_SECOND;
+        let mut finished_globals = Vec::new();
+        for (name, chase) in &self.global_chases {
+            let cur = self
+                .global_vars
+                .get(name)
+                .map(WorkshopValue::as_f64)
+                .unwrap_or(0.0);
+            let next = step_chase(cur, chase.destination, chase.rate_per_sec * dt);
+            self.global_vars
+                .insert(name.clone(), WorkshopValue::Number(next));
+            if (next - chase.destination).abs() < 1e-6 {
+                finished_globals.push(name.clone());
+            }
+        }
+        for name in finished_globals {
+            self.global_chases.remove(&name);
+        }
+
+        let mut finished_players = Vec::new();
+        for ((entity, name), chase) in &self.player_chases {
+            let cur = self
+                .player_vars
+                .get(entity)
+                .and_then(|m| m.get(name))
+                .map(WorkshopValue::as_f64)
+                .unwrap_or(0.0);
+            let next = step_chase(cur, chase.destination, chase.rate_per_sec * dt);
+            self.player_vars
+                .entry(*entity)
+                .or_default()
+                .insert(name.clone(), WorkshopValue::Number(next));
+            if (next - chase.destination).abs() < 1e-6 {
+                finished_players.push((*entity, name.clone()));
+            }
+        }
+        for key in finished_players {
+            self.player_chases.remove(&key);
+        }
+    }
+
+    /// Advance chases, `Wait` timers, and evaluate `Ongoing - Global` & `Ongoing - Each Player` rules.
     pub fn step_tick(&mut self, world: &WorkshopWorldSnapshot) -> Vec<WorkshopEffect> {
+        self.advance_chases();
         let mut effects = Vec::new();
         let mut remaining_budget = MAX_ACTIONS_PER_STEP;
 
@@ -270,6 +377,8 @@ impl WorkshopVm {
                 victim: task.victim,
                 healer: task.healer,
                 damage: task.damage,
+                current_array_element: None,
+                current_array_index: None,
             };
             if task.behavior == WorkshopWaitBehavior::AbortWhenFalse
                 && !self.conditions_met(&rule, &ctx)
@@ -307,6 +416,8 @@ impl WorkshopVm {
                         victim: None,
                         healer: None,
                         damage: 0.0,
+                        current_array_element: None,
+                        current_array_index: None,
                     };
                     let met = self.conditions_met(rule, &ctx);
                     let prev = self
@@ -339,6 +450,8 @@ impl WorkshopVm {
                             victim: None,
                             healer: None,
                             damage: 0.0,
+                            current_array_element: None,
+                            current_array_index: None,
                         };
                         let met = self.conditions_met(rule, &ctx);
                         let prev = self
@@ -393,6 +506,8 @@ impl WorkshopVm {
                 victim: event.victim,
                 healer: event.healer,
                 damage: event.damage,
+                current_array_element: None,
+                current_array_index: None,
             };
             if self.conditions_met(rule, &ctx) {
                 let mut new_waits = Vec::new();
@@ -639,6 +754,99 @@ impl WorkshopVm {
                     });
                     break;
                 }
+                WorkshopAction::CreateHudText {
+                    visible_to,
+                    header,
+                    subheader,
+                    text,
+                    location,
+                    sort_order,
+                } => {
+                    if self.hud_texts.len() < MAX_HUD_TEXTS {
+                        let id = self.next_hud_id;
+                        self.next_hud_id = self.next_hud_id.saturating_add(1);
+                        self.last_text_id = id;
+                        let hud = WorkshopHudText {
+                            id,
+                            audience: self.eval_expr(visible_to, ctx).as_entity(),
+                            header: self.eval_expr(header, ctx).as_display_string(),
+                            subheader: self.eval_expr(subheader, ctx).as_display_string(),
+                            text: self.eval_expr(text, ctx).as_display_string(),
+                            location: location.clone(),
+                            sort_order: self.eval_expr(sort_order, ctx).as_f64(),
+                        };
+                        self.hud_texts.insert(id, hud.clone());
+                        effects.push(WorkshopEffect::CreateHudText { hud });
+                    }
+                }
+                WorkshopAction::DestroyHudText { id } => {
+                    let target_id = self.eval_expr(id, ctx).as_f64().round().max(0.0) as u32;
+                    if self.hud_texts.remove(&target_id).is_some() {
+                        effects.push(WorkshopEffect::DestroyHudText { id: target_id });
+                    }
+                }
+                WorkshopAction::DestroyAllHudText => {
+                    self.hud_texts.clear();
+                    effects.push(WorkshopEffect::DestroyAllHudText);
+                }
+                WorkshopAction::ChaseGlobalVariable {
+                    name,
+                    destination,
+                    rate_or_duration,
+                    over_time,
+                } => {
+                    let key = name.to_ascii_lowercase();
+                    let cur = self
+                        .global_vars
+                        .get(&key)
+                        .map(WorkshopValue::as_f64)
+                        .unwrap_or(0.0);
+                    let dest = self.eval_expr(destination, ctx).as_f64();
+                    let param = self.eval_expr(rate_or_duration, ctx).as_f64().abs();
+                    if let Some(chase) = make_chase(cur, dest, param, *over_time) {
+                        self.global_chases.insert(key, chase);
+                    } else {
+                        self.global_chases.remove(&key);
+                        self.global_vars.insert(key, WorkshopValue::Number(dest));
+                    }
+                }
+                WorkshopAction::StopChasingGlobalVariable { name } => {
+                    self.global_chases.remove(&name.to_ascii_lowercase());
+                }
+                WorkshopAction::ChasePlayerVariable {
+                    target,
+                    name,
+                    destination,
+                    rate_or_duration,
+                    over_time,
+                } => {
+                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                        let key = name.to_ascii_lowercase();
+                        let cur = self
+                            .player_vars
+                            .get(&entity)
+                            .and_then(|m| m.get(&key))
+                            .map(WorkshopValue::as_f64)
+                            .unwrap_or(0.0);
+                        let dest = self.eval_expr(destination, ctx).as_f64();
+                        let param = self.eval_expr(rate_or_duration, ctx).as_f64().abs();
+                        if let Some(chase) = make_chase(cur, dest, param, *over_time) {
+                            self.player_chases.insert((entity, key), chase);
+                        } else {
+                            self.player_chases.remove(&(entity, key.clone()));
+                            self.player_vars
+                                .entry(entity)
+                                .or_default()
+                                .insert(key, WorkshopValue::Number(dest));
+                        }
+                    }
+                }
+                WorkshopAction::StopChasingPlayerVariable { target, name } => {
+                    if let Some(entity) = self.eval_expr(target, ctx).as_entity() {
+                        self.player_chases
+                            .remove(&(entity, name.to_ascii_lowercase()));
+                    }
+                }
             }
         }
     }
@@ -664,6 +872,15 @@ impl WorkshopVm {
                 .healer
                 .map_or(WorkshopValue::Null, WorkshopValue::Entity),
             WorkshopExpr::EventDamage => WorkshopValue::Number(ctx.damage),
+            WorkshopExpr::EmptyArray => WorkshopValue::Array(Vec::new()),
+            WorkshopExpr::CurrentArrayElement => ctx
+                .current_array_element
+                .cloned()
+                .unwrap_or(WorkshopValue::Null),
+            WorkshopExpr::CurrentArrayIndex => {
+                WorkshopValue::Number(ctx.current_array_index.unwrap_or(0) as f64)
+            }
+            WorkshopExpr::LastTextId => WorkshopValue::Number(f64::from(self.last_text_id)),
             WorkshopExpr::GlobalVar(name) => self
                 .global_vars
                 .get(&name.to_ascii_lowercase())
@@ -832,6 +1049,100 @@ impl WorkshopVm {
             "backward" => WorkshopValue::Vector([0.0, 0.0, -1.0]),
             "left" => WorkshopValue::Vector([1.0, 0.0, 0.0]),
             "right" => WorkshopValue::Vector([-1.0, 0.0, 0.0]),
+            "empty array" => WorkshopValue::Array(Vec::new()),
+            "array" => WorkshopValue::Array(
+                args.iter()
+                    .take(MAX_ARRAY_LEN)
+                    .map(|e| self.eval_expr(e, ctx))
+                    .collect(),
+            ),
+            "append to array" => {
+                let mut arr = args
+                    .first()
+                    .map(|e| self.eval_expr(e, ctx).as_array())
+                    .unwrap_or_default();
+                if let Some(val_expr) = args.get(1) {
+                    if arr.len() < MAX_ARRAY_LEN {
+                        arr.push(self.eval_expr(val_expr, ctx));
+                    }
+                }
+                WorkshopValue::Array(arr)
+            }
+            "remove from array" => {
+                let mut arr = args
+                    .first()
+                    .map(|e| self.eval_expr(e, ctx).as_array())
+                    .unwrap_or_default();
+                if let Some(val_expr) = args.get(1) {
+                    let needle = self.eval_expr(val_expr, ctx);
+                    arr.retain(|item| !values_equal(item, &needle));
+                }
+                WorkshopValue::Array(arr)
+            }
+            "filtered array" => {
+                let arr = args
+                    .first()
+                    .map(|e| self.eval_expr(e, ctx).as_array())
+                    .unwrap_or_default();
+                let Some(cond_expr) = args.get(1) else {
+                    return WorkshopValue::Array(arr);
+                };
+                let mut filtered = Vec::new();
+                for (index, item) in arr.into_iter().enumerate() {
+                    let elem_ctx = EvalContext {
+                        current_array_element: Some(&item),
+                        current_array_index: Some(index),
+                        ..*ctx
+                    };
+                    if self.eval_expr(cond_expr, &elem_ctx).as_bool() {
+                        filtered.push(item);
+                    }
+                }
+                WorkshopValue::Array(filtered)
+            }
+            "count of" => {
+                let len = args
+                    .first()
+                    .map(|e| self.eval_expr(e, ctx).as_array().len())
+                    .unwrap_or(0);
+                WorkshopValue::Number(len as f64)
+            }
+            "value in array" => {
+                let arr = args
+                    .first()
+                    .map(|e| self.eval_expr(e, ctx).as_array())
+                    .unwrap_or_default();
+                let idx = args
+                    .get(1)
+                    .map(|e| self.eval_expr(e, ctx).as_f64().floor())
+                    .unwrap_or(-1.0);
+                if idx >= 0.0 && (idx as usize) < arr.len() {
+                    arr[idx as usize].clone()
+                } else {
+                    WorkshopValue::Null
+                }
+            }
+            "first of" => args
+                .first()
+                .map(|e| self.eval_expr(e, ctx).as_array())
+                .and_then(|arr| arr.into_iter().next())
+                .unwrap_or(WorkshopValue::Null),
+            "last of" => args
+                .first()
+                .map(|e| self.eval_expr(e, ctx).as_array())
+                .and_then(|arr| arr.into_iter().last())
+                .unwrap_or(WorkshopValue::Null),
+            "array contains" => {
+                let arr = args
+                    .first()
+                    .map(|e| self.eval_expr(e, ctx).as_array())
+                    .unwrap_or_default();
+                let found = args.get(1).is_some_and(|e| {
+                    let needle = self.eval_expr(e, ctx);
+                    arr.iter().any(|item| values_equal(item, &needle))
+                });
+                WorkshopValue::Bool(found)
+            }
             _ => WorkshopValue::Null,
         }
     }
@@ -852,6 +1163,35 @@ struct EvalContext<'a> {
     victim: Option<u32>,
     healer: Option<u32>,
     damage: f64,
+    current_array_element: Option<&'a WorkshopValue>,
+    current_array_index: Option<usize>,
+}
+
+fn make_chase(cur: f64, dest: f64, param: f64, over_time: bool) -> Option<ActiveChase> {
+    if !cur.is_finite() || !dest.is_finite() || !param.is_finite() {
+        return None;
+    }
+    let rate_per_sec = if over_time {
+        if param <= 1e-6 {
+            return None;
+        }
+        (dest - cur).abs() / param
+    } else {
+        param
+    };
+    Some(ActiveChase {
+        destination: dest,
+        rate_per_sec,
+    })
+}
+
+fn step_chase(cur: f64, dest: f64, max_step: f64) -> f64 {
+    let diff = dest - cur;
+    if diff.abs() <= max_step {
+        dest
+    } else {
+        cur + diff.signum() * max_step
+    }
 }
 
 fn player_matches_filter(player: &WorkshopPlayerState, rule: &WorkshopRule) -> bool {
@@ -885,6 +1225,29 @@ fn apply_modify_op(
     op: WorkshopModifyOp,
     rhs: &WorkshopValue,
 ) -> WorkshopValue {
+    match op {
+        WorkshopModifyOp::AppendToArray => {
+            let mut arr = cur.as_array();
+            if arr.len() < MAX_ARRAY_LEN {
+                arr.push(rhs.clone());
+            }
+            return WorkshopValue::Array(arr);
+        }
+        WorkshopModifyOp::RemoveFromArrayByValue => {
+            let mut arr = cur.as_array();
+            arr.retain(|item| !values_equal(item, rhs));
+            return WorkshopValue::Array(arr);
+        }
+        WorkshopModifyOp::RemoveFromArrayByIndex => {
+            let mut arr = cur.as_array();
+            let idx = rhs.as_f64().floor();
+            if idx >= 0.0 && (idx as usize) < arr.len() {
+                arr.remove(idx as usize);
+            }
+            return WorkshopValue::Array(arr);
+        }
+        _ => {}
+    }
     let a = cur.as_f64();
     let b = rhs.as_f64();
     let res = match op {
@@ -900,6 +1263,9 @@ fn apply_modify_op(
         }
         WorkshopModifyOp::Min => a.min(b),
         WorkshopModifyOp::Max => a.max(b),
+        WorkshopModifyOp::AppendToArray
+        | WorkshopModifyOp::RemoveFromArrayByValue
+        | WorkshopModifyOp::RemoveFromArrayByIndex => unreachable!(),
     };
     WorkshopValue::Number(res)
 }

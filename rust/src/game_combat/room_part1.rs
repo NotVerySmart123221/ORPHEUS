@@ -654,6 +654,7 @@ impl RoomSimulation {
             environment: Default::default(),
             ability_rules: crate::hero_ability_rules::HeroAbilityRules::default_shared(),
             game_params: Arc::default(),
+            skin_resolver: Arc::default(),
             health_events: health_events::RoomHealthEvents::default(),
             player_generations: HashMap::new(),
             latest_wire_generations: HashMap::new(),

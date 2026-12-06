@@ -17,6 +17,6 @@ pub use ast::{
 };
 pub use parser::{WorkshopParseError, parse_workshop};
 pub use vm::{
-    WorkshopEffect, WorkshopEvent, WorkshopPlayerState, WorkshopStatus, WorkshopValue, WorkshopVm,
-    WorkshopWorldSnapshot, workshop_button_mask,
+    WorkshopEffect, WorkshopEvent, WorkshopHudText, WorkshopPlayerState, WorkshopStatus,
+    WorkshopValue, WorkshopVm, WorkshopWorldSnapshot, workshop_button_mask,
 };

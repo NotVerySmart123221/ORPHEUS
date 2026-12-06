@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub use orpheus_bnet::{bnet_protocol, bnet_rpc, bnet_service, bnet_session_key};
-pub use orpheus_content::{catalog, game_heroes};
+pub use orpheus_content::{catalog, game_heroes, skin_resolver};
 pub use orpheus_core::service_tcp;
 pub use orpheus_lobby::{
     accounts, battle_tag_query, collection, lobby_arcade, lobby_celebrations, lobby_chat,

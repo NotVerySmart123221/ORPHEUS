@@ -73,6 +73,9 @@ pub enum WorkshopModifyOp {
     Divide,
     Min,
     Max,
+    AppendToArray,
+    RemoveFromArrayByValue,
+    RemoveFromArrayByIndex,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -94,6 +97,10 @@ pub enum WorkshopExpr {
     Victim,
     Healer,
     EventDamage,
+    EmptyArray,
+    CurrentArrayElement,
+    CurrentArrayIndex,
+    LastTextId,
     GlobalVar(String),
     PlayerVar {
         target: Box<WorkshopExpr>,
@@ -205,5 +212,37 @@ pub enum WorkshopAction {
     Wait {
         seconds: WorkshopExpr,
         behavior: WorkshopWaitBehavior,
+    },
+    CreateHudText {
+        visible_to: WorkshopExpr,
+        header: WorkshopExpr,
+        subheader: WorkshopExpr,
+        text: WorkshopExpr,
+        location: String,
+        sort_order: WorkshopExpr,
+    },
+    DestroyHudText {
+        id: WorkshopExpr,
+    },
+    DestroyAllHudText,
+    ChaseGlobalVariable {
+        name: String,
+        destination: WorkshopExpr,
+        rate_or_duration: WorkshopExpr,
+        over_time: bool,
+    },
+    StopChasingGlobalVariable {
+        name: String,
+    },
+    ChasePlayerVariable {
+        target: WorkshopExpr,
+        name: String,
+        destination: WorkshopExpr,
+        rate_or_duration: WorkshopExpr,
+        over_time: bool,
+    },
+    StopChasingPlayerVariable {
+        target: WorkshopExpr,
+        name: String,
     },
 }

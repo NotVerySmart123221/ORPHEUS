@@ -18,6 +18,10 @@ impl RoomSimulation {
         self.game_params = params;
     }
 
+    pub(crate) fn set_skin_resolver(&mut self, resolver: Arc<crate::skin_resolver::SkinResolver>) {
+        self.skin_resolver = resolver;
+    }
+
     /// Synchronize all 4 combat actor families (`Player`, `StockBot`, `EncounterEnemy`,
     /// `Deployable`) into unified `bevy_ecs` `CombatActorSummary` components in `self.world`
     /// and return them via a single ECS query.

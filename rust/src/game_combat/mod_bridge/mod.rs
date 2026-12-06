@@ -807,12 +807,6 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) -> Vec<String> {
-        let Some((gen_id, _)) = self.sync_room_vm_generation() else {
-            return Vec::new();
-        };
-        if self.hook_silenced("on_chat") {
-            return Vec::new();
-        }
         let sender_entity = sender_owner
             .and_then(|owner| self.players_by_owner.get(&owner).map(|h| h.id.entity))
             .or_else(|| {
@@ -824,6 +818,42 @@ impl RoomSimulation {
                 })
             })
             .or_else(|| self.players_by_wire.keys().next().copied());
+
+        // Built-in `!skin <名称或GUID>` chat command backed by 104319 `SkinResolver`.
+        if let Some(query) = text
+            .trim()
+            .strip_prefix("!skin ")
+            .or_else(|| text.trim().strip_prefix("!SKIN "))
+        {
+            if let Some(entity) = sender_entity {
+                if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
+                    if let Some((owner, hero_guid)) = self
+                        .world
+                        .get::<PlayerBodyState>(ecs_entity)
+                        .map(|s| (s.owner, s.hero))
+                    {
+                        if let Some(guid) =
+                            self.skin_resolver.resolve_for_hero_guid(query, hero_guid)
+                        {
+                            let entry = self.mod_state.skin_overrides.entry(owner).or_default();
+                            entry.skin_guid = Some(guid);
+                            let snapshot = *entry;
+                            self.mod_state
+                                .pending_skin_updates
+                                .insert(owner, Some(snapshot));
+                            return vec![format!("[skin] applied 0x{guid:016X} for '{query}'")];
+                        }
+                    }
+                }
+            }
+        }
+
+        let Some((gen_id, _)) = self.sync_room_vm_generation() else {
+            return Vec::new();
+        };
+        if self.hook_silenced("on_chat") {
+            return Vec::new();
+        }
         let (ctx, world_view) = self.build_mod_context_and_world(tick, now, sender_entity);
         let outcome = self.with_room_script(|script, _| {
             script.on_chat_with_world(&ctx, sender_name, text, &world_view)

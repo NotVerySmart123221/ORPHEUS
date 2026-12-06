@@ -287,7 +287,10 @@ impl RoomSimulation {
                 }
                 WorkshopEffect::Respawn { .. }
                 | WorkshopEffect::SetStatus { .. }
-                | WorkshopEffect::ClearStatus { .. } => {}
+                | WorkshopEffect::ClearStatus { .. }
+                | WorkshopEffect::CreateHudText { .. }
+                | WorkshopEffect::DestroyHudText { .. }
+                | WorkshopEffect::DestroyAllHudText => {}
             }
         }
     }

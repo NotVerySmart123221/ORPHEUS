@@ -7,6 +7,7 @@ pub mod career;
 pub mod catalog;
 pub mod game_heroes;
 pub mod game_progression;
+pub mod skin_resolver;
 
 pub const JUNKENSTEIN_MAP: u64 = 0x0800_0000_0000_06c9;
 pub const JUNKENSTEIN_REVENGE: u64 = 0x0230_0000_0000_0003;

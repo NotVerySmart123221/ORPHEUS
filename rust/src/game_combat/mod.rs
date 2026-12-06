@@ -499,6 +499,7 @@ pub(crate) struct RoomSimulation {
     environment: crate::map_environment::MapEnvironment,
     ability_rules: Arc<crate::hero_ability_rules::HeroAbilityRules>,
     game_params: Arc<crate::game_params::GameParamsCatalog>,
+    skin_resolver: Arc<crate::skin_resolver::SkinResolver>,
     health_events: health_events::RoomHealthEvents,
     // Generation maps live for the room's lifetime so reconnects cannot reset history.
     player_generations: HashMap<u32, u64>,

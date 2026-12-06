@@ -402,19 +402,20 @@ impl RoomSimulation {
                     }
                 }
                 ModAction::SetSkin { entity, skin } => {
-                    let resolved_guid = match skin {
-                        ModSkinTarget::Guid(g) => g,
-                        ModSkinTarget::Name(ref name) if name.eq_ignore_ascii_case("default") => 0,
-                        ModSkinTarget::Name(ref name) => {
-                            crate::accounts::parse_guid(name).unwrap_or(0)
-                        }
-                    };
                     if let Some(ecs_entity) = self.resolve_mod_player_ecs(entity) {
-                        if let Some(owner) = self
+                        if let Some((owner, hero_guid)) = self
                             .world
                             .get::<PlayerBodyState>(ecs_entity)
-                            .map(|s| s.owner)
+                            .map(|s| (s.owner, s.hero))
                         {
+                            let resolved_guid = match skin {
+                                ModSkinTarget::Guid(g) => g,
+                                ModSkinTarget::Name(ref name) => self
+                                    .skin_resolver
+                                    .resolve_for_hero_guid(name, hero_guid)
+                                    .or_else(|| crate::accounts::parse_guid(name))
+                                    .unwrap_or(0),
+                            };
                             let entry = self.mod_state.skin_overrides.entry(owner).or_default();
                             entry.skin_guid = Some(resolved_guid);
                             let snapshot = *entry;
