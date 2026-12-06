@@ -585,11 +585,6 @@ impl PreparedScene {
         self.simulation.encounter_spawn_search_keys()
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_test_gate_capacity(&mut self, capacity: f64) {
-        self.set_gate_capacity(capacity).unwrap();
-    }
-
     pub(super) fn set_gate_capacity(&mut self, capacity: f64) -> io::Result<()> {
         self.simulation.set_gate_capacity(capacity)
     }
@@ -643,11 +638,6 @@ impl PreparedScene {
         delivered: &std::collections::BTreeMap<u16, u16>,
     ) -> io::Result<Option<(std::collections::BTreeMap<u16, u16>, BitWriter)>> {
         self.simulation.encounter_phase_wire(delivered)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn encounter_active(&self) -> bool {
-        self.simulation.encounter_active()
     }
 
     #[cfg(test)]

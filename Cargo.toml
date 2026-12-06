@@ -206,9 +206,6 @@ codegen-units = 256
 incremental = true
 debug = false
 
-[profile.playtest.package.orpheus-statescript]
-opt-level = 0
-
 [profile.gametest]
 inherits = "release"
 opt-level = 3
@@ -216,6 +213,3 @@ codegen-units = 256
 incremental = true
 debug = false
 debug-assertions = true
-
-[profile.gametest.package.orpheus-statescript]
-opt-level = 0

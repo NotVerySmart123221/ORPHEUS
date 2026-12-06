@@ -1677,24 +1677,6 @@ fn corpse_health_is_available_after_live_target_selection_excludes_it() {
     assert!(!room.body_healths().unwrap().contains_key(&victim));
 }
 
-#[test]
-#[ignore = "requires separately prepared 104319 Junkenstein runtime"]
-fn normal_waves_destroy_gate_with_invulnerable_cassidy() {
-    junkenstein::verify_natural_ending(junkenstein::NormalEnding::EarlyDefeat);
-}
-
-#[test]
-#[ignore = "requires separately prepared 104319 Junkenstein runtime"]
-fn normal_late_waves_destroy_gate_after_all_boss_intros() {
-    junkenstein::verify_natural_ending(junkenstein::NormalEnding::LateDefeat);
-}
-
-#[test]
-#[ignore = "requires separately prepared 104319 Junkenstein runtime"]
-fn normal_deadeye_clears_natural_bosses_and_reaches_allied_victory() {
-    junkenstein::verify_natural_ending(junkenstein::NormalEnding::DeadeyeVictory);
-}
-
 mod aim_samples;
 mod encounter_ecs;
 mod faulted_owner_vitals;
