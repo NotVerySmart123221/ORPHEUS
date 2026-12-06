@@ -695,9 +695,9 @@ impl<'a> View<'a> {
                 // DragonML GuidSerializer outputs standard UUID string in <Guid>...</Guid>
                 // inside teUUID, matching StuXml's value() on GuidSerializer.
                 if bytes.len() == 16 {
-                    let a = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-                    let b = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
-                    let c = u16::from_le_bytes(bytes[6..8].try_into().unwrap());
+                    let a = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                    let b = u16::from_le_bytes([bytes[4], bytes[5]]);
+                    let c = u16::from_le_bytes([bytes[6], bytes[7]]);
                     let uuid = format!(
                         "{a:08x}-{b:04x}-{c:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
                         bytes[8],

@@ -119,8 +119,7 @@ impl<'a> Parser<'a> {
         }
         self.pos += 1;
         let mut out = String::new();
-        while !self.eof() {
-            let ch = self.rest().chars().next().unwrap();
+        while let Some(ch) = self.rest().chars().next() {
             self.pos += ch.len_utf8();
             match ch {
                 '"' => return Ok(out),
@@ -194,13 +193,16 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         let mut depth = 1usize;
         let mut in_string = false;
-        while !self.eof() && depth > 0 {
-            let ch = self.rest().chars().next().unwrap();
+        while depth > 0 {
+            let Some(ch) = self.rest().chars().next() else {
+                break;
+            };
             self.pos += ch.len_utf8();
             if in_string {
-                if ch == '\\' && !self.eof() {
-                    let next = self.rest().chars().next().unwrap();
-                    self.pos += next.len_utf8();
+                if ch == '\\' {
+                    if let Some(next) = self.rest().chars().next() {
+                        self.pos += next.len_utf8();
+                    }
                 } else if ch == '"' {
                     in_string = false;
                 }
@@ -473,9 +475,9 @@ impl<'a> Parser<'a> {
                     }
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Vector {
-                        x: Box::new(it.next().unwrap()),
-                        y: Box::new(it.next().unwrap()),
-                        z: Box::new(it.next().unwrap()),
+                        x: Box::new(next_arg(&mut it, self.pos)?),
+                        y: Box::new(next_arg(&mut it, self.pos)?),
+                        z: Box::new(next_arg(&mut it, self.pos)?),
                     })
                 }
                 "button" => {
@@ -504,8 +506,8 @@ impl<'a> Parser<'a> {
                         return Err(err(self.pos, "Player Variable expects 2 arguments"));
                     }
                     let mut it = args.into_iter();
-                    let target = it.next().unwrap();
-                    let var = it.next().unwrap();
+                    let target = next_arg(&mut it, self.pos)?;
+                    let var = next_arg(&mut it, self.pos)?;
                     Ok(WorkshopExpr::PlayerVar {
                         target: Box::new(target),
                         name: expr_as_label(&var),
@@ -515,22 +517,25 @@ impl<'a> Parser<'a> {
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Binary {
                         op: WorkshopBinOp::And,
-                        left: Box::new(it.next().unwrap()),
-                        right: Box::new(it.next().unwrap()),
+                        left: Box::new(next_arg(&mut it, self.pos)?),
+                        right: Box::new(next_arg(&mut it, self.pos)?),
                     })
                 }
                 "or" if args.len() == 2 => {
                     let mut it = args.into_iter();
                     Ok(WorkshopExpr::Binary {
                         op: WorkshopBinOp::Or,
-                        left: Box::new(it.next().unwrap()),
-                        right: Box::new(it.next().unwrap()),
+                        left: Box::new(next_arg(&mut it, self.pos)?),
+                        right: Box::new(next_arg(&mut it, self.pos)?),
                     })
                 }
-                "not" if args.len() == 1 => Ok(WorkshopExpr::Unary {
-                    op: WorkshopUnaryOp::Not,
-                    expr: Box::new(args.into_iter().next().unwrap()),
-                }),
+                "not" if args.len() == 1 => {
+                    let mut it = args.into_iter();
+                    Ok(WorkshopExpr::Unary {
+                        op: WorkshopUnaryOp::Not,
+                        expr: Box::new(next_arg(&mut it, self.pos)?),
+                    })
+                }
                 "custom string" | "string" => {
                     let first = args.into_iter().next().unwrap_or(WorkshopExpr::Null);
                     Ok(first)
@@ -762,8 +767,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::SetGlobalVariable {
-                name: expr_as_label(&it.next().unwrap()),
-                value: it.next().unwrap(),
+                name: expr_as_label(&next_arg(&mut it, 0)?),
+                value: next_arg(&mut it, 0)?,
             })
         }
         "modify global variable" => {
@@ -771,9 +776,9 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Modify Global Variable expects 3 arguments"));
             }
             let mut it = args.into_iter();
-            let var_name = expr_as_label(&it.next().unwrap());
-            let op = parse_modify_op(&expr_as_label(&it.next().unwrap()))?;
-            let value = it.next().unwrap();
+            let var_name = expr_as_label(&next_arg(&mut it, 0)?);
+            let op = parse_modify_op(&expr_as_label(&next_arg(&mut it, 0)?))?;
+            let value = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::ModifyGlobalVariable {
                 name: var_name,
                 op,
@@ -786,9 +791,9 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::SetPlayerVariable {
-                target: it.next().unwrap(),
-                name: expr_as_label(&it.next().unwrap()),
-                value: it.next().unwrap(),
+                target: next_arg(&mut it, 0)?,
+                name: expr_as_label(&next_arg(&mut it, 0)?),
+                value: next_arg(&mut it, 0)?,
             })
         }
         "modify player variable" => {
@@ -796,10 +801,10 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Modify Player Variable expects 4 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
-            let var_name = expr_as_label(&it.next().unwrap());
-            let op = parse_modify_op(&expr_as_label(&it.next().unwrap()))?;
-            let value = it.next().unwrap();
+            let target = next_arg(&mut it, 0)?;
+            let var_name = expr_as_label(&next_arg(&mut it, 0)?);
+            let op = parse_modify_op(&expr_as_label(&next_arg(&mut it, 0)?))?;
+            let value = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::ModifyPlayerVariable {
                 target,
                 name: var_name,
@@ -813,8 +818,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::Teleport {
-                target: it.next().unwrap(),
-                position: it.next().unwrap(),
+                target: next_arg(&mut it, 0)?,
+                position: next_arg(&mut it, 0)?,
             })
         }
         "apply impulse" => {
@@ -823,9 +828,9 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::ApplyImpulse {
-                target: it.next().unwrap(),
-                direction: it.next().unwrap(),
-                speed: it.next().unwrap(),
+                target: next_arg(&mut it, 0)?,
+                direction: next_arg(&mut it, 0)?,
+                speed: next_arg(&mut it, 0)?,
             })
         }
         "set gravity" => {
@@ -834,8 +839,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::SetGravity {
-                target: it.next().unwrap(),
-                percent: it.next().unwrap(),
+                target: next_arg(&mut it, 0)?,
+                percent: next_arg(&mut it, 0)?,
             })
         }
         "set move speed" => {
@@ -844,8 +849,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::SetMoveSpeed {
-                target: it.next().unwrap(),
-                percent: it.next().unwrap(),
+                target: next_arg(&mut it, 0)?,
+                percent: next_arg(&mut it, 0)?,
             })
         }
         "damage" => {
@@ -853,9 +858,9 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Damage expects 3 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
-            let damager = it.next().unwrap();
-            let amount = it.next().unwrap();
+            let target = next_arg(&mut it, 0)?;
+            let damager = next_arg(&mut it, 0)?;
+            let amount = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::Damage {
                 target,
                 damager: (!matches!(damager, WorkshopExpr::Null)).then_some(damager),
@@ -867,9 +872,9 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Heal expects 3 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
-            let healer = it.next().unwrap();
-            let amount = it.next().unwrap();
+            let target = next_arg(&mut it, 0)?;
+            let healer = next_arg(&mut it, 0)?;
+            let amount = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::Heal {
                 target,
                 healer: (!matches!(healer, WorkshopExpr::Null)).then_some(healer),
@@ -881,7 +886,7 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Kill expects 1 or 2 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
+            let target = next_arg(&mut it, 0)?;
             let killer = it.next().filter(|expr| !matches!(expr, WorkshopExpr::Null));
             Ok(WorkshopAction::Kill { target, killer })
         }
@@ -897,10 +902,10 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Set Status expects 4 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
-            let _assister = it.next().unwrap();
-            let status = expr_as_label(&it.next().unwrap());
-            let duration = it.next().unwrap();
+            let target = next_arg(&mut it, 0)?;
+            let _assister = next_arg(&mut it, 0)?;
+            let status = expr_as_label(&next_arg(&mut it, 0)?);
+            let duration = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::SetStatus {
                 target,
                 status,
@@ -913,8 +918,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::ClearStatus {
-                target: it.next().unwrap(),
-                status: expr_as_label(&it.next().unwrap()),
+                target: next_arg(&mut it, 0)?,
+                status: expr_as_label(&next_arg(&mut it, 0)?),
             })
         }
         "set ultimate charge" => {
@@ -923,8 +928,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::SetUltimateCharge {
-                target: it.next().unwrap(),
-                percent: it.next().unwrap(),
+                target: next_arg(&mut it, 0)?,
+                percent: next_arg(&mut it, 0)?,
             })
         }
         "small message" => {
@@ -933,8 +938,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::SmallMessage {
-                audience: it.next().unwrap(),
-                text: it.next().unwrap(),
+                audience: next_arg(&mut it, 0)?,
+                text: next_arg(&mut it, 0)?,
             })
         }
         "big message" => {
@@ -943,8 +948,8 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
             }
             let mut it = args.into_iter();
             Ok(WorkshopAction::BigMessage {
-                audience: it.next().unwrap(),
-                text: it.next().unwrap(),
+                audience: next_arg(&mut it, 0)?,
+                text: next_arg(&mut it, 0)?,
             })
         }
         "abort if" => {
@@ -959,7 +964,7 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Wait expects 1 or 2 arguments"));
             }
             let mut it = args.into_iter();
-            let seconds = it.next().unwrap();
+            let seconds = next_arg(&mut it, 0)?;
             let behavior = match it
                 .next()
                 .map(|e| expr_as_label(&e).to_ascii_lowercase())
@@ -976,10 +981,10 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Create HUD Text expects at least 4 arguments"));
             }
             let mut it = args.into_iter();
-            let visible_to = it.next().unwrap();
-            let header = it.next().unwrap();
-            let subheader = it.next().unwrap();
-            let text = it.next().unwrap();
+            let visible_to = next_arg(&mut it, 0)?;
+            let header = next_arg(&mut it, 0)?;
+            let subheader = next_arg(&mut it, 0)?;
+            let text = next_arg(&mut it, 0)?;
             let location = it
                 .next()
                 .map(|e| expr_as_label(&e))
@@ -1007,9 +1012,9 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Chase Global Variable expects at least 3 arguments"));
             }
             let mut it = args.into_iter();
-            let name = expr_as_label(&it.next().unwrap());
-            let destination = it.next().unwrap();
-            let rate_or_duration = it.next().unwrap();
+            let name = expr_as_label(&next_arg(&mut it, 0)?);
+            let destination = next_arg(&mut it, 0)?;
+            let rate_or_duration = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::ChaseGlobalVariable {
                 name,
                 destination,
@@ -1031,10 +1036,10 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Chase Player Variable expects at least 4 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
-            let name = expr_as_label(&it.next().unwrap());
-            let destination = it.next().unwrap();
-            let rate_or_duration = it.next().unwrap();
+            let target = next_arg(&mut it, 0)?;
+            let name = expr_as_label(&next_arg(&mut it, 0)?);
+            let destination = next_arg(&mut it, 0)?;
+            let rate_or_duration = next_arg(&mut it, 0)?;
             Ok(WorkshopAction::ChasePlayerVariable {
                 target,
                 name,
@@ -1048,12 +1053,20 @@ fn parse_action_stmt(stmt: &str) -> Result<WorkshopAction, WorkshopParseError> {
                 return Err(err(0, "Stop Chasing Player Variable expects 2 arguments"));
             }
             let mut it = args.into_iter();
-            let target = it.next().unwrap();
-            let name = expr_as_label(&it.next().unwrap());
+            let target = next_arg(&mut it, 0)?;
+            let name = expr_as_label(&next_arg(&mut it, 0)?);
             Ok(WorkshopAction::StopChasingPlayerVariable { target, name })
         }
         other => Err(err(0, format!("unsupported workshop action '{other}'"))),
     }
+}
+
+fn next_arg(
+    it: &mut std::vec::IntoIter<WorkshopExpr>,
+    pos: usize,
+) -> Result<WorkshopExpr, WorkshopParseError> {
+    it.next()
+        .ok_or_else(|| err(pos, "missing workshop argument"))
 }
 
 fn try_parse_assignment(stmt: &str) -> Result<Option<WorkshopAction>, WorkshopParseError> {

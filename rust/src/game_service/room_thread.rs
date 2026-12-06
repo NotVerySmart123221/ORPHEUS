@@ -174,6 +174,11 @@ impl ResidentRoomHandle {
     pub(super) fn spawn(id: MatchId, room: Room, tables: SharedRouterTables) -> io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let name = format!("orpheus-room-{:08x}", id[0] as u32);
+        orpheus_core::log_debug!(
+            "room",
+            "spawning resident thread {name} match={:016x}",
+            id[0]
+        );
         let handle = thread::Builder::new().name(name).spawn(move || {
             let mut actor = ResidentRoom::new(id, room, tables);
             actor.run(rx);
@@ -292,6 +297,7 @@ impl ResidentRoom {
                 }
             }
         }
+        orpheus_core::log_debug!("room", "exiting resident thread match={:016x}", self.id[0]);
         let _ = self.tables.exited_tx.send(self.id);
     }
 

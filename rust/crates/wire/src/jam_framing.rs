@@ -32,7 +32,7 @@ pub fn send_frame(writer: &mut impl Write, cipher: &mut Jam, payload: &[u8]) -> 
 pub fn parse_announcement(frame: &[u8]) -> io::Result<Vec<u32>> {
     let truncated = || io::Error::new(io::ErrorKind::UnexpectedEof, "truncated JAM announcement");
     let count = frame.get(2..6).ok_or_else(truncated)?;
-    let count = u32::from_le_bytes(count.try_into().unwrap()) as usize;
+    let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
     let groups = &frame[6..];
     if count > groups.len() / 4 {
         return Err(truncated());
@@ -40,7 +40,7 @@ pub fn parse_announcement(frame: &[u8]) -> io::Result<Vec<u32>> {
     Ok(groups
         .chunks_exact(4)
         .take(count)
-        .map(|group| u32::from_le_bytes(group.try_into().unwrap()))
+        .map(|group| u32::from_le_bytes([group[0], group[1], group[2], group[3]]))
         .collect())
 }
 

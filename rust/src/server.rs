@@ -290,8 +290,9 @@ impl Server {
             let source = fs::read_to_string(path)?;
             let program = orpheus_workshop::parse_workshop(&source)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            eprintln!(
-                "[workshop] loaded {} ({} rules)",
+            orpheus_core::log_info!(
+                "workshop",
+                "loaded {} ({} rules)",
                 path.display(),
                 program.rules.len()
             );
@@ -310,8 +311,9 @@ impl Server {
             } else {
                 let host = crate::mod_script::ModHost::from_files(&mod_paths)?;
                 let status = host.status(false);
-                eprintln!(
-                    "[mod] loaded {} ({} script(s), abi v{}, gen {}, sha256 {})",
+                orpheus_core::log_info!(
+                    "mod",
+                    "loaded {} ({} script(s), abi v{}, gen {}, sha256 {})",
                     status.name,
                     host.len(),
                     status.abi_version,
@@ -712,7 +714,7 @@ impl<'a> LoginLease<'a> {
             outgoing,
         };
         {
-            let mut active = lobby.active.lock().expect("lobby accounts");
+            let mut active = lobby.active.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(previous) = active.insert(account.account_lo, peer) {
                 previous.replaced.store(true, Ordering::Release);
             }
@@ -722,7 +724,7 @@ impl<'a> LoginLease<'a> {
         lobby
             .custom_rooms
             .lock()
-            .expect("custom rooms")
+            .unwrap_or_else(|e| e.into_inner())
             .register(RoomPeer {
                 login: PreparedLogin {
                     account: Arc::clone(account),
@@ -758,7 +760,7 @@ impl<'a> LoginLease<'a> {
 
     fn set_seat(&mut self, seat: Option<LobbySeat>) {
         self.seat = seat;
-        let mut active = self.lobby.active.lock().expect("lobby accounts");
+        let mut active = self.lobby.active.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(peer) = active
             .get_mut(&self.account.account_lo)
             .filter(|peer| Arc::ptr_eq(&peer.replaced, &self.replaced))
@@ -785,7 +787,7 @@ impl<'a> LoginLease<'a> {
                 if let Ok(replies) = self.lobby.game.drain_mod_chat(seat.handoff.match_id) {
                     if !replies.is_empty() {
                         let ch_fields = self.channel();
-                        let active = self.lobby.active.lock().expect("lobby accounts");
+                        let active = self.lobby.active.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(sender) = active.get(&self.account.account_lo) {
                             let member = sender.member.clone();
                             for reply in replies {
@@ -813,12 +815,11 @@ impl<'a> LoginLease<'a> {
 impl LoginLease<'_> {
     fn poll_custom_room(&mut self, transport: &mut LobbyTransport, now: Instant) -> io::Result<()> {
         let can_transfer = transport.wire_for(crate::match_handoff::HANDOFF).is_some();
-        self.lobby.custom_rooms.lock().expect("custom rooms").poll(
-            self.lobby,
-            self.room_session,
-            can_transfer,
-            now,
-        )?;
+        self.lobby
+            .custom_rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .poll(self.lobby, self.room_session, can_transfer, now)?;
         let schemas = &self.lobby.schemas;
         while let Ok(event) = self.room_incoming.try_recv() {
             match event {
@@ -853,12 +854,12 @@ impl Drop for LoginLease<'_> {
         self.lobby
             .custom_rooms
             .lock()
-            .expect("custom rooms")
+            .unwrap_or_else(|e| e.into_inner())
             .unregister(self.room_session, &self.lobby.game);
         if let Some(seat) = self.seat.take() {
             let _ = self.lobby.game.release_seat(&seat.handoff);
         }
-        let mut active = self.lobby.active.lock().expect("lobby accounts");
+        let mut active = self.lobby.active.lock().unwrap_or_else(|e| e.into_inner());
         if active
             .get(&self.account.account_lo)
             .is_some_and(|current| Arc::ptr_eq(&current.replaced, &self.replaced))
@@ -879,7 +880,7 @@ impl Lobby {
         let Some((channel, request)) = ChatRequest::read(request) else {
             return Ok(false);
         };
-        let active = self.active.lock().expect("lobby accounts");
+        let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
         let Some(sender) = active.get(&lease.account.account_lo).filter(|peer| {
             Arc::ptr_eq(&peer.replaced, &lease.replaced) && &peer.channel == channel
         }) else {
@@ -910,7 +911,7 @@ impl Lobby {
                             .dispatch_mod_chat(match_id, conn, sender_name, text.to_owned())
                             .unwrap_or_default();
                         if !replies.is_empty() {
-                            let active = self.active.lock().expect("lobby accounts");
+                            let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
                             for reply in replies {
                                 let channel_peers =
                                     active.values().filter(|peer| &peer.channel == channel);
@@ -1158,24 +1159,32 @@ impl Lobby {
                     }
                 }
                 LobbyRoute::CustomRoom => {
-                    self.custom_rooms.lock().expect("custom rooms").request(
-                        self,
-                        &login,
-                        &session,
-                        &request,
-                        lease.seat.as_ref(),
-                        &mut browser_initialized,
-                    )?;
+                    self.custom_rooms
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .request(
+                            self,
+                            &login,
+                            &session,
+                            &request,
+                            lease.seat.as_ref(),
+                            &mut browser_initialized,
+                        )?;
                 }
                 LobbyRoute::CreateOrPractice => {
-                    if self.custom_rooms.lock().expect("custom rooms").request(
-                        self,
-                        &login,
-                        &session,
-                        &request,
-                        lease.seat.as_ref(),
-                        &mut browser_initialized,
-                    )? {
+                    if self
+                        .custom_rooms
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .request(
+                            self,
+                            &login,
+                            &session,
+                            &request,
+                            lease.seat.as_ref(),
+                            &mut browser_initialized,
+                        )?
+                    {
                         continue;
                     }
                     if !lobby_practice::is_request(&request) {
@@ -1288,7 +1297,11 @@ fn match_id() -> io::Result<[u64; 2]> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
     Ok(std::array::from_fn(|i| {
-        u64::from_le_bytes(random[i * 8..i * 8 + 8].try_into().unwrap()) >> 1
+        u64::from_le_bytes(
+            random[i * 8..i * 8 + 8]
+                .try_into()
+                .expect("8-byte match_id slice"),
+        ) >> 1
     }))
 }
 

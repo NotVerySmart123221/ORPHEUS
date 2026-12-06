@@ -284,16 +284,15 @@ pub(super) fn objective_rooms(
                 pairs = inferred.into_iter().collect();
             }
             let owners: HashSet<u32> = pairs.iter().map(|&(_, team)| team).collect();
-            if owners.len() != 1 {
+            let Some(&owner) = owners.iter().next().filter(|_| owners.len() == 1) else {
                 continue;
-            }
-            let owner = *owners.iter().next().unwrap();
+            };
             hidden.insert(index);
             viewers = vec![1 - owner];
             kind = "restricted_sign";
-        } else if graphs.contains_key(&ROOM_BARRIER_GRAPH) && viewer.is_some() && !pairs.is_empty()
+        } else if let Some(v) =
+            viewer.filter(|_| graphs.contains_key(&ROOM_BARRIER_GRAPH) && !pairs.is_empty())
         {
-            let v = viewer.unwrap();
             hidden.insert(index);
             pairs.retain(|&(_, team)| team != v);
             kind = "barrier";

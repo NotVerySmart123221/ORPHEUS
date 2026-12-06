@@ -58,7 +58,12 @@ pub fn peek_connection(datagram: &[u8]) -> Option<u32> {
     if datagram.len() < HEADER_SIZE || datagram[HEADER_SIZE - 1] != MAGIC {
         return None;
     }
-    let word = u32::from_le_bytes(datagram[TAG_SIZE..TAG_SIZE + 4].try_into().unwrap());
+    let word = u32::from_le_bytes([
+        datagram[TAG_SIZE],
+        datagram[TAG_SIZE + 1],
+        datagram[TAG_SIZE + 2],
+        datagram[TAG_SIZE + 3],
+    ]);
     Some(word >> 4)
 }
 
@@ -116,7 +121,7 @@ impl LinkCipher {
             return None;
         }
         let header = &datagram[TAG_SIZE..HEADER_SIZE];
-        let seq = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let seq = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
         let nonce = make_nonce(self.salt_in, seq);
         let mut payload = datagram[HEADER_SIZE..].to_vec();
         self.cipher_in
@@ -128,13 +133,16 @@ impl LinkCipher {
             )
             .ok()?;
 
-        let word = u32::from_le_bytes(header[..4].try_into().unwrap());
+        let word = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
         Some(Packet {
             conn: word >> 4,
             kind: (word & 0x0f) as u8,
             seq,
-            ack: u32::from_le_bytes(header[8..12].try_into().unwrap()),
-            ack_bits: u64::from_le_bytes(header[12..20].try_into().unwrap()),
+            ack: u32::from_le_bytes([header[8], header[9], header[10], header[11]]),
+            ack_bits: u64::from_le_bytes([
+                header[12], header[13], header[14], header[15], header[16], header[17], header[18],
+                header[19],
+            ]),
             flags: header[20],
             payload,
         })

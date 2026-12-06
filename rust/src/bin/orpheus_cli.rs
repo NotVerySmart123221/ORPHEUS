@@ -31,7 +31,7 @@ pub(crate) const HOST_USAGE: &str =
     "Usage: orpheus host [--game <ow1-dir-or-exe>] [--runtime <dir>] [--data-dir <dir>]
        [--locale <tag>] [--host <ipv4>] [--lobby-port <port>] [--game-port <port>]
        [--stall-port <port>] [--rpc-port <port>] [--debug-port <port>] [--debug-control]
-       [--workshop-script <ow-file>] [--mod-script <lua-file>] [--dry-run]
+       [--log-level <level>] [--workshop-script <ow-file>] [--mod-script <lua-file>] [--dry-run]
 
 Dedicated LAN/host server launcher. Defaults --host to 0.0.0.0 so LAN players can
 connect with `orpheus join <host-ip>:<stall-port>`.";
@@ -104,6 +104,15 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
             Some("--rpc-port") => config.rpc_port = parse_port(value, HOST_USAGE)?,
             Some("--debug-port") => {
                 config.debug_port = Some(parse_port(value, HOST_USAGE)?);
+            }
+            Some("--log-level") => {
+                let raw = value
+                    .into_string()
+                    .map_err(|_| usage_error("invalid --log-level", HOST_USAGE))?;
+                let level = raw
+                    .parse::<orpheus_core::log::LogLevel>()
+                    .map_err(|msg| usage_error(&msg, HOST_USAGE))?;
+                orpheus_core::log::set_log_level(level);
             }
             Some("--workshop-script") => config.workshop_script = Some(PathBuf::from(value)),
             Some("--mod-script") => {

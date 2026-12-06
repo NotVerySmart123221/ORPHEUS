@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod guid;
+pub mod log;
 pub mod motion;
 pub mod seat;
 pub mod service_tcp;

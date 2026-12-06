@@ -85,8 +85,8 @@ impl MiniInstall {
             .join("config")
             .join(&build_key[..2])
             .join(&build_key[2..4]);
-        fs::create_dir_all(&config).unwrap();
-        fs::write(config.join(&build_key), build_config).unwrap();
+        fs::create_dir_all(&config).expect("create mini_install config dir");
+        fs::write(config.join(&build_key), build_config).expect("write mini_install build config");
         let prefix = if self.utf8_bom { "\u{feff}" } else { "" };
         fs::write(
             root.join(".build.info"),
@@ -95,7 +95,7 @@ impl MiniInstall {
                  eu|1|pro|{build_key}||1.74.0.0.{BUILD}\n"
             ),
         )
-        .unwrap();
+        .expect("write mini_install .build.info");
         archive.write(&casc.join("data"));
     }
 }
@@ -165,13 +165,17 @@ impl Archive {
         table.extend([0; 32]);
         table.extend(page);
         let ckey = self.store(&table);
-        let ekey = self.files.last().unwrap().ekey;
+        let ekey = self
+            .files
+            .last()
+            .expect("encoding table was just stored")
+            .ekey;
         (ckey, ekey)
     }
 
     fn write(&self, data: &Path) {
-        fs::create_dir_all(data).unwrap();
-        fs::write(data.join("data.000"), &self.data).unwrap();
+        fs::create_dir_all(data).expect("create mini_install data dir");
+        fs::write(data.join("data.000"), &self.data).expect("write mini_install data.000");
         for bucket in 0..16u8 {
             let mut entries = Vec::new();
             for Stored {
@@ -199,7 +203,8 @@ impl Archive {
             index.extend((entries.len() as u32).to_le_bytes());
             index.extend([0; 4]);
             index.extend(entries);
-            fs::write(data.join(format!("{bucket:02x}00000001.idx")), index).unwrap();
+            fs::write(data.join(format!("{bucket:02x}00000001.idx")), index)
+                .expect("write mini_install index");
         }
     }
 }

@@ -220,11 +220,11 @@ pub fn read_header(input: &mut impl Read) -> Result<CacheHeader, CacheError> {
     if &prefix[..8] != MAGIC {
         return Err(CacheError::Magic);
     }
-    let version = u32::from_le_bytes(prefix[8..12].try_into().unwrap());
+    let version = u32::from_le_bytes([prefix[8], prefix[9], prefix[10], prefix[11]]);
     if version != VERSION {
         return Err(CacheError::Version(version));
     }
-    let length = u32::from_le_bytes(prefix[12..].try_into().unwrap());
+    let length = u32::from_le_bytes([prefix[12], prefix[13], prefix[14], prefix[15]]);
     if length == 0 || length as usize > MAX_HEADER_BYTES {
         return Err(CacheError::HeaderLength(length));
     }
@@ -375,7 +375,9 @@ impl<'a> Geometry<'a> {
     }
 
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N], CacheError> {
-        Ok(self.take(N)?.try_into().unwrap())
+        self.take(N)?
+            .try_into()
+            .map_err(|_| CacheError::TruncatedGeometry)
     }
 
     fn u8(&mut self) -> Result<u8, CacheError> {

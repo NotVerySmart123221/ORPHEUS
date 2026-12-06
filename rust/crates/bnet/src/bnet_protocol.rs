@@ -139,7 +139,7 @@ impl Protocol {
         data: &'a [u8],
     ) -> Result<(DynamicMessage, &'a [u8]), ProtocolError> {
         let length = data.get(..2).ok_or(ProtocolError::TruncatedHeader)?;
-        let length = usize::from(u16::from_be_bytes(length.try_into().unwrap()));
+        let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
         let header = data
             .get(2..2 + length)
             .ok_or(ProtocolError::TruncatedHeader)?;

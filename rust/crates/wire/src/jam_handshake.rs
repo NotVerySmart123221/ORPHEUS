@@ -34,7 +34,9 @@ fn mac(key: &[u8], first: &[u8], second: &[u8]) -> HmacSha256 {
 fn client_value(stream: &mut impl Read) -> io::Result<[u8; 32]> {
     let mut message = [0; 40];
     stream.read_exact(&mut message)?;
-    Ok(message[8..].try_into().unwrap())
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&message[8..40]);
+    Ok(out)
 }
 
 /// Construct the address-bound state record from a separately provided signing key.

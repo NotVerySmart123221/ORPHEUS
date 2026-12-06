@@ -210,7 +210,7 @@ pub fn read_channel(
         let sequence = data
             .get(position..position + 4)
             .ok_or(ChannelError::TruncatedSequence)?;
-        let sequence = u32::from_le_bytes(sequence.try_into().unwrap());
+        let sequence = u32::from_le_bytes([sequence[0], sequence[1], sequence[2], sequence[3]]);
         let (message, end) = read_message_bit_end(schemas, data, position + 4)?;
         channel.reliable.push(ReliableMessage { sequence, message });
         end_bit = end;

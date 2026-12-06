@@ -961,7 +961,10 @@ impl Component {
         world: &mut impl World,
     ) -> Result<(), InitFault> {
         self.run(world, |vm| {
-            let node = vm.graph(instance).state(usize::from(raw)).unwrap();
+            let node = vm
+                .graph(instance)
+                .state(usize::from(raw))
+                .expect("wave health pool state exists");
             assert!(shapes::is_wave_health_pool(node));
             vm.machine.snapshot.instances[&instance].states.insert(
                 raw,

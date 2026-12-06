@@ -125,7 +125,8 @@ type AiCells<'a> = (Vec<&'a [u8]>, BTreeMap<u32, u32>);
 fn parse_ai_cells(data: &[u8]) -> std::result::Result<Option<AiCells<'_>>, String> {
     let offset = data
         .get(..8)
-        .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_le_bytes)
         .ok_or("chunk header cut short")?;
     if offset == 0 {
         return Ok(None);
@@ -183,7 +184,11 @@ fn check_ai_cell_block(block: &[u8]) -> std::result::Result<(), String> {
     }
     let mut last = AI_CELL_HEADER as u64;
     for section in 0..AI_CELL_SECTIONS {
-        let offset = u64::from_le_bytes(block[8 * section..8 * section + 8].try_into().unwrap());
+        let offset = u64::from_le_bytes(
+            block[8 * section..8 * section + 8]
+                .try_into()
+                .map_err(|_| "ai cell section header cut short")?,
+        );
         if offset < last || offset > block.len() as u64 {
             return Err(format!("section {section} at {offset} out of order"));
         }
@@ -195,7 +200,8 @@ fn check_ai_cell_block(block: &[u8]) -> std::result::Result<(), String> {
 fn parse_tactical_volumes(data: &[u8]) -> std::result::Result<Option<Vec<Value>>, String> {
     let offset = data
         .get(8..16)
-        .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map(u64::from_le_bytes)
         .ok_or("chunk header cut short")?;
     if offset == 0 {
         return Ok(None);

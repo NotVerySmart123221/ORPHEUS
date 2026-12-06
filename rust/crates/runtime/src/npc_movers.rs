@@ -112,9 +112,9 @@ fn character_mover(xml: &str) -> io::Result<Value> {
         ("stand_height", "stand_radius"),
         ("crouch_height", "crouch_radius"),
     ] {
-        if result[radius].as_f64().unwrap() <= 0.0
-            || result[height].as_f64().unwrap() < 2.0 * result[radius].as_f64().unwrap()
-        {
+        let r = result[radius].as_f64().unwrap_or(0.0);
+        let h = result[height].as_f64().unwrap_or(0.0);
+        if r <= 0.0 || h < 2.0 * r {
             return Err(invalid("invalid mover capsule"));
         }
     }

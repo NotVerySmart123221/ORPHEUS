@@ -54,7 +54,7 @@ const PLAY_USAGE: &str =
        [--account <name>] [--second-account <name>] [--host <ipv4>]
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
-       [--debug-control] [--mod-script <lua-file>] [--ai-script <lua-file>]
+       [--debug-control] [--log-level <level>] [--mod-script <lua-file>] [--ai-script <lua-file>]
 
 Automatically derives and caches the 104319 runtime pack on first run (validated
 via ORPHEUS_DERIVATIONS_KEY), starts the native server in-process, resolves or
@@ -65,7 +65,7 @@ const SERVE_USAGE: &str =
        [--locale <tag>] [--account <name>] [--second-account <name>] [--host <ipv4>]
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
-       [--debug-control] [--junkenstein-validation <json>]
+       [--debug-control] [--log-level <level>] [--junkenstein-validation <json>]
        [--workshop-script <ow-file>] [--mod-script <lua-file>] [--ai-script <lua-file>]
 
 Starts the native 1.74 server. --host must name a concrete private or loopback IPv4
@@ -91,6 +91,7 @@ Overwatch 1.74 install is discoverable), automatically derives or upgrades the
 pack in pure Rust first.";
 
 fn main() -> ExitCode {
+    orpheus_core::log::init_from_env();
     let mut args = env::args_os().skip(1);
     let Some(cmd) = args.next() else {
         println!("{ROOT_USAGE}");
@@ -224,6 +225,15 @@ fn parse_server_options(
             Some("--debug-port") => {
                 opts.config.debug_port = Some(parse_port(value, usage)?);
                 opts.debug_port_explicit = true;
+            }
+            Some("--log-level") => {
+                let raw = value
+                    .into_string()
+                    .map_err(|_| usage_error("invalid --log-level", usage))?;
+                let level = raw
+                    .parse::<orpheus_core::log::LogLevel>()
+                    .map_err(|msg| usage_error(&msg, usage))?;
+                orpheus_core::log::set_log_level(level);
             }
             Some("--junkenstein-validation") => {
                 opts.config.junkenstein_validation = Some(PathBuf::from(value));

@@ -89,12 +89,12 @@ impl Identity {
             account_lo,
             session: [connection, 1],
             party_id: [
-                u64::from_le_bytes(random[..8].try_into().unwrap()),
-                u64::from_le_bytes(random[8..16].try_into().unwrap()),
+                u64::from_le_bytes(random[..8].try_into().expect("8-byte random slice")),
+                u64::from_le_bytes(random[8..16].try_into().expect("8-byte random slice")),
             ],
             party_entity: [
                 connection | PARTY_ENTITY_TYPE | ID_HIGH_TAG,
-                u64::from_le_bytes(random[16..].try_into().unwrap()),
+                u64::from_le_bytes(random[16..].try_into().expect("8-byte random slice")),
             ],
         }
     }

@@ -156,8 +156,12 @@ impl EnemyCatalog {
             {
                 return Err(invalid("invalid Junkenstein body/controller pair"));
             }
-            pair.body = format!("0x{:016X}", parse_guid(&pair.body).unwrap());
-            pair.controller = format!("0x{:016X}", parse_guid(&pair.controller).unwrap());
+            let body_guid =
+                parse_guid(&pair.body).ok_or_else(|| invalid("invalid Junkenstein body GUID"))?;
+            let controller_guid = parse_guid(&pair.controller)
+                .ok_or_else(|| invalid("invalid Junkenstein controller GUID"))?;
+            pair.body = format!("0x{body_guid:016X}");
+            pair.controller = format!("0x{controller_guid:016X}");
             let body = self
                 .entities
                 .get(&pair.body)
@@ -175,9 +179,11 @@ impl EnemyCatalog {
             {
                 return Err(invalid("inconsistent Junkenstein body/controller binding"));
             }
+            let hero_guid =
+                parse_guid(&hero).ok_or_else(|| invalid("invalid Junkenstein hero GUID"))?;
             if self
                 .pairs
-                .insert(format!("0x{:016X}", parse_guid(&hero).unwrap()), pair)
+                .insert(format!("0x{hero_guid:016X}"), pair)
                 .is_some()
             {
                 return Err(invalid("duplicate Junkenstein hero pair"));
