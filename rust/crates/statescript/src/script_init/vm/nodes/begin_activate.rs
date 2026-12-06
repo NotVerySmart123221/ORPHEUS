@@ -456,7 +456,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.send_game_message(id, node)?;
             }
             StateKind::PersistentSend(message)
-                if self.graph(id).index == 0x0c8c && matches!(node.pos, 17 | 18 | 83 | 126) =>
+                if field(&node.fields, "m_67FD6A60").as_u64() == Some(1)
+                    && field(&node.fields, "m_target")
+                        .get("$")
+                        .and_then(Json::as_str)
+                        == Some("STU_1D719351") =>
             {
                 if let Some(parameters) = self.game_message_parameters(id, node)? {
                     self.machine.queue_entries_from(
@@ -478,26 +482,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             StateKind::Watch => {
                 let seen = self.evaluate(id, node, field(&node.fields, "m_B7A3CF78"), Some(key));
                 self.state_mut(key).expect("active Watch").watch_seen = seen;
-                let site = self.site(id, node);
                 if node.class == "STU_2F4E2E3F"
-                    && self.world.admits_generic_player_runtime(site)
-                    && site.graph == 0x0DD8
-                {
-                    let fwd = self
+                    && field(&node.fields, "m_B7A3CF78").is_null()
+                    && !field(&node.fields, "m_48A8CDEC").is_null()
+                    && self
                         .world
-                        .forward(site.entity)
-                        .or_else(|| self.world.authored_forward(site.entity))
-                        .unwrap_or([0.0, 0.0, 1.0]);
-                    let hlen = fwd[0].hypot(fwd[2]).max(1e-4);
-                    let _ = self.world.apply_velocity_ops(
-                        site,
-                        self.machine.frame,
-                        &[crate::script_init::VelocityOp::SetVector([
-                            fwd[0] / hlen * 3.5,
-                            11.5,
-                            fwd[2] / hlen * 3.5,
-                        ])],
-                    );
+                        .admits_generic_player_runtime(self.site(id, node))
+                {
                     self.follow(id, node, "m_A70DB860", Some(key), depth)?;
                 }
             }

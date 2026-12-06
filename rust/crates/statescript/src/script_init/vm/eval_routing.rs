@@ -419,7 +419,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 }
                 return Ok(true);
             }
-            if graph.index == 0x0cba && target.class == "STU_5E805B5A" && input == "m_F4DD996D" {
+            if target.class == "STU_5E805B5A" && input == "m_F4DD996D" {
                 if self.state(key).is_some_and(|state| state.active) {
                     self.select_recent_input(key, target, depth + 1)?;
                 }

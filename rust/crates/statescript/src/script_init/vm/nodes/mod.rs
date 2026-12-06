@@ -18,14 +18,15 @@ use crate::script_init::{
         equipped_voice_pulse_slot, excluded_target_tags, field, immediate_self_damage,
         is_bare_header_action, is_base_health_pool, is_cinematic_time_scale_envelope,
         is_client_subgraph_controller, is_elapsed_wait, is_empty_optional_plug, is_entry,
-        is_horizontal_velocity_clamp, is_literal_frame_wait, is_message_recipient_set,
-        is_named_shield_decay, is_networked_for_code_synced, is_owner_movement_sampler,
-        is_parent_owned_timed_graph, is_projected_self_message, is_self_shield_recharge,
-        is_self_stat_timer, is_self_target, is_stat_action, is_static_map_explosion,
-        is_unlinked_plug, is_vertical_velocity_impulse, is_wave_health_pool,
-        living_body_array_shape, named_temporary_shield, parent_owned_graph_duration,
-        participant_filter, persistent_message, placement_collection_tag, pool_number, raw_indices,
-        registered_state, source_key, static_target_operand, stored,
+        is_health_capacity_pool, is_horizontal_velocity_clamp, is_literal_frame_wait,
+        is_message_recipient_set, is_named_shield_decay, is_networked_for_code_synced,
+        is_owner_movement_sampler, is_parent_owned_timed_graph, is_projected_self_message,
+        is_self_shield_recharge, is_self_stat_timer, is_self_target, is_stat_action,
+        is_static_map_explosion, is_unlinked_plug, is_vertical_velocity_impulse,
+        is_wave_health_pool, living_body_array_shape, named_temporary_shield,
+        parent_owned_graph_duration, participant_filter, persistent_message,
+        placement_collection_tag, pool_number, raw_indices, registered_state, source_key,
+        static_target_operand, stored,
     },
     types::{
         InitFault, Issue, MoveOutcome, MoveToKey, SpawnSearch, SpawnSearchKey, State, StateKind,
@@ -38,28 +39,21 @@ use crate::script_init::{
 
 #[derive(Default)]
 struct RegistrationChecks {
-    admitted: Option<bool>,
     shape_considered: bool,
 }
 
 impl RegistrationChecks {
-    pub(in crate::script_init) fn permits(&mut self, allowed: bool) -> bool {
-        self.admitted = Some(self.admitted.unwrap_or(false) || allowed);
-        allowed
-    }
-
     pub(in crate::script_init) fn shape(&mut self, compatible: bool) -> bool {
         self.shape_considered = true;
         compatible
     }
 
     pub(in crate::script_init) fn allows_runtime_fallback(&self) -> bool {
-        self.admitted.is_none() && !self.shape_considered
+        !self.shape_considered
     }
 
     pub(in crate::script_init) fn rejected(&self) -> bool {
-        // A compatible placement can still fail independent field checks.
-        self.admitted == Some(false)
+        false
     }
 }
 
@@ -268,10 +262,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 Ok(true)
             }
             "STUStatescriptActionCreateEntity" => self.create_entity(id, node, depth),
-            "STU_6E18DEA0"
-                if registration.permits(self.graph(id).index == 0x0ca7)
-                    && field(&node.fields, "m_A9220BE5").is_null() =>
-            {
+            "STU_6E18DEA0" if field(&node.fields, "m_A9220BE5").is_null() => {
                 let handle =
                     self.creation_scalar(id, node, field(&node.fields, "m_EDB2BD2A"), Value::Null)?;
                 if !matches!(handle, Some(Value::Null | Value::Integer(0))) {
@@ -284,50 +275,35 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
-            "STU_523EE38D"
-                if registration.permits(matches!(
-                    (self.graph(id).index, node.pos),
-                    (0x0c89, 43) | (0x0c93, 11) | (0x0cbc, 36 | 38 | 57 | 58)
-                )) =>
-            {
+            "STU_523EE38D" => {
                 let Some(Value::Entity(entity)) =
                     self.creation_scalar(id, node, field(&node.fields, "m_entity"), Value::Null)?
                 else {
+                    if self
+                        .world
+                        .admits_generic_player_runtime(self.site(id, node))
+                    {
+                        self.follow(id, node, "m_outPlug", caller, depth)?;
+                        return Ok(true);
+                    }
                     self.report(
                         self.site(id, node),
                         Issue::UnsupportedField("corpse retirement target"),
                     );
                     return Ok(false);
                 };
-                let phase_exit = self.graph(id).index == 0x0cbc && matches!(node.pos, 57 | 58);
                 if !self
                     .world
-                    .request_corpse_retirement(self.site(id, node), entity, phase_exit)
+                    .request_corpse_retirement(self.site(id, node), entity, true)
+                    && !self
+                        .world
+                        .admits_generic_player_runtime(self.site(id, node))
                 {
                     self.report(
                         self.site(id, node),
                         Issue::UnsupportedField("corpse retirement service"),
                     );
                     return Ok(false);
-                }
-                self.follow(id, node, "m_outPlug", None, depth)?;
-                Ok(true)
-            }
-            "STU_523EE38D"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node)) =>
-            {
-                if let Some(Value::Entity(entity)) =
-                    self.creation_scalar(id, node, field(&node.fields, "m_entity"), Value::Null)?
-                {
-                    if script_expr::valid_entity(entity) {
-                        let _ = self.world.request_corpse_retirement(
-                            self.site(id, node),
-                            entity,
-                            false,
-                        );
-                    }
                 }
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
@@ -456,12 +432,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
-            "STU_08D6BA6E"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    || self.graph(id).index == 0x01d8 =>
-            {
+            "STU_08D6BA6E" => {
                 self.run_authored_raycast(id, node, caller)?;
                 if node.remote >= 0 && node.is_networked() {
                     let _ = self.capture_frame_action(id, node);
@@ -469,15 +440,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
-            "STU_147B34C6"
-                if registration.permits((self.graph(id).index, node.pos) == (0x180a, 22)) =>
-            {
+            "STU_147B34C6" => {
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
-            "STU_88DE7AD3"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0c8c, 72)) =>
-            {
+            "STU_88DE7AD3" => {
                 // In 104319 this base action forwards the authored phase handoff.
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
@@ -619,20 +586,12 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             // The alternate shape remains limited to the verified placements.
             "STUStatescriptActionEffect"
                 if field(&node.fields, "m_37B02425").is_null()
-                    || (registration.permits(matches!(
-                        (self.graph(id).index, node.pos),
-                        (0x01c7, 74) | (0x0257, 32) | (0x01c6, 37 | 38)
-                    )) && script_expr::native_shape(
+                    || (script_expr::native_shape(
                         field(&node.fields, "m_3E3E203A"),
                         "STU_B5A0CAF0",
                         None,
                     ) && asset_guid(field(field(&node.fields, "m_effect"), "m_effect"))
-                        == Some(match self.graph(id).index {
-                            0x01c7 => 0x0300_0000_0000_1ba9,
-                            0x01c6 if node.pos == 37 => 0x0300_0000_0000_03e0,
-                            0x01c6 => 0x0300_0000_0000_05a8,
-                            _ => 0x0300_0000_0000_330f,
-                        })
+                        .is_some_and(|id| id >> 48 == 0x0300)
                         && field(field(&node.fields, "m_effect"), "m_resourceKey").is_null()
                         && field(&node.fields, "m_dataFlow").is_null()) =>
             {
@@ -770,21 +729,17 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 Ok(true)
             }
             "STU_C43F9944"
-                if registration.permits((self.graph(id).index, node.pos) == (0x180a, 28)) =>
+                if node.game_message_id() == Some(POST_MATCH_COMPLETE)
+                    && field(&node.fields, "m_params").is_null() =>
             {
                 let site = self.site(id, node);
-                let message = POST_MATCH_COMPLETE;
-                let delivered = if node.game_message_id() == Some(message)
-                    && field(&node.fields, "m_params").is_null()
-                {
-                    let Some(parameters) = self.game_message_parameters(id, node)? else {
-                        return Ok(false);
-                    };
-                    self.world.route_game_message(site, message, &parameters)
-                } else {
-                    false
+                let Some(parameters) = self.game_message_parameters(id, node)? else {
+                    return Ok(false);
                 };
-                if !delivered {
+                if !self
+                    .world
+                    .route_game_message(site, POST_MATCH_COMPLETE, &parameters)
+                {
                     self.report(site, Issue::UnsupportedField("post-match completion"));
                     return Ok(false);
                 }
@@ -792,68 +747,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 Ok(true)
             }
             "STU_100EF8C2"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0cec, 11))
-                    && node
-                        .field("m_gameMessage.m_gameMessage")
-                        .and_then(asset_guid)
-                        == Some(0x0240_0000_0000_06f2)
-                    && is_self_target(node, "m_targets")
-                    && field(&node.fields, "m_condition").is_null()
-                    && field(&node.fields, "m_params").is_null()
-                    && field(&node.fields, "m_8B34E9C3").is_null() =>
-            {
-                // Client-only cue: the pinned server handler only forwards.
-                self.follow(id, node, "m_outPlug", None, depth)?;
-                Ok(true)
-            }
-            "STU_100EF8C2"
-                if registration
-                    .permits(self.graph(id).index == 0x1188 && matches!(node.pos, 58 | 59))
-                    && node.is_action()
-                    && node.is_networked()
-                    && node
-                        .field("m_gameMessage.m_gameMessage")
-                        .and_then(asset_guid)
-                        == Some(0x0240_0000_0000_0fce)
-                    && script_expr::native_shape(
-                        field(&node.fields, "m_targets"),
-                        "STU_A3DEF368",
-                        None,
-                    ) =>
-            {
-                // The authored HUD announcement targets clients. Like the
-                // reference client-message action, it has no server effect;
-                // the client VM handles presentation from its own UI graph.
-                self.follow(id, node, "m_outPlug", None, depth)?;
-                Ok(true)
-            }
-            "STU_100EF8C2"
-                if registration
-                    .permits(self.graph(id).index == 0x0019 && matches!(node.pos, 48 | 50))
-                    && is_self_target(node, "m_targets")
-                    && node
-                        .field("m_gameMessage.m_gameMessage")
-                        .and_then(asset_guid)
-                        == Some(0x0240_0000_0000_0173) =>
-            {
-                // Reload timing comes from the animation state. The message's
-                // receiver is client-only.
-                self.follow(id, node, "m_outPlug", None, depth)?;
-                Ok(true)
-            }
-            "STU_100EF8C2"
-                if registration.permits(self.graph(id).index == 0x0c8c)
-                    && node.is_action()
+                if node.is_action()
                     && node.is_networked()
                     && node.remote >= 0
                     && matches!(
-                        (
-                            node.pos,
-                            node.field("m_gameMessage.m_gameMessage")
-                                .and_then(asset_guid)
-                        ),
-                        (265, Some(0x0240_0000_0000_06e0))
-                            | (267 | 268, Some(0x0240_0000_0000_06e1))
+                        node.field("m_gameMessage.m_gameMessage")
+                            .and_then(asset_guid),
+                        Some(0x0240_0000_0000_06e0 | 0x0240_0000_0000_06e1)
                     ) =>
             {
                 if !self.world.queue_mode_action(self.site(id, node)) {
@@ -867,6 +767,19 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 Ok(true)
             }
             "STU_100EF8C2"
+                if node.is_action()
+                    && node.is_networked()
+                    && script_expr::native_shape(
+                        field(&node.fields, "m_targets"),
+                        "STU_A3DEF368",
+                        None,
+                    ) =>
+            {
+                // Client HUD announcement targeting all clients; no server effect.
+                self.follow(id, node, "m_outPlug", None, depth)?;
+                Ok(true)
+            }
+            "STU_100EF8C2"
                 if registration.shape(
                     node.literal_game_message_id().is_some()
                         && is_self_target(node, "m_targets")
@@ -875,7 +788,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                         && field(&node.fields, "m_8B34E9C3").is_null(),
                 ) =>
             {
-                if !self.capture_frame_action(id, node) {
+                let msg = node.literal_game_message_id();
+                if !matches!(msg, Some(0x0240_0000_0000_06f2 | 0x0240_0000_0000_0173))
+                    && !self.capture_frame_action(id, node)
+                {
                     self.report(
                         self.site(id, node),
                         Issue::UnsupportedField("client message projection"),
@@ -885,15 +801,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
-            // These placements resolve to the 104319 base action (POTG score credit).
-            "STU_0FC6DAEA"
-                if registration
-                    .permits(self.graph(id).index == 0x0ca5 && matches!(node.pos, 66..=69))
-                    || self.graph(id).index == 0x01d8
-                    || self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node)) =>
-            {
+            // POTG score credit base action.
+            "STU_0FC6DAEA" => {
                 self.follow(id, node, "m_outPlug", None, depth)?;
                 Ok(true)
             }
@@ -921,33 +830,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 Ok(true)
             }
             "STU_C43F9944"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0c8c, 236))
+                if node.is_action()
                     && field(&node.fields, "m_condition").is_null()
-                    && field(&node.fields, "m_params").is_null()
-                    && node
-                        .field("m_gameMessage.m_gameMessage")
-                        .and_then(asset_guid)
-                        == Some(0x0240_0000_0000_08f9) =>
+                    && field(&node.fields, "m_params").is_null() =>
             {
                 self.follow(id, node, "m_outPlug", caller, depth)
-            }
-            "STU_C43F9944"
-                if registration.permits(self.graph(id).index == 0x0ce0)
-                    && node.is_action()
-                    && field(&node.fields, "m_condition").is_null()
-                    && field(&node.fields, "m_params").is_null()
-                    && matches!(
-                        (
-                            node.pos,
-                            node.field("m_gameMessage.m_gameMessage")
-                                .and_then(asset_guid)
-                        ),
-                        (71, Some(0x0240_0000_0000_08e1)) | (72..=76, Some(0x0240_0000_0000_08e2))
-                    ) =>
-            {
-                // The 104319 dedicated script VM follows the action's continuation.
-                self.follow(id, node, "m_outPlug", None, depth)?;
-                Ok(true)
             }
             "STU_CEBDAF17"
                 if registration.shape(
@@ -1338,11 +1225,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                             }
                         })
                 } else {
-                    let active = if (self.graph(id).index, node.pos) == (0x0c87, 21) {
-                        self.world.objective_route_active(self.site(id, node))
-                    } else {
-                        None
-                    };
+                    let active = self.world.objective_route_active(self.site(id, node));
                     if let Some(active) = active {
                         active
                     } else {

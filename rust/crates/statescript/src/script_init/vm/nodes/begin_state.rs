@@ -73,15 +73,153 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         let interval_frames = node.interval_frames();
         let button_lock = node.button_lock();
         let movement_scale = node.movement_scale();
-        let legacy_timed_graph =
-            node.class == "STU_54FEB21C" && (self.graph(id).index, node.pos) == (0x01f0, 14);
-        let timed_graph_duration = if legacy_timed_graph {
-            None
-        } else {
-            parent_owned_graph_duration(node)
-        };
+        let timed_graph_duration = parent_owned_graph_duration(node);
         let position_duration = crate::script_init::shapes::timed_position_duration(node);
         let mut wave_bonus = false;
+        let kind = match self.classify_state_kind(
+            id,
+            key,
+            node,
+            &mut registration,
+            interval_frames,
+            button_lock.is_some(),
+            movement_scale.is_some(),
+            timed_graph_duration.is_some(),
+            position_duration.is_some(),
+            &mut wave_bonus,
+        ) {
+            Some(kind) => kind,
+            None => return Ok(()),
+        };
+        self.activate_state(
+            id,
+            key,
+            node,
+            kind,
+            depth,
+            wave_bonus,
+            button_lock,
+            movement_scale,
+            timed_graph_duration,
+            position_duration,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn classify_state_kind(
+        &mut self,
+        id: u16,
+        key: StateKey,
+        node: &Node,
+        registration: &mut RegistrationChecks,
+        interval_frames: Option<std::num::NonZeroU32>,
+        has_button_lock: bool,
+        has_movement_scale: bool,
+        has_timed_graph_duration: bool,
+        has_position_duration: bool,
+        wave_bonus: &mut bool,
+    ) -> Option<StateKind> {
+        let site = self.site(id, node);
+        let generic_player = self.world.admits_generic_player_runtime(site);
+        if let Some(kind) = self.classify_state_stage_a(id, node, registration, generic_player) {
+            return kind;
+        }
+        if !generic_player && encounter_base_state_shape(node) {
+            return Some(StateKind::Plain);
+        }
+        if let Some(kind) = self.classify_state_stage_b(
+            id,
+            key,
+            node,
+            registration,
+            generic_player,
+            has_timed_graph_duration,
+            has_position_duration,
+            wave_bonus,
+        ) {
+            return kind;
+        }
+        if node.is_ai_weapon_fire() {
+            return Some(StateKind::AiWeaponFire(None));
+        }
+        match node.class.as_str() {
+            "STUStatescriptStateLogicalButton" => {
+                return Some(StateKind::LogicalButton { down: false });
+            }
+            "STU_E4A30BCF" => return Some(StateKind::ButtonBlock(None)),
+            _ => {}
+        }
+        if has_button_lock {
+            return Some(StateKind::ButtonBlock(None));
+        }
+        if matches!(
+            node.class.as_str(),
+            "STUStatescriptStateStack" | "STU_A97E6999"
+        ) || node.declares_stack_claim()
+        {
+            return Some(StateKind::Stack {
+                top: false,
+                under: false,
+            });
+        }
+        match node.class.as_str() {
+            "STUStatescriptStateAbility" => return Some(StateKind::Ability { flags: 0 }),
+            "STU_316CFEF2" => return Some(StateKind::MovementMod),
+            _ => {}
+        }
+        if has_movement_scale {
+            return Some(StateKind::MovementMod);
+        }
+        if let Some(kind) = self.classify_state_stage_c(id, key, node, registration, generic_player)
+        {
+            return kind;
+        }
+        if node.declares_observe_state() {
+            return Some(StateKind::Observe {
+                sampled_frame: self.machine.frame,
+            });
+        }
+        if node.target_child_binding().is_some() {
+            return Some(StateKind::TrackEntities {
+                sampled_frame: self.machine.frame,
+            });
+        }
+        if let Some(period_frames) = interval_frames {
+            return Some(StateKind::Interval {
+                period_frames,
+                next_frame: self.machine.frame.checked_add(period_frames.get()),
+            });
+        }
+        if let Some(kind) = self.classify_state_stage_d(key, node, generic_player) {
+            return Some(kind);
+        }
+        if generic_player && node.is_state() {
+            if let Some(kind) = classify_generic_player_state(node) {
+                return Some(kind);
+            }
+        }
+        if registration.allows_runtime_fallback() && node.declares_runtime_plain_state() {
+            return Some(StateKind::Plain);
+        }
+        if !self.machine.strict {
+            self.record_tolerated_unknown(site, Issue::UnsupportedState(node.class.clone()));
+            return Some(StateKind::Plain);
+        }
+        self.report_diagnostic(
+            site,
+            Issue::UnsupportedState(node.class.clone()),
+            registration.rejected(),
+        );
+        None
+    }
+
+    fn classify_state_stage_a(
+        &mut self,
+        id: u16,
+        node: &Node,
+        registration: &mut RegistrationChecks,
+        generic_player: bool,
+    ) -> Option<Option<StateKind>> {
         let kind = match node.class.as_str() {
             "STUStatescriptStateCreateEntity" => {
                 // Echo Duplicate (`m_AA26E7DD` -> `STU_0AC15F78` referencing target entity).
@@ -136,7 +274,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 StateKind::Plain
             }
             "STUStatescriptStateAnimatedCamera"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0ca5, 43)) =>
+                if registration.shape(
+                    node.is_state()
+                        && !field(&node.fields, "m_678E6DC9").is_null()
+                        && !field(&node.fields, "m_F8072B62").is_null(),
+                ) =>
             {
                 StateKind::Plain
             }
@@ -180,17 +322,14 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                             site,
                             Issue::UnsupportedField("static model protection context"),
                         );
-                        return Ok(());
+                        return Some(None);
                     }
                     StateKind::Registered { next: None }
-                } else if self.world.admits_generic_player_runtime(site)
-                    && node.is_networked()
-                    && node.remote >= 0
-                {
+                } else if generic_player && node.is_networked() && node.remote >= 0 {
                     StateKind::Registered { next: None }
                 } else {
                     self.report(site, Issue::UnsupportedState(node.class.clone()));
-                    return Ok(());
+                    return Some(None);
                 }
             }
             "STU_9935FBC8"
@@ -251,45 +390,36 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 StateKind::Plain
             }
             "STU_7B9E8909" => StateKind::Plain,
-            "STU_6A6BBB8D" | "STU_918B3FA9" | "STU_14611C1B" | "STU_200B27C5" | "STU_D52B9026"
-            | "STU_4531992F" | "STU_55F72184" | "STU_632B74B9"
-                if registration.permits(self.graph(id).index == 0x0c87) =>
-            {
-                StateKind::Plain
-            }
-            "STU_724DFBC6" | "STU_531AA630"
-                if registration.permits(self.graph(id).index == 0x0cf3) =>
-            {
-                StateKind::Plain
-            }
-            _ if encounter_base_state_shape(self.graph(id).index, node)
-                .is_some_and(|allowed| registration.shape(allowed)) =>
-            {
-                StateKind::Plain
-            }
+            _ => return None,
+        };
+        Some(Some(kind))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn classify_state_stage_b(
+        &mut self,
+        id: u16,
+        key: StateKey,
+        node: &Node,
+        registration: &mut RegistrationChecks,
+        generic_player: bool,
+        has_timed_graph_duration: bool,
+        has_position_duration: bool,
+        wave_bonus: &mut bool,
+    ) -> Option<Option<StateKind>> {
+        let kind = match node.class.as_str() {
             "STU_B5C87F3D" => {
                 let site = self.site(id, node);
-                if self.world.admits_generic_player_runtime(site) && node.is_state() {
+                if generic_player && node.is_state() {
                     StateKind::SpatialQuery
                 } else if self.world.local_combat_context_available(site) == Some(false) {
                     StateKind::Plain
                 } else {
                     self.report(site, Issue::UnsupportedState(node.class.clone()));
-                    return Ok(());
+                    return Some(None);
                 }
             }
-            "STU_76F3EAEF"
-                if registration.permits(
-                    self.graph(id).index == 0x0cbc
-                        && matches!(node.pos, 60 | 61 | 62 | 63 | 64 | 110),
-                ) =>
-            {
-                StateKind::Plain
-            }
-            "STU_6CC90892"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0cbc, 129))
-                    && is_self_target(node, "m_D7AC2990") =>
-            {
+            "STU_6CC90892" if is_self_target(node, "m_D7AC2990") && node.is_state() => {
                 StateKind::SameTeamContact { registered: false }
             }
             "STUStatescriptStateCombatModFilter"
@@ -300,25 +430,17 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             {
                 StateKind::OutgoingDamageFilter { registered: false }
             }
-            "STU_40E05F6B" if self.graph(id).index == 0x0ce0 => {
-                match self.world.boss_intro_cue(node) {
-                    Some(cue) => StateKind::BossIntroVoice(cue),
-                    None => StateKind::VoiceStimulus,
+            "STU_40E05F6B" => {
+                if let Some(cue) = self.world.boss_intro_cue(node) {
+                    StateKind::BossIntroVoice(cue)
+                } else if self.world.is_victory_voice(node) {
+                    StateKind::VictoryVoice
+                } else if let Some(cue) = self.world.gate_voice_cue(node) {
+                    StateKind::GateVoice(cue)
+                } else {
+                    StateKind::VoiceStimulus
                 }
             }
-            "STU_40E05F6B"
-                if (self.graph(id).index, node.pos) == (0x0c8c, 221)
-                    && self.world.is_victory_voice(node) =>
-            {
-                StateKind::VictoryVoice
-            }
-            "STU_40E05F6B" if self.graph(id).index == 0x0ca7 => {
-                match self.world.gate_voice_cue(node) {
-                    Some(cue) => StateKind::GateVoice(cue),
-                    None => StateKind::VoiceStimulus,
-                }
-            }
-            "STU_40E05F6B" => StateKind::VoiceStimulus,
             "STU_DC80F7E6"
                 if registration.shape(
                     self.world.outline_context_available(self.site(id, node)) == Some(false),
@@ -335,21 +457,10 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             {
                 StateKind::Plain
             }
-            "STU_97B1B3EC"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0c93, 26)) =>
-            {
-                StateKind::AiControlSetting
-            }
+            "STU_97B1B3EC" if node.is_state() => StateKind::AiControlSetting,
             "STU_473549CA" | "STU_CF8C7CC5" => StateKind::AiControlOverride { record: None },
             "StateFacingClaim" if node.declares_facing_claim() => StateKind::AiFacing(None),
-            "STU_FC16FF45"
-                if registration.permits(matches!(
-                    (self.graph(id).index, node.pos),
-                    (0x0c95, 5) | (0x185d, 57)
-                )) =>
-            {
-                StateKind::AiFacing(None)
-            }
+            "STU_FC16FF45" if node.is_state() => StateKind::AiFacing(None),
             "STU_B61E6681" | "STU_CFA338CB" | "STU_600E3C59" => {
                 StateKind::AiBehavior { record: None }
             }
@@ -358,29 +469,19 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             "STU_066B4605" if self.has_no_ai_control_target(id, node) => StateKind::Plain,
             "STU_066B4605" => StateKind::AiWeaponOverride { record: None },
-            "STUStatescriptStateHealthPool"
-                if registration.shape((self.graph(id).index, node.pos) == (0x0c89, 5)) =>
-            {
-                StateKind::HealthCapacity
-            }
-            "STUStatescriptStateHealthPool"
-                if is_base_health_pool(node) || named_temporary_shield(node, key.raw).is_some() =>
-            {
-                StateKind::HealthPool { pool: None }
-            }
-            "STUStatescriptStateHealthPool"
-                if self.graph(id).index == 0x0cbc && is_wave_health_pool(node) =>
-            {
-                wave_bonus = true;
-                StateKind::HealthPool { pool: None }
-            }
-            "STUStatescriptStateHealthPool"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::HealthPool { pool: None }
+            "STUStatescriptStateHealthPool" => {
+                if is_base_health_pool(node) || named_temporary_shield(node, key.raw).is_some() {
+                    StateKind::HealthPool { pool: None }
+                } else if is_wave_health_pool(node) {
+                    *wave_bonus = true;
+                    StateKind::HealthPool { pool: None }
+                } else if registration.shape(is_health_capacity_pool(node)) {
+                    StateKind::HealthCapacity
+                } else if generic_player && node.is_state() {
+                    StateKind::HealthPool { pool: None }
+                } else {
+                    return None;
+                }
             }
             "STU_B7D2C9C0" => StateKind::DisplayName { binding: None },
             "STU_E56BA8D8" if registration.shape(node.is_networked() && node.remote == -1) => {
@@ -395,7 +496,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             {
                 StateKind::Plain
             }
-            "STU_1F5ED928" if registration.shape(position_duration.is_some()) => StateKind::Plain,
+            "STU_1F5ED928" if registration.shape(has_position_duration) => StateKind::Plain,
             "STUStatescriptStateBooleanSwitch" => StateKind::BooleanSwitch(false),
             "STU_B591EBFE" => StateKind::DelayedSwitch {
                 current: false,
@@ -406,7 +507,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STUStatescriptStateGamePadVibration" => StateKind::GamePadVibration,
             "STU_37D754C8" | "STUStatescriptStateSubScript" => StateKind::SubScript { child: None },
             "STUStatescriptStateGameMessageEntry"
-                if (self.graph(id).index, node.pos) == (0x0cbc, 133) =>
+                if node.game_message_id() == Some(crate::script_runtime::BOSS_PAUSE) =>
             {
                 StateKind::BossPauseReceiver { receiving: false }
             }
@@ -462,36 +563,28 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             }
             "STU_54FEB21C"
                 if registration
-                    .shape(is_parent_owned_timed_graph(node) || timed_graph_duration.is_some())
-                    || (registration.permits(legacy_timed_graph)
-                        && ["m_7C8AD485", "m_C7A42E2A", "m_F8CE386A", "m_C46403A5"]
-                            .iter()
-                            .all(|name| field(&node.fields, name).is_null())
-                        && node.links("m_E5790891").next().is_none()) =>
+                    .shape(is_parent_owned_timed_graph(node) || has_timed_graph_duration) =>
             {
                 // This class uses the base lifecycle and wire state. The
                 // duration shape arms a regular state-owned timer on entry.
                 StateKind::Plain
             }
-            "STUStatescriptStatePhysicsExplosion"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::PhysicsExplosion
-            }
-            "STUStatescriptStatePhysicsExplosion"
-                if registration.shape(is_static_map_explosion(self.graph(id), node, key.raw)) =>
-            {
-                let site = self.site(id, node);
-                if self.world.has_dynamic_map_rigid_bodies(site) != Some(false) {
-                    self.report(site, Issue::UnsupportedState(node.class.clone()));
-                    return Ok(());
+            "STUStatescriptStatePhysicsExplosion" => {
+                if generic_player && node.is_state() {
+                    StateKind::PhysicsExplosion
+                } else if registration.shape(is_static_map_explosion(self.graph(id), node, key.raw))
+                {
+                    let site = self.site(id, node);
+                    if self.world.has_dynamic_map_rigid_bodies(site) != Some(false) {
+                        self.report(site, Issue::UnsupportedState(node.class.clone()));
+                        return Some(None);
+                    }
+                    // No map body can receive the impulse. The ordinary lifecycle
+                    // still drives authored transitions and boundary projection.
+                    StateKind::Plain
+                } else {
+                    return None;
                 }
-                // No map body can receive the impulse. The ordinary lifecycle
-                // still drives authored transitions and boundary projection.
-                StateKind::Plain
             }
             "STU_D74D4F47" => StateKind::WaitFrames { target: 0 },
             "STU_2F07848F"
@@ -504,34 +597,28 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 StateKind::CinematicTimeScale { boundary_frame: 0 }
             }
             "STU_91EF24A9" => StateKind::AiCandidate { selected: false },
-            _ if node.is_ai_weapon_fire() => StateKind::AiWeaponFire(None),
-            "STUStatescriptStateLogicalButton" => StateKind::LogicalButton { down: false },
-            "STU_E4A30BCF" => StateKind::ButtonBlock(None),
-            _ if button_lock.is_some() => StateKind::ButtonBlock(None),
-            class
-                if matches!(class, "STUStatescriptStateStack" | "STU_A97E6999")
-                    || node.declares_stack_claim() =>
-            {
-                StateKind::Stack {
-                    top: false,
-                    under: false,
-                }
-            }
-            "STUStatescriptStateAbility" => StateKind::Ability { flags: 0 },
-            "STU_316CFEF2" => StateKind::MovementMod,
-            _ if movement_scale.is_some() => StateKind::MovementMod,
+            _ => return None,
+        };
+        Some(Some(kind))
+    }
+
+    fn classify_state_stage_c(
+        &mut self,
+        id: u16,
+        key: StateKey,
+        node: &Node,
+        registration: &mut RegistrationChecks,
+        generic_player: bool,
+    ) -> Option<Option<StateKind>> {
+        let kind = match node.class.as_str() {
             "STU_9C9A422A" => StateKind::Defer,
             "STU_75D1C308"
-                if (registration
-                    .permits(self.graph(id).index == 0x01f0 && matches!(node.pos, 18 | 22))
-                    && field(&node.fields, "m_069C6F7E").as_u64() == Some(1)
-                    && field(&node.fields, "m_54613F6A").as_u64()
-                        == Some(u64::from(node.pos == 22)))
-                    || (self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node))
-                        && node.is_networked()
-                        && node.is_state()) =>
+                if node.is_networked()
+                    && node.is_state()
+                    && (field(&node.fields, "m_069C6F7E").as_u64() == Some(1)
+                        || self
+                            .world
+                            .admits_generic_player_runtime(self.site(id, node))) =>
             {
                 // Retain the base lifecycle and the native linked wire record.
                 StateKind::RollMovementParameter
@@ -563,120 +650,109 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                 };
                 self.client_pulse(id, node, count)
             }
-            "STUStatescriptStateTrackTargets"
-                if registration.shape(node.contact_volume_bindings().is_some()) =>
-            {
-                StateKind::EmptyTargets
-            }
-            "STUStatescriptStateTrackTargets"
-                if registration.shape(node.view_track().is_some()) =>
-            {
-                StateKind::ViewTargets {
-                    next_sample: self.machine.frame,
+            "STUStatescriptStateTrackTargets" => {
+                if registration.shape(node.view_track().is_some()) {
+                    StateKind::ViewTargets {
+                        next_sample: self.machine.frame,
+                    }
+                } else if registration.shape(
+                    node.contact_volume_bindings().is_some()
+                        || field(&node.fields, "m_08285CD6").as_u64() == Some(1),
+                ) {
+                    StateKind::EmptyTargets
+                } else if !generic_player
+                    && registration.shape(
+                        field(&node.fields, "m_08285CD6").as_u64() == Some(0)
+                            && (!field(&node.fields, "m_8DCA77B6").is_null()
+                                || (!field(&node.fields, "m_05BE62DD").is_null()
+                                    && !field(&node.fields, "m_radius").is_null())),
+                    )
+                {
+                    StateKind::TrackedTargets
+                } else {
+                    return None;
                 }
             }
-            // Other presentation-only trackers retain their empty wire state
-            // in the Python reference (`world.tracked_targets` returns
-            // NotImplemented / empty targets).
-            "STUStatescriptStateTrackTargets"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0257, 11)) =>
-            {
-                StateKind::EmptyTargets
-            }
             "STU_691BFA55" | "STU_7CA2FBAF" => StateKind::Effect,
-            "STU_23A00A53"
-                if registration
-                    .permits(self.graph(id).index == 0x0043 && matches!(node.pos, 0 | 9)) =>
-            {
-                StateKind::Plain
+            "STU_23A00A53" => {
+                if registration.shape(node.contact_effect_resource().is_some()) {
+                    StateKind::ExplosionContact
+                } else if node.is_state() {
+                    StateKind::Plain
+                } else {
+                    return None;
+                }
             }
-            "STU_23A00A53" if registration.shape(node.contact_effect_resource().is_some()) => {
-                StateKind::ExplosionContact
+            "STUStatescriptStateModifyHealth" => {
+                if registration.shape(self.contact_damage_tracker(key, node).is_some()) {
+                    StateKind::Plain
+                } else if registration.shape(is_named_shield_decay(node, key.raw)) {
+                    StateKind::NamedShieldDecay
+                } else if registration.shape(is_self_shield_recharge(node, key.raw)) {
+                    StateKind::ShieldRecharge
+                } else if registration.shape(immediate_self_damage(node, key.raw).is_some()) {
+                    StateKind::ModifyHealth
+                } else if node.server_only
+                    && !generic_player
+                    && field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1)
+                    && field(field(&node.fields, "m_modifyHealth"), "m_93CDFD2F").as_u64()
+                        == Some(1)
+                {
+                    StateKind::SummonerBeamDamage
+                } else if !node.server_only
+                    && !generic_player
+                    && field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1)
+                    && field(field(&node.fields, "m_modifyHealth"), "m_93CDFD2F").as_u64()
+                        == Some(0)
+                    && !is_self_target(node, "m_FA3ECC43")
+                {
+                    StateKind::WitchStaffHealing
+                } else if !generic_player
+                    && registration.shape(
+                        node.is_state()
+                            && !node.is_action()
+                            && field(&node.fields, "m_DD792FF0").as_u64() == Some(3)
+                            && !field(field(&node.fields, "m_modifyHealth"), "m_knockbackRings")
+                                .is_null(),
+                    )
+                {
+                    StateKind::ModifyHealth
+                } else {
+                    return None;
+                }
             }
-            "STUStatescriptStateModifyHealth"
-                if registration.shape(self.contact_damage_tracker(key, node).is_some()) =>
-            {
-                StateKind::Plain
+            "STU_431F3FCC" => {
+                if node.server_only {
+                    StateKind::Plain
+                } else if !field(&node.fields, "m_A76A8CF6").is_null()
+                    && field(&node.fields, "m_3273B2AB").is_null()
+                {
+                    StateKind::DeadeyeEffects
+                } else if node.is_state() {
+                    StateKind::WitchStaffEffect
+                } else {
+                    return None;
+                }
             }
-            "STUStatescriptStateModifyHealth"
-                if registration.shape(is_named_shield_decay(node, key.raw)) =>
-            {
-                StateKind::NamedShieldDecay
-            }
-            "STUStatescriptStateModifyHealth"
-                if registration.shape(is_self_shield_recharge(node, key.raw)) =>
-            {
-                StateKind::ShieldRecharge
-            }
-            "STUStatescriptStateModifyHealth"
-                if registration.shape(immediate_self_damage(node, key.raw).is_some())
-                    || (registration.permits(matches!(
-                        (self.graph(id).index, node.pos),
-                        (0x0c89, 38 | 48) | (0x0b27, 93)
-                    )) && !self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node))) =>
-            {
-                StateKind::ModifyHealth
-            }
-            "STUStatescriptStateTrackTargets"
-                if registration.permits(matches!(
-                    (self.graph(id).index, node.pos),
-                    (0x0c89, 47 | 52) | (0x022f, 26 | 86) | (0x006b, 6 | 7 | 121)
-                )) =>
-            {
-                StateKind::TrackedTargets
-            }
-            "STU_431F3FCC"
-                if registration.permits((self.graph(id).index, node.pos) == (0x022f, 11)) =>
-            {
-                StateKind::DeadeyeEffects
-            }
-            "STU_431F3FCC"
-                if registration.permits((self.graph(id).index, node.pos) == (0x006b, 62)) =>
-            {
-                StateKind::WitchStaffEffect
-            }
-            "STUStatescriptStateModifyHealth"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0079, 0)) =>
-            {
-                StateKind::WitchStaffHealing
-            }
-            "STUStatescriptStateTrackRay" if registration.shape(node.tracks_ground_contact()) => {
-                StateKind::GroundRay
-            }
-            "STUStatescriptStateTrackRay"
-                if registration
-                    .permits(self.graph(id).index == 0x157c && matches!(node.pos, 202 | 203))
-                    && node.server_only =>
-            {
-                StateKind::SummonerBeamRay
-            }
-            "STUStatescriptStateModifyHealth"
-                if registration.permits((self.graph(id).index, node.pos) == (0x157c, 170))
-                    && node.server_only =>
-            {
-                StateKind::SummonerBeamDamage
+            "STUStatescriptStateTrackRay" => {
+                if registration.shape(node.tracks_ground_contact()) {
+                    StateKind::GroundRay
+                } else if node.is_state() {
+                    StateKind::SummonerBeamRay
+                } else {
+                    return None;
+                }
             }
             "STU_BA4C2296"
-                if registration.permits((self.graph(id).index, node.pos) == (0x157c, 143))
-                    && self.world.outline_context_available(self.site(id, node)) == Some(false) =>
+                if self.world.outline_context_available(self.site(id, node)) == Some(false) =>
             {
-                StateKind::Plain
-            }
-            "STU_431F3FCC"
-                if registration.permits((self.graph(id).index, node.pos) == (0x157c, 200))
-                    && node.server_only =>
-            {
-                // This effect tracks player criteria. The NPC caster has no player stats.
                 StateKind::Plain
             }
             "STU_E3CEF6B9" if registration.shape(is_literal_frame_wait(node)) => {
                 StateKind::WaitFrames { target: 0 }
             }
-            "STU_38EE1100" if persistent_message(self.graph(id).index, node).is_some() => {
-                let topic = persistent_message(self.graph(id).index, node)
-                    .expect("checked persistent message");
+            "STU_38EE1100" if persistent_message(node).is_some() => {
+                let topic = persistent_message(node).expect("checked persistent message");
                 StateKind::PersistentSend(topic)
             }
             "STU_38EE1100"
@@ -701,7 +777,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                             && node.valid_message_parameters(usize::MAX)));
                 if !valid {
                     self.report(site, Issue::UnsupportedMessageRegistration);
-                    return Ok(());
+                    return Some(None);
                 }
                 StateKind::ProjectedSelfSend
             }
@@ -713,7 +789,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STUStatescriptStateCosmeticEntity" | "STU_9932D728" => StateKind::CosmeticEntity,
             "STUStatescriptStateChaseVar" => StateKind::ChaseVar,
             "STU_77E13026"
-                if registration.permits((self.graph(id).index, node.pos) == (0x180a, 42)) =>
+                if !field(&node.fields, "m_0647CAD7").is_null()
+                    && !field(&node.fields, "m_C41A9BE2").is_null() =>
             {
                 StateKind::PhaseScriptList
             }
@@ -728,46 +805,29 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             {
                 StateKind::Plain
             }
-            "STU_CB4905E9"
-                if registration.permits((self.graph(id).index, node.pos) == (0x180a, 41)) =>
-            {
+            "STU_CB4905E9" if !field(&node.fields, "m_69F4B52C").is_null() => {
                 StateKind::PhaseScript
             }
-            "STU_4BD2E886"
-                if registration.permits((self.graph(id).index, node.pos) == (0x180a, 46)) =>
-            {
+            "STU_4BD2E886" if !field(&node.fields, "m_45216F79").is_null() => {
                 StateKind::PhaseTransition
             }
             "STU_2F4E2E3F" => StateKind::Watch,
-            _ if node.declares_observe_state() => StateKind::Observe {
-                sampled_frame: self.machine.frame,
-            },
-            _ if node.target_child_binding().is_some() => StateKind::TrackEntities {
-                sampled_frame: self.machine.frame,
-            },
-            _ if interval_frames.is_some() => {
-                let period_frames = interval_frames.expect("checked authored interval");
-                StateKind::Interval {
-                    period_frames,
-                    next_frame: self.machine.frame.checked_add(period_frames.get()),
-                }
-            }
-            "STU_BA2FCDEB" if registration.permits(self.graph(id).index == 0x0cba) => {
-                StateKind::SpawnSearch
-            }
-            "STU_5E805B5A" if registration.permits(self.graph(id).index == 0x0cba) => {
-                StateKind::RecentInput
-            }
-            "STU_0A6BE10E"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0043, 63)) =>
-            {
-                StateKind::Plain
-            }
-            "STU_0A6BE10E"
-                if registration.permits((self.graph(id).index, node.pos) == (0x0cba, 6)) =>
-            {
-                StateKind::LivingBodyArray
-            }
+            _ => return None,
+        };
+        Some(Some(kind))
+    }
+
+    fn classify_state_stage_d(
+        &self,
+        key: StateKey,
+        node: &Node,
+        generic_player: bool,
+    ) -> Option<StateKind> {
+        let kind = match node.class.as_str() {
+            "STU_BA2FCDEB" if node.is_state() => StateKind::SpawnSearch,
+            "STU_5E805B5A" if node.is_state() => StateKind::RecentInput,
+            "STU_0A6BE10E" if living_body_array_shape(node) => StateKind::LivingBodyArray,
+            "STU_0A6BE10E" if node.is_state() => StateKind::Plain,
             "STUStatescriptStateWeaponVolley" => StateKind::WeaponVolley {
                 volleys: 1,
                 offset_ms: 0,
@@ -777,404 +837,121 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STUStatescriptStateTrackTargets"
                 if node.is_state()
                     && !node.is_action()
-                    && (self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node))
-                        || registration
-                            .permits((self.graph(id).index, node.pos) == (0x00ca, 90))) =>
+                    && (generic_player
+                        || (!field(&node.fields, "m_8DCA77B6").is_null()
+                            && field(&node.fields, "m_08285CD6").is_null())) =>
             {
                 StateKind::GenericTrackedTargets
-            }
-            "STUStatescriptStateTrackRay"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::SummonerBeamRay
             }
             "STUStatescriptStateModifyHealth"
                 if node.is_state()
                     && !node.is_action()
                     && self.contact_damage_tracker(key, node).is_none()
-                    && (self
-                        .world
-                        .admits_generic_player_runtime(self.site(id, node))
-                        || registration.permits(self.graph(id).index == 0x00be)) =>
+                    && (generic_player
+                        || (field(&node.fields, "m_DD792FF0").as_u64() == Some(3)
+                            && !field(field(&node.fields, "m_modifyHealth"), "m_loadout")
+                                .is_null())) =>
             {
                 let continuous = field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1);
                 let on_enter = !continuous
-                    && (field(&node.fields, "m_DD792FF0").as_u64() == Some(1)
-                        || (self.graph(id).index == 0x00be
-                            && field(&node.fields, "m_DD792FF0").as_u64() == Some(3)));
+                    && matches!(field(&node.fields, "m_DD792FF0").as_u64(), Some(1 | 3));
                 StateKind::GenericModifyHealth {
                     continuous,
                     on_enter,
                 }
             }
-            "STUStatescriptStatePet"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::Pet { entity: None }
-            }
-            "STUStatescriptStateCombatModFilter"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::CombatModFilter { registered: false }
-            }
-            "STUStatescriptStateDeflectProjectiles"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::DeflectProjectiles {
-                    reflect: false,
-                    half_angle_deg: 90.0,
-                }
-            }
-            "STU_23A00A53"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state()
-                    && node.contact_volume_bindings().is_none()
-                    && node.links("m_subgraphPlug").next().is_none() =>
-            {
-                StateKind::GenericContactSweep
-            }
-            "STU_431F3FCC"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::TargetAura { effect: 0 }
-            }
-            "STU_CB4905E9"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::TargetSubScript { child: None }
-            }
-            "STU_A9C4FF83"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::ConstantAccel
-            }
-            "STU_798B41F4" | "STU_92ED01D0"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::WallClimb
-            }
-            "STU_8B4B379C"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::Grapple
-            }
-            "STU_0A6BE10E"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::FilterArray
-            }
-            "STU_CF950CB5"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::RecallHistory
-            }
-            "STU_41B3FC2B"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::RecallRewind
-            }
-            "STU_C537444C"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::BallRoll { fireball: false }
-            }
-            "STU_550D0C5C" | "STU_C18969E1"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::HitTracker { hit_count: 0 }
-            }
-            "STUStatescriptStateRayCast"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::RayCast
-            }
-            "STU_D07EBF01" | "STU_72DDE005" | "STU_85124386" | "STU_61FE0F01" | "STU_5AFB02C7"
-            | "STU_45D3C742"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::EntityAttach { target: 0 }
-            }
-            "STU_3716E1D4" | "STU_D1BF5FA6" | "STU_75DE77A6" | "STU_96DB5529" | "STU_51BBFB1B"
-            | "STU_9163D489" | "STU_BEAB146F" | "STU_4D076571" | "STU_E3C424E1"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::ModifierControl {
-                    blocks_input: false,
-                }
-            }
-            "STU_C1BA7545"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 1 }
-            }
-            "STU_582E0D5F"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 2 }
-            }
-            "STU_FBFF5DE7"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 3 }
-            }
-            "STU_4773DA56"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 4 }
-            }
-            "STU_C168636D"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 5 }
-            }
-            "STU_54A1A6B6"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 6 }
-            }
-            "STU_EF4C12FB"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 7 }
-            }
-            "STU_6154B909" | "STU_1E356736"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::KinematicsControl { mode: 8 }
-            }
-            "STU_D09BD154"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::Plain
-            }
-            "STU_43DB06B1" | "STU_41484EE1" | "STU_6C7C71D8" | "STU_C3CA88AA"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::PlacementCast { valid: false }
-            }
-            "STU_746F8777" | "STUStatescriptStateBlinkEffect"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::TeleportEffect
-            }
-            "STU_FAC489FF" | "STU_57BDCAB6"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::ProximityTrigger { triggered: false }
-            }
-            "STU_C5D842D8"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::EntityStatus { mode: 1 }
-            }
-            "STU_B63ECEB8"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::EntityStatus { mode: 2 }
-            }
-            "STU_75C1D62C"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::EntityStatus { mode: 3 }
-            }
-            "STU_1E0773EB" | "STU_CB6C0ED7" | "STU_9700865B"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::UxPresenter
-            }
-            "STU_7D71FDF3"
-            | "STU_757BBC46"
-            | "STU_1F5ED928"
-            | "STU_94DAAA8C"
-            | "STU_FA98335E"
-            | "STU_D75CDECC"
-            | "STU_64CFBC4E"
-            | "STU_4DCDA966"
-            | "STU_875C9635"
-            | "STU_A103C85E"
-            | "STU_A6F5A33A"
-            | "STU_15F1260F"
-            | "STU_2D5C4AF5"
-            | "STU_D1D0DED6"
-            | "STUStatescriptStateAnimatedCamera"
-            | "STU_BA4C2296"
-            | "STU_CA861E44"
-            | "STU_0DB9E66B"
-            | "STU_353AF1A9"
-            | "STU_54FEB21C"
-                if self
-                    .world
-                    .admits_generic_player_runtime(self.site(id, node))
-                    && node.is_state() =>
-            {
-                StateKind::EntityStatus { mode: 0 }
-            }
-            _ if self
-                .world
-                .admits_generic_player_runtime(self.site(id, node))
-                && node.is_state()
-                && !matches!(
-                    self.graph(id).index,
-                    0x0ca5 | 0x0c87 | 0x0c8c | 0x0ca7 | 0x0cbc | 0x0ce0 | 0x0cf3 | 0x180a
-                )
-                && crate::script_init::vm::retail_catalog::classify_retail_state(&node.class)
-                    .is_some() =>
-            {
-                use crate::script_init::vm::retail_catalog::RetailStateBehavior;
-                match crate::script_init::vm::retail_catalog::classify_retail_state(&node.class)
-                    .expect("classified retail state")
-                {
-                    RetailStateBehavior::SubScript => StateKind::TargetSubScript { child: None },
-                    RetailStateBehavior::LogicalButton => StateKind::LogicalButton { down: false },
-                    RetailStateBehavior::ModifierLink => StateKind::ModifierControl {
-                        blocks_input: false,
-                    },
-                    RetailStateBehavior::SyncVars => StateKind::SyncVars,
-                    RetailStateBehavior::HeroOverride => StateKind::HeroOverride,
-                    RetailStateBehavior::AiTactic => StateKind::AiTactic,
-                    RetailStateBehavior::UxPresenter => StateKind::UxPresenter,
-                    RetailStateBehavior::EffectState => StateKind::EntityStatus { mode: 0 },
-                    RetailStateBehavior::SpatialModeState => StateKind::SpatialQuery,
-                    RetailStateBehavior::FieldDrivenState => StateKind::FieldDrivenState,
-                }
-            }
-            _ if registration.allows_runtime_fallback() && node.declares_runtime_plain_state() => {
-                StateKind::Plain
-            }
-            _ if !self.machine.strict => {
-                // runtime.py `state_type`: outside a strict component every
-                // unmodeled class gets the plain base lifecycle. The state
-                // stays wire-plain because the codec table carries no
-                // record for such a class.
-                self.record_tolerated_unknown(
-                    self.site(id, node),
-                    Issue::UnsupportedState(node.class.clone()),
-                );
-                StateKind::Plain
-            }
-            _ => {
-                self.report_diagnostic(
-                    self.site(id, node),
-                    Issue::UnsupportedState(node.class.clone()),
-                    registration.rejected(),
-                );
-                return Ok(());
-            }
+            _ => return None,
         };
-        self.activate_state(
-            id,
-            key,
-            node,
-            kind,
-            depth,
-            wave_bonus,
-            button_lock,
-            movement_scale,
-            timed_graph_duration,
-            position_duration,
-        )
+        Some(kind)
     }
+}
+
+fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
+    use crate::script_init::vm::retail_catalog::{RetailStateBehavior, classify_retail_state};
+    let kind = match node.class.as_str() {
+        "STUStatescriptStatePet" => StateKind::Pet { entity: None },
+        "STUStatescriptStateCombatModFilter" => StateKind::CombatModFilter { registered: false },
+        "STUStatescriptStateDeflectProjectiles" => StateKind::DeflectProjectiles {
+            reflect: false,
+            half_angle_deg: 90.0,
+        },
+        "STU_23A00A53"
+            if node.contact_volume_bindings().is_none()
+                && node.links("m_subgraphPlug").next().is_none() =>
+        {
+            StateKind::GenericContactSweep
+        }
+        "STU_431F3FCC" => StateKind::TargetAura { effect: 0 },
+        "STU_CB4905E9" => StateKind::TargetSubScript { child: None },
+        "STU_A9C4FF83" => StateKind::ConstantAccel,
+        "STU_798B41F4" | "STU_92ED01D0" => StateKind::WallClimb,
+        "STU_8B4B379C" => StateKind::Grapple,
+        "STU_0A6BE10E" => StateKind::FilterArray,
+        "STU_CF950CB5" => StateKind::RecallHistory,
+        "STU_41B3FC2B" => StateKind::RecallRewind,
+        "STU_C537444C" => StateKind::BallRoll { fireball: false },
+        "STU_550D0C5C" | "STU_C18969E1" => StateKind::HitTracker { hit_count: 0 },
+        "STUStatescriptStateRayCast" => StateKind::RayCast,
+        "STU_D07EBF01" | "STU_72DDE005" | "STU_85124386" | "STU_61FE0F01" | "STU_5AFB02C7"
+        | "STU_45D3C742" => StateKind::EntityAttach { target: 0 },
+        "STU_3716E1D4" | "STU_D1BF5FA6" | "STU_75DE77A6" | "STU_96DB5529" | "STU_51BBFB1B"
+        | "STU_9163D489" | "STU_BEAB146F" | "STU_4D076571" | "STU_E3C424E1" => {
+            StateKind::ModifierControl {
+                blocks_input: false,
+            }
+        }
+        "STU_C1BA7545" => StateKind::KinematicsControl { mode: 1 },
+        "STU_582E0D5F" => StateKind::KinematicsControl { mode: 2 },
+        "STU_FBFF5DE7" => StateKind::KinematicsControl { mode: 3 },
+        "STU_4773DA56" => StateKind::KinematicsControl { mode: 4 },
+        "STU_C168636D" => StateKind::KinematicsControl { mode: 5 },
+        "STU_54A1A6B6" => StateKind::KinematicsControl { mode: 6 },
+        "STU_EF4C12FB" => StateKind::KinematicsControl { mode: 7 },
+        "STU_6154B909" | "STU_1E356736" => StateKind::KinematicsControl { mode: 8 },
+        "STU_D09BD154" => StateKind::Plain,
+        "STU_43DB06B1" | "STU_41484EE1" | "STU_6C7C71D8" | "STU_C3CA88AA" => {
+            StateKind::PlacementCast { valid: false }
+        }
+        "STU_746F8777" | "STUStatescriptStateBlinkEffect" => StateKind::TeleportEffect,
+        "STU_FAC489FF" | "STU_57BDCAB6" => StateKind::ProximityTrigger { triggered: false },
+        "STU_C5D842D8" => StateKind::EntityStatus { mode: 1 },
+        "STU_B63ECEB8" => StateKind::EntityStatus { mode: 2 },
+        "STU_75C1D62C" => StateKind::EntityStatus { mode: 3 },
+        "STU_1E0773EB" | "STU_CB6C0ED7" | "STU_9700865B" => StateKind::UxPresenter,
+        "STU_7D71FDF3"
+        | "STU_757BBC46"
+        | "STU_1F5ED928"
+        | "STU_94DAAA8C"
+        | "STU_FA98335E"
+        | "STU_D75CDECC"
+        | "STU_64CFBC4E"
+        | "STU_4DCDA966"
+        | "STU_875C9635"
+        | "STU_A103C85E"
+        | "STU_A6F5A33A"
+        | "STU_15F1260F"
+        | "STU_2D5C4AF5"
+        | "STU_D1D0DED6"
+        | "STUStatescriptStateAnimatedCamera"
+        | "STU_BA4C2296"
+        | "STU_CA861E44"
+        | "STU_0DB9E66B"
+        | "STU_353AF1A9"
+        | "STU_54FEB21C" => StateKind::EntityStatus { mode: 0 },
+        _ => match classify_retail_state(&node.class)? {
+            RetailStateBehavior::SubScript => StateKind::TargetSubScript { child: None },
+            RetailStateBehavior::LogicalButton => StateKind::LogicalButton { down: false },
+            RetailStateBehavior::ModifierLink => StateKind::ModifierControl {
+                blocks_input: false,
+            },
+            RetailStateBehavior::SyncVars => StateKind::SyncVars,
+            RetailStateBehavior::HeroOverride => StateKind::HeroOverride,
+            RetailStateBehavior::AiTactic => StateKind::AiTactic,
+            RetailStateBehavior::UxPresenter => StateKind::UxPresenter,
+            RetailStateBehavior::EffectState => StateKind::EntityStatus { mode: 0 },
+            RetailStateBehavior::SpatialModeState => StateKind::SpatialQuery,
+            RetailStateBehavior::FieldDrivenState => StateKind::FieldDrivenState,
+        },
+    };
+    Some(kind)
 }

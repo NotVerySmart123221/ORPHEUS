@@ -312,9 +312,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         {
             return self.begin_ground_wave(key, node);
         }
-        if ((site.graph, node.pos) == (0x0B27, 95)
-            || self.world.admits_generic_player_runtime(site))
-            && has_target
+        if has_target
             && field(&node.fields, "m_04F3240D").is_null()
             && immediate
             && self.collect_shockwave(key, node, 0.0)?
@@ -532,10 +530,6 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
     ) -> Result<(), InitFault> {
         let site = self.site(key.instance, node);
         let generic = self.world.admits_generic_player_runtime(site);
-        if (site.graph, node.pos) != (0x0B27, 15) && !generic {
-            self.report(site, Issue::UnsupportedState(node.class.clone()));
-            return Ok(());
-        }
         let enabled = if generic {
             let toggle = field(&node.fields, "m_A6BB0869");
             toggle.is_null()
@@ -564,9 +558,6 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .expect("placement selector state");
         let site = self.site(key.instance, node);
         let generic = self.world.admits_generic_player_runtime(site);
-        if (site.graph, node.pos) != (0x0B27, 15) && !generic {
-            return Ok(());
-        }
         let sampled = matches!(
             self.state(key).map(|state| state.kind),
             Some(StateKind::PlacementSelector { sampled: true, .. })
@@ -886,12 +877,14 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             .unwrap_or(if multiplicative { 1.0 } else { 0.0 });
         if multiplicative
             && value == 0.0
-            && self.graph(id).index == 0x0033
-            && matches!(node.pos, 43..=46)
+            && field(&node.fields, "m_50530EAB")
+                .get("$")
+                .and_then(Json::as_str)
+                == Some("STUConfigVarExpression")
         {
-            // Retail 0x0033 custom-game damage/healing multipliers evaluate
-            // `var[9737] * ruleset[9529/9533/9534/9524]`. Unset ruleset scalars
-            // default to 1.0 rather than zeroing all combat damage and healing.
+            // Custom-game damage/healing multipliers evaluate `var * ruleset[...]`.
+            // Unset ruleset scalars default to 1.0 rather than zeroing all combat
+            // damage and healing.
             value = 1.0;
         }
         let cc_immune = self

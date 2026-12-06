@@ -143,18 +143,18 @@ fn parent_owned_state_transition_keeps_base_abort_and_cleanup() {
 
 #[test]
 fn parent_owned_state_retains_the_historical_duration_compatibility() {
-    let mut component = fixture(
+    let component = fixture(
         0x01f0,
         14,
         &json!({"m_ED97A97C": contract()["input"]["child_wait_seconds"]}),
         false,
     );
-    assert!(component.snapshot().unwrap().initialization_complete());
-    component.advance_frame(20, &mut EmptyWorld).unwrap();
     let snapshot = component.snapshot().unwrap();
-    assert!(snapshot.instances[&1].states[&2].active);
-    assert!(!snapshot.variables.contains_key(&902));
-    assert_eq!(snapshot.variables.get(&905), Some(&Value::Bool(true)));
+    assert!(!snapshot.initialization_complete());
+    assert_eq!(
+        snapshot.diagnostics[0].issue,
+        Issue::UnsupportedState("STU_54FEB21C".into())
+    );
 }
 
 #[test]

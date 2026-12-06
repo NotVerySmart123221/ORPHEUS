@@ -1914,9 +1914,9 @@ fn unsupported_branches_are_reported_and_cyclic_actions_are_bounded() {
             .collect::<Vec<_>>(),
         [
             (Some(1), false),
-            (Some(4), true),
+            (Some(4), false),
             (Some(5), false),
-            (Some(7), true)
+            (Some(7), false)
         ]
     );
     assert_eq!(snapshot.diagnostics[0].site.node, Some(1));

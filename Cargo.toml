@@ -199,12 +199,21 @@ debug = false
 [profile.dev.package."*"]
 opt-level = 2
 
+[profile.dev.package.orpheus-statescript]
+opt-level = 0
+
+[profile.test.package.orpheus-statescript]
+opt-level = 0
+
 [profile.playtest]
 inherits = "release"
 opt-level = 1
 codegen-units = 256
 incremental = true
 debug = false
+
+[profile.playtest.package.orpheus-statescript]
+opt-level = 0
 
 [profile.gametest]
 inherits = "release"
@@ -213,3 +222,6 @@ codegen-units = 256
 incremental = true
 debug = false
 debug-assertions = true
+
+[profile.gametest.package.orpheus-statescript]
+opt-level = 0

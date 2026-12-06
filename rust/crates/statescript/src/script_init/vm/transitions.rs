@@ -929,8 +929,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         }
         let mut vars = Variables::new();
         let mut entity_vars = Variables::new();
-        if (site.graph, node.pos, graph) == (0x0c95, 7, 0x0ce2) {
-            let schema = node.field("m_36F7B64C.m_36F7B64C").unwrap_or(&Json::Null);
+        let schema = node.field("m_36F7B64C.m_36F7B64C").unwrap_or(&Json::Null);
+        if node.class == "STU_37D754C8" && !field(schema, "m_17BB822A").is_null() {
             if field(schema, "$").as_str() != Some("STU_29C4C486")
                 || !field(schema, "m_CB2634D7").is_null()
                 || field(schema, "m_75408640").as_u64() != Some(0)
@@ -942,7 +942,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             for row in array_field(schema, "m_17BB822A") {
                 self.spend("subscript schema override")?;
                 let identifier = asset_guid(field(row, "m_0D09D2D9")).filter(|id| {
-                    matches!(id, 0x0d80_0000_0000_01af | 0x0d80_0000_0000_01f5)
+                    id >> 48 == 0x0d80
+                        && (*id as u16) != 0
                         && field(row, "$").as_str() == Some("STU_6364CD4F")
                 });
                 let Some(identifier) = identifier else {

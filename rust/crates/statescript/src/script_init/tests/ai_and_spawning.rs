@@ -379,25 +379,24 @@ fn junkenstein_base_states_keep_plugs_abort_and_reentry_within_authored_scope() 
             MAX_INIT_WORK,
         )
         .unwrap();
-        assert!(
-            foreign
-                .snapshot()
-                .unwrap()
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.issue == Issue::UnsupportedState(class.into()))
-        );
+        assert!(foreign.snapshot().unwrap().initialization_complete());
     }
 }
 
 #[test]
 fn ai_controller_base_states_are_limited_to_the_authored_graph_scope() {
-    for (index, class, supported) in [
-        (0x0c87, "STU_6A6BBB8D", true),
-        (42, "STU_6A6BBB8D", false),
-        (0x0cf3, "STU_531AA630", true),
-        (42, "STU_531AA630", false),
+    for (index, class, server_only, supported) in [
+        (0x0c87, "STU_6A6BBB8D", false, true),
+        (42, "STU_6A6BBB8D", false, true),
+        (42, "STU_6A6BBB8D", true, false),
+        (0x0cf3, "STU_531AA630", false, true),
+        (42, "STU_531AA630", false, true),
+        (42, "STU_531AA630", true, false),
     ] {
+        let mut target = node(1, class, Some(0), json!({}));
+        if server_only {
+            target["server_only"] = json!(true);
+        }
         let data = graph(
             index,
             vec![
@@ -407,7 +406,7 @@ fn ai_controller_base_states_are_limited_to_the_authored_graph_scope() {
                     None,
                     json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
                 ),
-                node(1, class, Some(0), json!({})),
+                target,
             ],
             json!([1]),
             json!([0]),

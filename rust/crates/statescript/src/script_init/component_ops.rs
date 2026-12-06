@@ -401,14 +401,20 @@ impl Component {
     ) -> Result<(), InitFault> {
         let snapshot = &self.machine.snapshot;
         let pause = room_pause || snapshot.boss_pause_active();
-        let receivers: Vec<_> = snapshot.instances.iter().filter_map(|(&id, instance)| {
-            let raw = 56;
-            let state = instance.states.get(&raw)?;
-            (instance.graph == 0x0cbc
-                && state.active
-                && matches!(state.kind, StateKind::BossPauseReceiver { receiving } if receiving != pause))
-                .then_some(StateKey { instance: id, raw })
-        }).collect();
+        let receivers: Vec<_> = snapshot
+            .instances
+            .iter()
+            .flat_map(|(&id, instance)| {
+                instance.states.iter().filter_map(move |(&raw, state)| {
+                    (state.active
+                        && matches!(
+                            state.kind,
+                            StateKind::BossPauseReceiver { receiving } if receiving != pause
+                        ))
+                    .then_some(StateKey { instance: id, raw })
+                })
+            })
+            .collect();
         if receivers.is_empty() {
             return Ok(());
         }
@@ -737,16 +743,25 @@ impl Component {
     }
 
     pub fn gate_approach_instance(&self) -> Option<u16> {
+        const GATE_ARRIVAL_MESSAGE: u64 = 0x0240_0000_0000_0682;
         let snapshot = self.snapshot()?;
         if !snapshot.initialization_complete() {
             return None;
         }
         snapshot.instances.iter().find_map(|(&id, instance)| {
-            (instance.graph == 0x0c87 && instance.retire_after_frame.is_none()).then_some(id)
+            (instance.retire_after_frame.is_none()
+                && self.graphs.graph(instance.graph).is_some_and(|graph| {
+                    graph.nodes.iter().any(|node| {
+                        node.class == "STUStatescriptActionSendGameMessage"
+                            && node.game_message_id() == Some(GATE_ARRIVAL_MESSAGE)
+                    })
+                }))
+            .then_some(id)
         })
     }
 
     pub fn queue_gate_arrival(&mut self, frame: u32, instance: u16) -> Result<(), InitFault> {
+        const GATE_ARRIVAL_MESSAGE: u64 = 0x0240_0000_0000_0682;
         let due_ms = frame_start(frame);
         if due_ms < self.machine.now_ms {
             return Err(InitFault::FrameOrder {
@@ -754,9 +769,23 @@ impl Component {
                 now_ms: self.machine.now_ms,
             });
         }
+        let entry_pos = self
+            .machine
+            .snapshot
+            .instances
+            .get(&instance)
+            .and_then(|inst| self.graphs.graph(inst.graph))
+            .and_then(|graph| {
+                graph.nodes.iter().find_map(|node| {
+                    (node.class == "STUStatescriptActionSendGameMessage"
+                        && node.game_message_id() == Some(GATE_ARRIVAL_MESSAGE))
+                    .then_some(node.pos)
+                })
+            })
+            .unwrap_or(20);
         self.machine
             .queues
-            .push(instance, due_ms, Event::Entry(20))?;
+            .push(instance, due_ms, Event::Entry(entry_pos))?;
         Ok(())
     }
 

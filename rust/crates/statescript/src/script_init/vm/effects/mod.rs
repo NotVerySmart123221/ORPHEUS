@@ -356,7 +356,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         else {
             return Ok(());
         };
-        if node.pos == 48 && target == Value::Array(Vec::new()) {
+        if target == Value::Array(Vec::new()) {
             return Ok(());
         }
         let config = field(&node.fields, "m_modifyHealth");

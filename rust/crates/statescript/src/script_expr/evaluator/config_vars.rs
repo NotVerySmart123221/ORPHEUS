@@ -891,13 +891,7 @@ impl Evaluator {
                 }
                 let entity = self.config(child(config, "m_entity"), context, nested)?;
                 let scale = match first_scalar(&entity) {
-                    // Retail knockback scale multiplier (`1.0` default; Reinhardt
-                    // Steadfast passive reduces knockback by 30% -> `0.7`).
-                    Some(Value::Entity(id))
-                        if *id != 0 && context.entity_hero(*id) == Some(0x02e0_0000_0000_0007) =>
-                    {
-                        0.7
-                    }
+                    Some(Value::Entity(id)) if *id != 0 => context.entity_knockback_scale(*id),
                     _ => 1.0,
                 };
                 Value::Float(scale)

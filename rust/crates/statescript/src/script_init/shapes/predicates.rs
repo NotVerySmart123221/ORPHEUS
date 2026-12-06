@@ -29,66 +29,56 @@ pub(in crate::script_init) fn is_projected_self_message(
         && node.valid_message_parameters(usize::MAX)
 }
 
-pub(in crate::script_init) fn persistent_message(graph: u32, node: &Node) -> Option<u64> {
+pub(in crate::script_init) fn persistent_message(node: &Node) -> Option<u64> {
     let message = node
         .field("m_gameMessage.m_gameMessage")
         .and_then(asset_guid)?;
     let fields = &node.fields;
     let target = field(fields, "m_target");
-    if (graph, node.pos, message) == (0x0cc7, 39, RESULT_SUMMARY)
-        || (graph, node.pos, message) == (0x0cc7, 82, RESULT_SUMMARY)
+    if is_message_recipient_set(target)
+        && field(fields, "m_67FD6A60").as_u64() == Some(1)
+        && field(fields, "m_priority").is_null()
     {
-        return (is_message_recipient_set(target)
+        if message == RESULT_SUMMARY
             && script_expr::native_shape(field(target, "m_targets"), "STU_A3DEF368", None)
-            && field(fields, "m_67FD6A60").as_u64() == Some(1)
-            && field(fields, "m_priority").is_null())
-        .then_some(message);
-    }
-    if (graph, node.pos, message) == (0x0cbc, 122, 0x0240_0000_0000_0744) {
-        // The self-targeted receiver at 0D24:2 is client-only.
-        return (is_message_recipient_set(target)
+        {
+            return Some(message);
+        }
+        if message == 0x0240_0000_0000_0744
             && script_expr::native_shape(field(target, "m_targets"), "STU_B5A0CAF0", None)
-            && field(fields, "m_67FD6A60").as_u64() == Some(1)
             && field(fields, "m_params").is_null()
-            && field(fields, "m_priority").is_null())
-        .then_some(message);
+        {
+            return Some(message);
+        }
     }
-    let notify = match (graph, node.pos, message) {
-        (0x0c8c, 17 | 126, 0x0240_0000_0000_0694) | (0x0c8c, 83, 0x0240_0000_0000_06a8)
-            if field(fields, "m_params").is_null() =>
+    if field(target, "$").as_str() != Some("STU_1D719351")
+        || field(target, "m_111E4A0E").as_u64() != Some(0)
+        || field(target, "m_6A8DB059").as_u64() != Some(1)
+        || !field(fields, "m_priority").is_null()
+    {
+        return None;
+    }
+    let notify = field(fields, "m_67FD6A60").as_u64()?;
+    if field(target, "m_1199BFE0").as_u64() != Some(notify) {
+        return None;
+    }
+    if notify == 0 && message == BOSS_CAMERA {
+        let [focus, bone] = array_field(fields, "m_params") else {
+            return None;
+        };
+        if message_parameter_id(focus) != 8
+            || !script_expr::native_shape(field(focus, "m_value"), "STU_B5A0CAF0", None)
+            || message_parameter_id(bone) != 0x3b6
+            || !matches!(script_expr::dynamic(field(bone, "m_value")), Ok(Some(variable)) if variable.id == 8695)
         {
-            1
+            return None;
         }
-        (0x0c8c, 18, POST_MATCH_PHASE) => 1,
-        (0x180a, 7, POST_MATCH_SIGNAL) if field(fields, "m_params").is_null() => 1,
-        (0x0ce0, 15, BOSS_PAUSE) | (0x0c8c, 76 | 92, BOSS_PAUSE)
-            if field(fields, "m_params").is_null() =>
-        {
-            1
-        }
-        (0x0ced, 9, 0x0240_0000_0000_0721) if field(fields, "m_params").is_null() => 1,
-        (0x0ce0, 21, BOSS_CAMERA) => {
-            let [focus, bone] = array_field(fields, "m_params") else {
-                return None;
-            };
-            if message_parameter_id(focus) != 8
-                || !script_expr::native_shape(field(focus, "m_value"), "STU_B5A0CAF0", None)
-                || message_parameter_id(bone) != 0x3b6
-                || !matches!(script_expr::dynamic(field(bone, "m_value")), Ok(Some(variable)) if variable.id == 8695)
-            {
-                return None;
-            }
-            0
-        }
-        _ => return None,
-    };
-    (field(target, "$").as_str() == Some("STU_1D719351")
-        && field(target, "m_111E4A0E").as_u64() == Some(0)
-        && field(target, "m_1199BFE0").as_u64() == Some(notify)
-        && field(target, "m_6A8DB059").as_u64() == Some(1)
-        && field(fields, "m_67FD6A60").as_u64() == Some(notify)
-        && field(fields, "m_priority").is_null())
-    .then_some(message)
+        return Some(message);
+    }
+    if notify == 1 && (field(fields, "m_params").is_null() || message == POST_MATCH_PHASE) {
+        return Some(message);
+    }
+    None
 }
 
 pub(in crate::script_init) fn living_body_array_shape(node: &Node) -> bool {
@@ -216,63 +206,39 @@ pub(in crate::script_init) fn is_local_velocity_action(node: &Node) -> bool {
         })
 }
 
-// These authored placements resolve to the PC base State.
-pub(in crate::script_init) fn encounter_base_state_shape(graph: u32, node: &Node) -> Option<bool> {
-    let placement = (graph, node.pos);
-    let allowed = match node.class.as_str() {
-        "STU_87621906" => placement == (0x0033, 30),
-        "STU_0DB9E66B" => matches!(
-            placement,
-            (0x006b, 38) | (0x0079, 42) | (0x01c9, 65) | (0x224e, 25)
-        ),
-        "STU_200B27C5" => matches!(
-            placement,
-            (0x0aaa, 2) | (0x0bc6, 9) | (0x0cb5, 2) | (0x0cd2, 24 | 52) | (0x185d, 2 | 41 | 49)
-        ),
-        "STU_AF1A4047" => matches!(
-            placement,
-            (0x0aaa, 3) | (0x0bc6, 12) | (0x0cd2, 37) | (0x185d, 46)
-        ),
-        "STU_55F72184" => matches!(
-            placement,
-            (0x0aaa, 4) | (0x0bc6, 8) | (0x0cb5, 10) | (0x0cd2, 22 | 31) | (0x185d, 8 | 39)
-        ),
-        "STU_E834E718" => matches!(
-            placement,
-            (0x0aaa, 5) | (0x0bc6, 7) | (0x0cb5, 3) | (0x0cd2, 23 | 30) | (0x185d, 3 | 40)
-        ),
-        "STU_632B74B9" => matches!(
-            placement,
-            (0x0aaa, 10) | (0x0bc6, 6) | (0x0cb5, 16) | (0x0cd2, 18 | 53) | (0x185d, 23 | 35)
-        ),
-        "STU_D3CDCF04" => matches!(placement, (0x0aaa, 17 | 24) | (0x0cd2, 44 | 49)),
-        "STU_D52B9026" => matches!(
-            placement,
-            (0x0aaa, 28) | (0x0bc6, 27) | (0x0cb5, 12) | (0x0cd2, 21) | (0x185d, 15 | 38)
-        ),
-        "STU_724DFBC6" => matches!(
-            placement,
-            (0x0aaa, 30)
-                | (0x0bc6, 28)
-                | (0x0cb5, 19 | 31)
-                | (0x0cd2, 17 | 27 | 29 | 51)
-                | (0x185d, 24 | 34)
-        ),
-        "STU_93088159" => matches!(
-            placement,
-            (0x0aaa, 33) | (0x0cba, 28) | (0x185d, 53) | (0x0ce0, 6 | 40) | (0x0d03, 8 | 10)
-        ),
-        "STU_E0D2F3AA" => matches!(placement, (0x0bc6, 14 | 25) | (0x0cd2, 38) | (0x185d, 31)),
-        "STU_B17E88C9" => matches!(
-            placement,
-            (0x0cb5, 15) | (0x0cd2, 19 | 26) | (0x185d, 22 | 36)
-        ),
-        "STU_4531992F" => placement == (0x0cb5, 20),
-        "STU_F4BBA185" => placement == (0x185d, 47),
-        "STU_14611C1B" => matches!(placement, (0x0ce0, 42 | 43) | (0x0d03, 15 | 16)),
-        _ => return None,
-    };
-    Some(!node.server_only && allowed)
+// Presentation state classes that resolve to the PC base State when not server-only.
+pub(in crate::script_init) fn encounter_base_state_shape(node: &Node) -> bool {
+    node.is_state()
+        && !node.server_only
+        && matches!(
+            node.class.as_str(),
+            "STU_87621906"
+                | "STU_0DB9E66B"
+                | "STU_200B27C5"
+                | "STU_AF1A4047"
+                | "STU_55F72184"
+                | "STU_E834E718"
+                | "STU_632B74B9"
+                | "STU_D3CDCF04"
+                | "STU_D52B9026"
+                | "STU_724DFBC6"
+                | "STU_93088159"
+                | "STU_E0D2F3AA"
+                | "STU_B17E88C9"
+                | "STU_4531992F"
+                | "STU_F4BBA185"
+                | "STU_14611C1B"
+                | "STU_6A6BBB8D"
+                | "STU_918B3FA9"
+                | "STU_531AA630"
+                | "STU_76F3EAEF"
+        )
+}
+
+pub(in crate::script_init) fn is_health_capacity_pool(node: &Node) -> bool {
+    node.is_networked()
+        && !field(&node.fields, "m_BCFDD2E9").is_null()
+        && pool_kind(field(&node.fields, "m_7E8B666C")) == Some(PoolKind::Health)
 }
 
 pub(in crate::script_init) fn is_client_subgraph_controller(graph: &Graph, node: &Node) -> bool {
@@ -436,8 +402,7 @@ pub(in crate::script_init) fn is_wave_health_pool(node: &Node) -> bool {
     let amount = config("m_amount");
     let source = field(amount, "m_814F8EC3");
     let pool_source = config("m_69A20070");
-    matches!(node.pos, 1 | 4 | 5 | 26 | 43 | 113)
-        && node.is_networked()
+    node.is_networked()
         && pool_kind(config("m_7E8B666C")) == Some(PoolKind::Health)
         && script_expr::native_shape(pool_source, "STU_FEDD683C", Some("m_entity"))
         && script_expr::native_shape(field(pool_source, "m_entity"), "STU_B5A0CAF0", None)

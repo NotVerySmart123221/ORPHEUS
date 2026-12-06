@@ -5,9 +5,7 @@ use serde_json::Value as Json;
 use crate::{
     script_expr::{self, Scope, Variable},
     script_graph::{Graph, Node, asset_guid, message_parameter_id},
-    script_runtime::{
-        BOSS_CAMERA, BOSS_PAUSE, POST_MATCH_PHASE, POST_MATCH_SIGNAL, PoolKind, RESULT_SUMMARY,
-    },
+    script_runtime::{BOSS_CAMERA, POST_MATCH_PHASE, PoolKind, RESULT_SUMMARY},
     script_wire::Value,
 };
 

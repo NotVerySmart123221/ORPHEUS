@@ -7,7 +7,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         node: &Node,
     ) -> Result<(), InitFault> {
         let site = self.site(key.instance, node);
-        if matches!((site.graph, site.node), (0x006b, Some(6 | 7 | 121))) {
+        if field(&node.fields, "m_8DCA77B6").is_null()
+            && !field(&node.fields, "m_05BE62DD").is_null()
+        {
             let radius = self
                 .creation_scalar(
                     key.instance,
@@ -609,30 +611,11 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
     ) -> Result<(), InitFault> {
         let site = self.site(key.instance, node);
         let target = field(&node.fields, "m_14EDDDA7");
-        let (name, shape) = match (site.graph, node.pos) {
-            (0x0cf3, 21..=25) => (
-                0x7105 + u64::from(node.pos - 21),
-                script_expr::native_shape(target, "STU_B5A0CAF0", None),
-            ),
-            (0x0cbc, 20 | 21 | 22 | 27 | 109) | (0x0d1d, 6 | 11 | 73) => {
-                let name = match (site.graph, node.pos) {
-                    (0x0cbc, 20) => 0x4ccc,
-                    (0x0cbc, 21) => 0x4ccd,
-                    (0x0cbc, 22) => 0x4cce,
-                    (0x0cbc, 27) => 0x4cd3,
-                    (0x0cbc, 109) => 0x6abf,
-                    (0x0d1d, 6) => 0x5768,
-                    (0x0d1d, 11) => 0x5769,
-                    _ => 0x5e06,
-                };
-                (
-                    name,
-                    script_expr::native_shape(target, "STU_DB742151", Some("m_entity")),
-                )
-            }
-            _ => (0, false),
-        };
-        let name = 0x0de0_0000_0000_0000 | name;
+        let name = asset_guid(field(&node.fields, "m_overrideName"))
+            .filter(|&id| id >> 48 == 0x0de0 && id & 0xffff_ffff_ffff != 0)
+            .unwrap_or(0);
+        let shape = script_expr::native_shape(target, "STU_B5A0CAF0", None)
+            || script_expr::native_shape(target, "STU_DB742151", Some("m_entity"));
         if !shape || asset_guid(field(&node.fields, "m_overrideName")) != Some(name) {
             self.report(
                 site,
@@ -901,7 +884,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             self.report(site, Issue::UnsupportedField("wave health amount"));
             return Ok(());
         };
-        if amount == 0.0 && node.pos == 43 && difficulty == 0 {
+        if amount == 0.0 && difficulty == 0 {
             return Ok(());
         }
         if amount <= 0.0 {

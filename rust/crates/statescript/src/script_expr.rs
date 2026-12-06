@@ -450,6 +450,10 @@ pub trait Context {
         None
     }
 
+    fn entity_knockback_scale(&mut self, _entity: u32) -> f64 {
+        1.0
+    }
+
     fn entity_definition(&mut self, _entity: u32) -> Option<u64> {
         None
     }
