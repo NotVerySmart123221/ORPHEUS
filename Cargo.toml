@@ -207,7 +207,7 @@ opt-level = 2
 inherits = "release"
 opt-level = 1
 codegen-units = 256
-incremental = false
+incremental = true
 debug = false
 
 [profile.playtest.package.orpheus-statescript]
@@ -217,7 +217,7 @@ opt-level = 0
 inherits = "release"
 opt-level = 3
 codegen-units = 256
-incremental = false
+incremental = true
 debug = false
 debug-assertions = true
 

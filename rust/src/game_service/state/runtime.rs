@@ -42,7 +42,6 @@ impl State {
                 .is_some_and(|room| room.members.is_empty())
             {
                 self.rooms.remove(&id);
-                self.room_threads.remove(&id);
             }
         }
         Ok(())
@@ -232,6 +231,7 @@ impl State {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub(in super::super::super) fn world_started(&self) -> bool {
         self.rooms
             .values()
@@ -358,35 +358,21 @@ impl State {
             }
             // Preserve the existing global phase order: movement, projectiles,
             // respawn/history, then loading and delivery.
-            // Dispatch independent rooms in parallel across their dedicated per-room OS threads.
             let ids: Vec<_> = self.rooms.keys().copied().collect();
-            let mut bot_pending = Vec::with_capacity(ids.len());
             for id in ids {
                 let (simulate, room_tick, room_now, _) =
                     room_tick_plan(&room_plans, id, tick, now, drain, send_frames);
                 if !simulate {
                     continue;
                 }
-                if let Some(room) = self.rooms.remove(&id) {
-                    let rx =
-                        self.room_threads
-                            .ensure(id)
-                            .dispatch(room, RoomStage::Bots, move |room| {
-                                room.advance_custom_mode(room_now)?;
-                                if let Some(world) = &mut room.world {
-                                    world.scene.step_bots(room_tick, &world.patrol)?;
-                                }
-                                room.advance_mines(room_tick, room_now)?;
-                                Ok(())
-                            });
-                    bot_pending.push((id, rx));
-                }
-            }
-            for (id, rx) in bot_pending {
-                if let Ok((room, result)) = rx.recv() {
-                    self.rooms.insert(id, room);
-                    self.finish(id, RoomStage::Bots, None, result)?;
-                }
+                self.room_work(id, RoomStage::Bots, None, |room| {
+                    room.advance_custom_mode(room_now)?;
+                    if let Some(world) = &mut room.world {
+                        world.scene.step_bots(room_tick, &world.patrol)?;
+                    }
+                    room.advance_mines(room_tick, room_now)?;
+                    Ok(())
+                })?;
             }
             let connections: Vec<_> = self.order.keys().copied().collect();
             let schemas = Arc::clone(&self.schemas);
@@ -479,28 +465,15 @@ impl State {
                 })?;
             }
             let ids: Vec<_> = self.rooms.keys().copied().collect();
-            let mut finish_pending = Vec::with_capacity(ids.len());
             for id in ids {
                 let (simulate, room_tick, room_now, _) =
                     room_tick_plan(&room_plans, id, tick, now, drain, send_frames);
                 if !simulate {
                     continue;
                 }
-                if let Some(room) = self.rooms.remove(&id) {
-                    let rx = self.room_threads.ensure(id).dispatch(
-                        room,
-                        RoomStage::FinishTick,
-                        move |room| room.finish_simulation(room_tick, room_now),
-                    );
-                    finish_pending.push((id, rx));
-                }
-            }
-            for (id, rx) in finish_pending {
-                let Ok((room, raw_result)) = rx.recv() else {
-                    continue;
-                };
-                self.rooms.insert(id, room);
-                let result = self.finish(id, RoomStage::FinishTick, None, raw_result)?;
+                let result = self.room_work(id, RoomStage::FinishTick, None, |room| {
+                    room.finish_simulation(room_tick, room_now)
+                })?;
                 if let Some(recorder) = &self.career_recorder {
                     if let Some(room) = self.rooms.get_mut(&id) {
                         if let Some(world) = &mut room.world {

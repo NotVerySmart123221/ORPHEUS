@@ -770,3 +770,80 @@ fn prepared_fault_keeps_other_room_input_world_and_patrol_alive() {
         service.stop().unwrap();
     }
 }
+
+#[test]
+fn concurrent_live_rooms_execute_on_distinct_persistent_os_threads() {
+    let schemas = Arc::new(fixture());
+    let mut service = GameService::bind(local(), Arc::clone(&schemas)).unwrap();
+    let room_a: MatchId = [0xAA01, 0x0001];
+    let room_b: MatchId = [0xBB02, 0x0002];
+
+    let ticket_a = service
+        .open_match(room_a, GameMap::practice_range(), roster(1))
+        .unwrap()
+        .pop()
+        .unwrap();
+    let ticket_b = service
+        .open_match(room_b, GameMap::practice_range(), roster(1))
+        .unwrap()
+        .pop()
+        .unwrap();
+
+    let mut client_a = join(&service, &ticket_a, &schemas);
+    let mut client_b = join(&service, &ticket_b, &schemas);
+
+    let tid_a1 = service
+        .request(|reply| Request::RoomThreadId { id: room_a, reply })
+        .unwrap()
+        .expect("room A must have a live resident thread");
+    let tid_b1 = service
+        .request(|reply| Request::RoomThreadId { id: room_b, reply })
+        .unwrap()
+        .expect("room B must have a live resident thread");
+
+    assert_ne!(
+        tid_a1, tid_b1,
+        "concurrent rooms must run on distinct OS threads"
+    );
+    assert_ne!(tid_a1, thread::current().id());
+    assert_ne!(tid_b1, thread::current().id());
+
+    ping(&mut client_a, &schemas, 501);
+    ping(&mut client_b, &schemas, 601);
+
+    // Verify each room stays pinned to its same persistent OS thread across ticks.
+    let tid_a2 = service
+        .request(|reply| Request::RoomThreadId { id: room_a, reply })
+        .unwrap()
+        .expect("room A thread must persist");
+    let tid_b2 = service
+        .request(|reply| Request::RoomThreadId { id: room_b, reply })
+        .unwrap()
+        .expect("room B thread must persist");
+    assert_eq!(tid_a1, tid_a2);
+    assert_eq!(tid_b1, tid_b2);
+
+    // Fault room A with a panic and verify room B's persistent thread survives undisturbed.
+    inject(
+        &service,
+        room_a,
+        RoomStage::FinishTick,
+        InjectedFault::Panic,
+    );
+    let records = wait_for_fault(&service);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, room_a);
+    assert!(
+        service
+            .request(|reply| Request::RoomThreadId { id: room_a, reply })
+            .unwrap()
+            .is_none()
+    );
+    let tid_b3 = service
+        .request(|reply| Request::RoomThreadId { id: room_b, reply })
+        .unwrap()
+        .expect("room B must remain on its resident thread after room A panicked");
+    assert_eq!(tid_b1, tid_b3);
+    ping(&mut client_b, &schemas, 602);
+    service.stop().unwrap();
+}

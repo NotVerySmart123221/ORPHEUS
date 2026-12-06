@@ -1,4 +1,10 @@
-//! Worker event loop, UDP I/O polling, and tick scheduling.
+//! Lightweight UDP router event loop (`orpheus-game` thread).
+//!
+//! Polls incoming UDP datagrams and external `GameService` requests, performing
+//! only non-blocking routing, cipher open, immediate bare ACKs, and lifecycle
+//! coordination while each live `Room` runs on its own persistent OS thread.
+
+use std::net::UdpSocket as StdUdpSocket;
 
 use super::*;
 
@@ -7,6 +13,8 @@ pub(super) const REQUESTS: Token = Token(1);
 pub(super) const RECEIVE_BATCH: usize = 64;
 pub(super) const INPUT_PER_PEER: usize = 16;
 pub(super) const INPUT_PER_TURN: usize = 64;
+
+const ROUTER_SWEEP_PERIOD: Duration = Duration::from_millis(16);
 
 pub(super) fn leave_message() -> Message {
     Message {
@@ -22,6 +30,7 @@ pub(super) fn wall_nanoseconds() -> u64 {
     u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)
 }
 
+#[cfg(test)]
 pub(super) fn send(socket: &UdpSocket, outgoing: Outgoing) -> io::Result<u32> {
     let count = socket.send_to(&outgoing.datagram, outgoing.address)?;
     if count != outgoing.datagram.len() {
@@ -39,8 +48,10 @@ pub(super) struct WorkerOptions {
     pub(super) debug_control: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     socket: UdpSocket,
+    tx_socket: Arc<StdUdpSocket>,
     mut poll: Poll,
     requests: mpsc::Receiver<Request>,
     stopping: Arc<AtomicBool>,
@@ -55,12 +66,16 @@ pub(super) fn run(
             return Ok(());
         }
     };
-    let mut state = State::new(schemas, patrol);
-    state.timing = options.collect_timing.then(WorkerTiming::new);
-    #[cfg(any(test, feature = "inspector"))]
-    {
-        state.debug_control_enabled = options.debug_control;
-    }
+    let start = Instant::now();
+    let mut router = router::UdpRouter::new(
+        schemas,
+        patrol,
+        tx_socket,
+        start,
+        options.collect_timing,
+        #[cfg(any(test, feature = "inspector"))]
+        options.debug_control,
+    );
     #[cfg(feature = "inspector")]
     {
         crate::owner_trace::enabled();
@@ -69,35 +84,22 @@ pub(super) fn run(
     if ready.send(Ok(())).is_err() {
         return Ok(());
     }
-    let start = Instant::now();
-    let mut due = Duration::ZERO;
-    let mut events = Events::with_capacity(2);
+    let mut next_sweep = ROUTER_SWEEP_PERIOD;
+    let mut events = Events::with_capacity(4);
     // An oversized datagram must never be accepted as a truncated valid one.
     let mut buffer = [0; 65_536];
     let mut socket_ready = false;
-    let mut timer_guard: Option<orpheus_launcher::HighResTimerGuard> = None;
     while !stopping.load(Ordering::Acquire) {
-        if state.rooms.is_empty() {
-            timer_guard = None;
-        } else if timer_guard.is_none() {
-            timer_guard = Some(orpheus_launcher::HighResTimerGuard::acquire());
-        }
-        let measure_turn = state.timing.is_some() && state.world_started();
-        let request_start = measure_turn.then(Instant::now);
         let mut handled = 0;
         for request in requests.try_iter().take(RECEIVE_BATCH) {
-            state.handle_request(request, start.elapsed())?;
+            router.handle_request(request, start.elapsed())?;
             handled += 1;
         }
-        let requests_work = request_start
-            .filter(|_| handled != 0)
-            .map(|at| at.elapsed());
-        let receive_start = (measure_turn && socket_ready).then(Instant::now);
         if socket_ready {
             for _ in 0..RECEIVE_BATCH {
                 match socket.recv_from(&mut buffer) {
                     Ok((count, address)) => {
-                        state.receive(&socket, &buffer[..count], address, start.elapsed())?;
+                        router.receive_datagram(&buffer[..count], address, start.elapsed())?;
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         socket_ready = false;
@@ -113,48 +115,34 @@ pub(super) fn run(
                     {
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        router.shutdown();
+                        return Err(error);
+                    }
                 }
             }
         }
-        let receive_work = receive_start.map(|at| at.elapsed());
-        let input_before = state.timing.as_ref().map(|timing| timing.input_budget.used);
-        let input_start = measure_turn.then(Instant::now);
-        let input_ready = state.advance_input(start.elapsed())?;
-        if let (Some(timing), Some(at)) = (&mut state.timing, input_start) {
-            let input_work = (input_before != Some(timing.input_budget.used)).then(|| at.elapsed());
-            timing.record_turn_work(requests_work, receive_work, input_work);
-        }
         let now = start.elapsed();
-        if now >= due {
-            let scheduled = due;
-            let (next, missed) = next_tick_after(scheduled, now)
-                .ok_or_else(|| io::Error::other("game tick clock exhausted"))?;
-            due = next;
-            let sample = state.timing.is_some() && !state.clock.draining() && state.world_started();
-            let began = sample.then(Instant::now);
-            state.tick(&socket, now, missed)?;
-            if let (Some(timing), Some(began)) = (&mut state.timing, began) {
-                timing.record_tick(began.elapsed(), now - scheduled, missed);
-            }
+        if now >= next_sweep {
+            router.sweep_expired(now)?;
+            next_sweep = now.saturating_add(ROUTER_SWEEP_PERIOD);
         }
-        let timeout = if socket_ready || input_ready || handled == RECEIVE_BATCH {
+        let timeout = if socket_ready || handled == RECEIVE_BATCH {
             Duration::ZERO
         } else {
-            due.saturating_sub(start.elapsed())
+            next_sweep.saturating_sub(start.elapsed())
         };
         match poll.poll(&mut events, Some(timeout)) {
             Ok(()) => {
                 socket_ready |= events.iter().any(|event| event.token() == GAME_SOCKET);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-        if measure_turn && !timeout.is_zero() {
-            if let Some(timing) = &mut state.timing {
-                timing.record_poll_lateness(start.elapsed().saturating_sub(due));
+            Err(error) => {
+                router.shutdown();
+                return Err(error);
             }
         }
     }
+    router.shutdown();
     Ok(())
 }

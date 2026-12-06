@@ -3,8 +3,10 @@
 //! A prepared solo Practice Range scene can advance from loading into its
 //! initial world. Maps that need the unported bot VM retain that requirement.
 
+#[cfg(test)]
+use std::collections::HashMap;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     io,
     net::SocketAddr,
     path::Path,
@@ -24,10 +26,10 @@ use indexmap::IndexMap;
 use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 
 use crate::{
-    game_clock::{FIRST_TICK, GameClock, Step, next_tick_after},
+    game_clock::FIRST_TICK,
     game_combat::{BotHit, BotReplacement, ShotContext},
     game_combat_messages::CombatNotice,
-    game_connection::{GameConnections, MAX_CONNECTION_ID, Outgoing, SILENCE_TIME},
+    game_connection::SILENCE_TIME,
     game_content::{GameMap, PRACTICE_RANGE_MODE},
     game_controller::ControllerFrame,
     game_egress::GameEgress,
@@ -35,10 +37,8 @@ use crate::{
     game_instance::{
         Instance, Member as InstanceMember, RETAIL_QUANTA, TOURNAMENT_QUANTA, ownership,
     },
-    game_link::{ACK, KIND_FRAME, Packet},
     game_messages::{Message, encode, locate},
     game_replication::{Record, WorldDelivery},
-    game_timing::WorkerTiming,
     jam_codec::{Fields, Schemas, Value},
     match_handoff::Handoff,
     match_scene::{PlayerAppearance, PlayerCard},
@@ -47,10 +47,19 @@ use crate::{
     script_wire::chunk,
     world::{EntityUpdate, GAME_MODE_ENTITY, MAX_PAYLOAD, SkinTheme, frame},
 };
+#[cfg(test)]
+use crate::{
+    game_clock::{GameClock, Step},
+    game_connection::{GameConnections, MAX_CONNECTION_ID, Outgoing},
+    game_link::{ACK, KIND_FRAME, Packet},
+    game_timing::WorkerTiming,
+};
 
 mod peer;
 mod room;
 mod room_thread;
+mod router;
+#[cfg(test)]
 mod state;
 mod worker;
 
@@ -71,14 +80,16 @@ use room::{
     FaultRecord, Player, Room, RoomError, RoomMember, RoomStage, RoomWorld, WorkerError,
     WorldStart, guard_room,
 };
-use room_thread::RoomThreadPool;
+#[cfg(test)]
 use state::State;
+#[cfg(test)]
+use worker::send;
 use worker::{
     GAME_SOCKET, INPUT_PER_PEER, INPUT_PER_TURN, RECEIVE_BATCH, REQUESTS, WorkerOptions,
-    leave_message, run, send, wall_nanoseconds,
+    leave_message, run, wall_nanoseconds,
 };
 
-#[cfg(any(test, feature = "inspector"))]
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 #[cfg(any(test, feature = "inspector"))]
@@ -221,6 +232,11 @@ enum Request {
     Faults {
         reply: mpsc::SyncSender<Vec<FaultRecord>>,
     },
+    #[cfg(test)]
+    RoomThreadId {
+        id: MatchId,
+        reply: mpsc::SyncSender<Option<thread::ThreadId>>,
+    },
 }
 
 struct OpenRequest {
@@ -271,7 +287,10 @@ impl GameService {
             schemas.fields(crc, id).map_err(invalid)?;
         }
 
-        let mut socket = UdpSocket::bind(address)?;
+        let std_socket = std::net::UdpSocket::bind(address)?;
+        std_socket.set_nonblocking(true)?;
+        let tx_socket = Arc::new(std_socket.try_clone()?);
+        let mut socket = UdpSocket::from_std(std_socket);
         let address = socket.local_addr()?;
         let poll = Poll::new()?;
         poll.registry()
@@ -286,6 +305,7 @@ impl GameService {
             .spawn(move || {
                 run(
                     socket,
+                    tx_socket,
                     poll,
                     receiver,
                     worker_stopping,

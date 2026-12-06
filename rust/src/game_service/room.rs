@@ -366,6 +366,7 @@ impl Room {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RoomStage {
     Admission,
+    #[cfg(test)]
     Routing,
     Receive,
     Input,
@@ -385,6 +386,7 @@ impl RoomStage {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Admission => "admission",
+            #[cfg(test)]
             Self::Routing => "routing",
             Self::Receive => "receive",
             Self::Input => "input",
@@ -439,6 +441,7 @@ impl From<WorkerError> for io::Error {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(any(test, feature = "inspector")), allow(dead_code))]
 pub(super) struct FaultRecord {
     pub(super) id: MatchId,
     pub(super) stage: RoomStage,

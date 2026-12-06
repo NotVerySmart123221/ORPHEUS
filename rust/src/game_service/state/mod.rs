@@ -20,7 +20,6 @@ pub(super) struct State {
     pub(super) timing: Option<WorkerTiming>,
     pub(super) links: GameConnections,
     pub(super) rooms: HashMap<MatchId, Room>,
-    pub(super) room_threads: RoomThreadPool,
     pub(super) routes: HashMap<u32, MatchId>,
     pub(super) order: IndexMap<u32, ()>,
     pub(super) next_connection: u32,
@@ -75,7 +74,6 @@ impl State {
             timing: None,
             links: GameConnections::default(),
             rooms: HashMap::new(),
-            room_threads: RoomThreadPool::default(),
             routes: HashMap::new(),
             order: IndexMap::new(),
             next_connection: 1,
@@ -252,7 +250,6 @@ impl State {
             self.routes.insert(ticket.conn, id);
         }
         self.next_connection = next;
-        self.room_threads.ensure(id);
         self.rooms.insert(id, room);
         Ok(tickets)
     }
@@ -302,7 +299,6 @@ impl State {
         }
         // Detach first. Cleanup never calls back into the damaged simulation.
         let retired = self.rooms.remove(&id);
-        self.room_threads.remove(&id);
         for connection in connections {
             self.links.revoke(connection);
             self.routes.remove(&connection);
@@ -402,6 +398,7 @@ impl State {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn handle_request(
         &mut self,
         request: Request,
@@ -669,6 +666,10 @@ impl State {
             Request::Faults { reply } => {
                 let _ = reply.send(self.recent_faults.iter().cloned().collect());
             }
+            #[cfg(test)]
+            Request::RoomThreadId { id, reply } => {
+                let _ = reply.send(self.rooms.contains_key(&id).then(|| thread::current().id()));
+            }
         }
         Ok(())
     }
@@ -778,6 +779,7 @@ impl State {
         })
     }
 
+    #[allow(dead_code)]
     pub(super) fn ai_policy_status(&self) -> AiPolicyStatus {
         let active_rooms = self
             .rooms

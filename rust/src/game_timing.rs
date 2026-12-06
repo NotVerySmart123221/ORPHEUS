@@ -71,6 +71,7 @@ impl WorkerTiming {
         self.missed_ticks = self.missed_ticks.saturating_add(missed);
     }
 
+    #[cfg(test)]
     pub(crate) fn record_turn_work(
         &mut self,
         requests: Option<Duration>,
@@ -88,6 +89,7 @@ impl WorkerTiming {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn record_poll_lateness(&mut self, duration: Duration) {
         if !duration.is_zero() {
             self.turn_work.poll_lateness_us.record(duration);
