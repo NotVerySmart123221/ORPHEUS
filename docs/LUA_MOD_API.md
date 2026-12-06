@@ -1,6 +1,6 @@
-# ORPHEUS Lua 5.4 Workshop / Mod API (ABI v2)
+# ORPHEUS Lua 5.4 Workshop / Super-Mod API (ABI v3)
 
-ORPHEUS supports sandboxed, hot-reloadable Lua 5.4 Workshop / Mod scripts via `--features lua-mods` and `--mod-script <path>`.
+ORPHEUS supports sandboxed, hot-reloadable Lua 5.4 Super-Mod scripts (Layer 3, composed cleanly on top of Layer 2 native OW1 Workshop `orpheus-workshop`) via `--features lua-mods` and repeatable `--mod-script <path>`.
 
 ## Architecture & Safety Guarantees
 
@@ -12,19 +12,21 @@ ORPHEUS supports sandboxed, hot-reloadable Lua 5.4 Workshop / Mod scripts via `-
   - Source file cap: **128 KiB**
   - Action cap: **64** actions per hook invocation
   - Per-hook fault isolation: a faulty hook is silenced after 5 errors in a generation without crashing the room or silencing unrelated hooks.
-- **Backwards Compatibility**: Both `abi = 1` and `abi = 2` scripts are supported seamlessly.
+- **Backwards Compatibility**: `abi = 1`, `abi = 2`, and `abi = 3` scripts are all supported seamlessly. ABI v3 adds bilingual EN/ZH skin name & GUID overrides (`set_skin`, `set_weapon_skin`, `clear_skin_override`, built-in `!skin <name-or-GUID>` backed by `extracted_items.json`) and instant ultimate/ability triggers (`trigger_ultimate`, `trigger_ability`).
 - **Live Hot-Reload**: Type `reload` + Enter in the server console to re-validate and hot-swap the mod across all live rooms (invalid edits roll back cleanly).
 
 ## Launching with a Mod Script
 
 ```powershell
-.\target\release\orpheus_server.exe --runtime "<ORPHEUS_RUNTIME_DIR>" --mod-script rust/scripts/mods/dance_party_workshop.lua
+cargo run --profile playtest --features "inspector,lua-mods" --bin orpheus -- play --mod-script assets/mods/dance_party_workshop.lua
 ```
 
 Included showcase mods:
-- `rust/scripts/mods/dance_party_workshop.lua` — Full ABI v2 showcase (`!dance`, `!danceall`, `!stopdance`, `!voice`, `!spray`, `!hello`, `!hero <name>`, `!ult`, `!tp`, `!slowmo <x>`, `!grav <x>`, `!speed <x>`, `!cd <x>`, `!bot <hero>`, `!fireball`, `!heal`, `!stun`, `!reset`, `!help`)
-- `rust/scripts/mods/low_gravity_arena.lua` — ABI v1 Low-Gravity Arena with jump/melee impulses and streaks
-- `rust/scripts/mods/headshot_only_practice.lua` — ABI v1 Headshot-Only Practice with crit lifesteal
+- `assets/mods/custom_skins.lua` — ABI v3 live custom skin & golden weapon override (`!skin <name-or-0xGUID>`, `!gold on|off`, `!clearskin`)
+- `assets/mods/one_key_ultimate.lua` — ABI v3 one-key ultimate (press Interact `F` or `!ult` to charge 100% and cast immediately)
+- `assets/mods/dance_party_workshop.lua` — Full ABI v2 showcase (`!dance`, `!danceall`, `!stopdance`, `!voice`, `!spray`, `!hello`, `!hero <name>`, `!ult`, `!tp`, `!slowmo <x>`, `!grav <x>`, `!speed <x>`, `!cd <x>`, `!bot <hero>`, `!fireball`, `!heal`, `!stun`, `!reset`, `!help`)
+- `assets/mods/low_gravity_arena.lua` — ABI v1 Low-Gravity Arena with jump/melee impulses and streaks
+- `assets/mods/headshot_only_practice.lua` — ABI v1 Headshot-Only Practice with crit lifesteal
 
 ## Script Structure
 

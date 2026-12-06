@@ -18,7 +18,7 @@ Practice Range bots require enriched mode variables.
 
 ## LAN bind opt-in (`--host`)
 
-`orpheus_server --host <ipv4>` selects one locally assigned private or
+`orpheus serve --host <ipv4>` (or `orpheus host`) selects one locally assigned private or
 loopback address for lobby, match UDP, and stall/RPC. Game referrals for
 Practice Range, Junkenstein, and custom rooms use the bound UDP endpoint.
 The inspector stays on loopback. Headless checks cover CLI validation,
@@ -36,7 +36,7 @@ were not exercised in this acceptance run.
 | **Linux workspace** | Default-feature workspace build check, profile persistence on the Linux filesystem, and encrypted UDP room recovery on the Linux worker. |
 | **Windows workspace** | Full default workspace tests and Clippy, plus focused Inspector HTTP, owner trace, CLI and node-observation tests. Includes formatting and a separate Rust 1.85.0 check. Named shared contract results are verified from the default workspace test output. |
 | **Cross-language contracts** | Runs the pinned Python consumers against the Rust checkout's fixtures. The Windows default workspace job covers the Rust consumers, including JAM framing, strict World queries, and profile settings. The Python job also runs synthetic checks against the pinned wire reader. |
-| **C++ gallery preview policy** | `scripts/check_gallery_preview_policy.py` compiles `relay/gallery_preview_policy.h` and checks `18` resource-selection + `6` owned-tree pruning cases against `gallery-preview-policy-v1.json`. |
+| **Code quality & pure-Rust relay** | `cargo test --locked --test code_quality_gates` enforces `< 1,500`-line non-test files, zero `*partN.rs`, zero production `.unwrap()`, strict crate DAG boundaries, `#![forbid(unsafe_code)]` quarantine, and valid relative Markdown links; `cargo test --locked -p orpheus-relay` verifies the pure-Rust `owwfd_relay.dll` gallery preview policy against `gallery-preview-policy-v1.json`. |
 
 [#61](https://github.com/leafall903/ORPHEUS/issues/61) is complete. [#79](https://github.com/leafall903/ORPHEUS/issues/79) records the four Rust consumers and [#80](https://github.com/leafall903/ORPHEUS/issues/80) records the Python StateScript consumers.
 

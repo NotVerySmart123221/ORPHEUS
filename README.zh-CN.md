@@ -33,7 +33,7 @@
 - **房间时间控制与房主实时操作台（`--debug-control`）：** 直接在 Loopback 网页工具栏对活跃房间执行 **暂停（Pause）**、**逐帧单步推进（Step 1..60 ticks）**、**系统广播**、**踢出玩家**、**清理 Bot**、**实时调整 `time_scale` / 比赛阶段**，以及**一键热重载 Workshop / Lua Super-Mod 栈**。
 
 ```powershell
-cargo run --locked --features inspector,lua-mods --bin orpheus_server -- --data-dir 'C:\path\to\local-state' --debug-port 3726 --debug-control
+cargo run --locked --features inspector,lua-mods --bin orpheus -- serve --data-dir 'C:\path\to\local-state' --debug-port 3726 --debug-control --log-level info
 ```
 
 ---
@@ -50,8 +50,8 @@ ORPHEUS 采用严格确定性的**三层分层扩展架构**，让原版模式�
   - [`assets/workshop/parkour_and_arena.ow`](assets/workshop/parkour_and_arena.ow) — Layer 2 原生 OW1 创意工坊示例（跳板冲量 + 攻击吸血）
   - [`assets/mods/custom_skins.lua`](assets/mods/custom_skins.lua) — Layer 3 ABI v3 自定义皮肤与金武覆写（`!skin <0xGUID>`、`!gold on|off`、`!clearskin`）
   - [`assets/mods/one_key_ultimate.lua`](assets/mods/one_key_ultimate.lua) — Layer 3 ABI v3 一键大招（按互动键 `F` 或发送 `!ult` 瞬间满能量并释放大招）
-  - [`rust/scripts/mods/dance_party_workshop.lua`](rust/scripts/mods/dance_party_workshop.lua) — ABI v2 全功能演示（`!danceall`、`!hero`、`!bot`、`!fireball`、`!slowmo`、`!grav`、`!ult`、`!tp`、`!stun`）
-  - [`rust/scripts/mods/low_gravity_arena.lua`](rust/scripts/mods/low_gravity_arena.lua) / [`rust/scripts/mods/headshot_only_practice.lua`](rust/scripts/mods/headshot_only_practice.lua)
+  - [`assets/mods/dance_party_workshop.lua`](assets/mods/dance_party_workshop.lua) — ABI v2 全功能演示（`!danceall`、`!hero`、`!bot`、`!fireball`、`!slowmo`、`!grav`、`!ult`、`!tp`、`!stun`）
+  - [`assets/mods/low_gravity_arena.lua`](assets/mods/low_gravity_arena.lua) / [`assets/mods/headshot_only_practice.lua`](assets/mods/headshot_only_practice.lua)
 
 ```powershell
 # 原生 OW1 创意工坊 + 多个 Lua 5.4 Super-Mod 同开（零冲突）：
@@ -107,14 +107,14 @@ cargo run --release --locked --bin orpheus -- check-runtime --graphs --game "C:\
 .\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
 # 同时加载内置 ABI v2 工坊 Mod 与 Web 3D 查看器启动：
-.\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
+.\scripts\PLAY_ORPHEUS.cmd -ModScript assets\mods\dance_party_workshop.lua
 ```
 
 **首次运行与后续升级会自动完成以下全部工作：**
 - 通过纯 Rust `orpheus-casc` + `orpheus-stu` + `orpheus-assets` 直接读取本地 104319 游戏 CASC 目录，并将完整运行包原子化缓存到 `%LOCALAPPDATA%\ORPHEUS\runtime-104319`（Linux 下为 `$XDG_DATA_HOME/ORPHEUS/runtime-104319`）。
 - 运行包内自动写入包含 `ORPHEUS_DERIVATIONS_KEY` 源码哈希的 `derived.txt`：代码升级后下次启动会自动校验并无感重建，无需手动敲任何打包命令。
-- 自动编译 Release 服务端（`target\release\orpheus_server.exe`，默认开启 `inspector,lua-mods`）并在需要时自动编译/注入本地 TLS 中继（`owwfd_relay.dll`）。
-- 自动执行 `--check-runtime` 预检、在 `127.0.0.1` 拉起服务端、自动启动并连接 `Overwatch.exe`，同时开放 **`http://127.0.0.1:3726/`** 实时 Web 3D 场景查看器。
+- 自动编译单一统一 Release CLI（`target\release\orpheus.exe`，默认开启 `inspector,lua-mods`）并在需要时自动编译/注入纯 Rust TLS 中继（`owwfd_relay.dll`）。
+- 自动执行 `check-runtime` 预检、在 `127.0.0.1` 拉起服务端、自动启动并连接 `Overwatch.exe`，同时开放 **`http://127.0.0.1:3726/`** 实时 Web 3D 场景查看器（支持 `--log-level` / `ORPHEUS_LOG` 分级日志）。
 - 自动将账号设置、饰品配置与生涯战绩持久化保存到 `%LOCALAPPDATA%\ORPHEUS\state`。
 
 更多纯 Rust 运行包缓存与排错说明见[运行包指南](data/README.md)。
@@ -168,19 +168,19 @@ flowchart LR
 
 | 路径 | 职责 |
 | --- | --- |
-| `rust/src/`（`orpheus`） | 统一 CLI（`orpheus`：`play`/`serve`/`host`/`join`/`doctor`/`check-runtime`/`script-query`/`test-affected`）、`orpheus_server`、`orpheus_proton`、表驱动 `LobbyRouter`、每房间独立 OS 线程（`orpheus-room-<id>`）、同步投递、ECS 战斗模拟（`game_combat/`）、Lua Mod 宿主与 HTTP 3D 查看器/房主操作台（`debug_http/`） |
-| `rust/crates/casc/`、`stu/`、`assets/` | 纯 Rust 104319 CASC 读取器（`orpheus-casc`）、STUv1/v2 解码器（`orpheus-stu`）与全量 380 文件自动派生/缓存管理器（`orpheus-assets`，含 `game_queues_174.json`、`0x0D8` `game_params_174.json`，基于 `ORPHEUS_DERIVATIONS_KEY` 自动升级） |
-| `rust/crates/core/`、`wire/`、`bnet/`、`content/` | 基础原语（`orpheus-core`）、JAM 加密分帧握手（`orpheus-wire`）、本地 Battle.net RPC（`orpheus-bnet`）与目录/英雄/生涯/中英文皮肤解析（`orpheus-content`） |
-| `rust/crates/lobby/`（`orpheus-lobby`） | 与模拟内核完全解耦的大厅会话、`QueueCatalog`、账号存档、饰品收集、组队、排位、自定义房间与匹配交接（对 `sim`/`physics`/`statescript` 零依赖） |
-| `rust/crates/sim/`、`workshop/`、`lua-mod/` | 纯数据 ECS 组件与统一 `EntityScriptHost`（`orpheus-sim`）、原生 OW1 创意工坊引擎（`orpheus-workshop`）与沙盒 Lua 5.4 ABI v3 Super-Mod VM（`orpheus-lua-mod`） |
+| `rust/src/`（`orpheus`） | 单一统一 CLI（`orpheus`：`play`/`serve`/`host`/`join`/`proton`/`doctor`/`check-runtime`/`script-query`/`test-affected`）、表驱动 `LobbyRouter`、每房间独立 OS 线程（`orpheus-room-<id>`）、同步投递、统一 ECS 战斗模拟（`game_combat/` + `SceneScriptWorld`）与 Lua Mod 宿主 |
+| `rust/crates/casc/`、`stu/`、`assets/` | 纯 Rust 104319 CASC 读取器（`orpheus-casc`）、STUv1/v2 解码器（`orpheus-stu`）与全量 382 文件自动派生/缓存管理器（`orpheus-assets`，含 `game_queues_174.json`、`0x0D8` `game_params_174.json`、`pve_voice_174.json`、`npc_combat_profiles_174.json`、`.003` `entity_mirror_components`） |
+| `rust/crates/core/`、`wire/`、`bnet/`、`content/` | 基础原语与分级结构化日志（`orpheus-core`，`ORPHEUS_LOG`/`--log-level`）、JAM 加密分帧握手（`orpheus-wire`）、本地 Battle.net RPC（`orpheus-bnet`）与目录/英雄/生涯/中英文皮肤解析（`orpheus-content`） |
+| `rust/crates/lobby/`（`orpheus-lobby`） | 与模拟内核完全解耦的大厅会话、`QueueCatalog`、账号存档、饰品收集、组队、排位、自定义房间与匹配交接（对 `sim`/`physics`/`statescript`/`inspector` 零依赖） |
+| `rust/crates/sim/`、`workshop/`、`lua-mod/` | 纯数据 ECS 组件、`EntityRegistry` 与统一 `EntityScriptHost`（`orpheus-sim`）、原生 OW1 创意工坊引擎（`orpheus-workshop`）与沙盒 Lua 5.4 ABI v3 Super-Mod VM（`orpheus-lua-mod`） |
+| `rust/crates/inspector/`（`orpheus-inspector`） | 独立解耦的可选 Loopback HTTP 3D 场景查看器与房主操作台子包（`--features inspector`） |
 | `rust/crates/physics/`、`collision/` | 统一三维碰撞缓存/射线/GJK 求解器（`orpheus-collision`）、角色移动器与 `0x12` 导航数据加载器（`orpheus-physics`） |
 | `rust/crates/statescript/`（`orpheus-statescript`） | 图加载、字节码懒编译表达式求值（`CompiledExpr`）、编解码表和独立 VM 核心 |
 | `rust/crates/runtime/`（`orpheus-runtime`） | 运行时清单校验、`--check-runtime` 自检与 `prepare_server_runtime` 打包工具 |
 | `rust/crates/launcher/`、`relay/` | 跨平台 1.74 客户端启动器（`orpheus-launcher`）与纯 Rust `cdylib` WFD TLS 中继 + 英雄画廊预览/名单扩展 DLL（`orpheus-relay` → `owwfd_relay.dll`，免运行期 MSVC `cl.exe`） |
-| `rust/scripts/mods/` | 内置 Lua 5.4 工坊 Mod 示例（`dance_party_workshop.lua`、`low_gravity_arena.lua`、`headshot_only_practice.lua`）与巡逻脚本 |
+| `assets/{mods,workshop,ai}/` | 内置 Layer 2 原生 OW1 创意工坊规则、Layer 3 Lua 5.4 Super-Mod 与 AI 巡逻脚本 |
 | `rust/assets/inspector/` | 零外部依赖的交互式 Web 3D 旋转视口 + 俯视/立面场景查看器前端（`index.html`、`debug.js`、`debug.css`） |
-| `fixtures/behavior/`、`scripts/` | JSON 行为夹具、`setup_and_play.ps1` 一键整合启动器及跨语言校验脚本 |
-| `relay/` | Windows C++ 客户端 TLS 中继源码 |
+| `fixtures/behavior/`、`docs/specs/`、`scripts/` | JSON 行为夹具、协议/回放规范文本（`docs/specs/`）、`setup_and_play.ps1` 一键整合启动器及跨语言校验脚本 |
 
 ## 参与贡献
 

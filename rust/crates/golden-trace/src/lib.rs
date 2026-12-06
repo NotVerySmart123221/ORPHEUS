@@ -1,5 +1,8 @@
 //! Streaming comparison for the bounded Soldier range gameplay trace profile.
 //! Only validated semantic field values are retained for optional local diagnostics.
+
+#![forbid(unsafe_code)]
+
 mod reader;
 mod schema;
 mod state;

@@ -1,5 +1,7 @@
 //! Optional, loopback-only Web 3D Scene Viewer HTTP server and Host Console API.
 
+#![forbid(unsafe_code)]
+
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener},

@@ -137,8 +137,8 @@ name = "server_bind_host"
 path = "rust/tests/server_bind_host.rs"
 
 [[test]]
-name = "source_line_limit"
-path = "rust/tests/source_line_limit.rs"
+name = "code_quality_gates"
+path = "rust/tests/code_quality_gates.rs"
 
 [[bench]]
 name = "script_actions"

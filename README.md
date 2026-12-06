@@ -33,7 +33,7 @@ Build with `--features inspector` (enabled automatically by `scripts/setup_and_p
 - **Live Room Time-Travel & Host Console Controls (`--debug-control`):** Pause any active match room, advance deterministic simulation ticks (`1..60` steps at a time), broadcast system chat, kick players, clear bots, adjust live `time_scale`/match phase, and hot-reload Workshop & Lua Super-Mods directly from the loopback browser toolbar.
 
 ```powershell
-cargo run --locked --features inspector,lua-mods --bin orpheus_server -- --data-dir 'C:\path\to\local-state' --debug-port 3726 --debug-control
+cargo run --locked --features inspector,lua-mods --bin orpheus -- serve --data-dir 'C:\path\to\local-state' --debug-port 3726 --debug-control --log-level info
 ```
 
 ---
@@ -50,8 +50,8 @@ ORPHEUS runs a strict, deterministic **three-layer extension architecture** so r
   - [`assets/workshop/parkour_and_arena.ow`](assets/workshop/parkour_and_arena.ow) — Native Layer 2 OW1 Workshop parkour boost & vampiric lifesteal ruleset
   - [`assets/mods/custom_skins.lua`](assets/mods/custom_skins.lua) — Layer 3 ABI v3 custom skin & golden weapon override (`!skin <0xGUID>`, `!gold on|off`, `!clearskin`)
   - [`assets/mods/one_key_ultimate.lua`](assets/mods/one_key_ultimate.lua) — Layer 3 ABI v3 one-key ultimate (press Interact `F` or `!ult` to charge 100% and fire ultimate immediately)
-  - [`rust/scripts/mods/dance_party_workshop.lua`](rust/scripts/mods/dance_party_workshop.lua) — Full ABI v2 interactive showcase (`!danceall`, `!hero`, `!bot`, `!fireball`, `!slowmo`, `!grav`, `!ult`, `!tp`, `!stun`)
-  - [`rust/scripts/mods/low_gravity_arena.lua`](rust/scripts/mods/low_gravity_arena.lua) / [`rust/scripts/mods/headshot_only_practice.lua`](rust/scripts/mods/headshot_only_practice.lua)
+  - [`assets/mods/dance_party_workshop.lua`](assets/mods/dance_party_workshop.lua) — Full ABI v2 interactive showcase (`!danceall`, `!hero`, `!bot`, `!fireball`, `!slowmo`, `!grav`, `!ult`, `!tp`, `!stun`)
+  - [`assets/mods/low_gravity_arena.lua`](assets/mods/low_gravity_arena.lua) / [`assets/mods/headshot_only_practice.lua`](assets/mods/headshot_only_practice.lua)
 
 ```bash
 # Run Native OW1 Workshop + stacked Lua 5.4 Super-Mods simultaneously with zero conflict:
@@ -107,26 +107,26 @@ cargo run --release --locked --bin orpheus -- check-runtime --graphs --game "C:\
 .\scripts\PLAY_ORPHEUS.cmd -GameExe "C:\Games\Overwatch"
 
 # Launch with the bundled ABI v2 Workshop Mod + Web 3D Viewer:
-.\scripts\PLAY_ORPHEUS.cmd -ModScript rust\scripts\mods\dance_party_workshop.lua
+.\scripts\PLAY_ORPHEUS.cmd -ModScript assets\mods\dance_party_workshop.lua
 ```
 
 **What happens automatically on first run (and after updates):**
 - Pure-Rust `orpheus-casc` + `orpheus-stu` + `orpheus-assets` reads your local 104319 CASC installation directly and atomically caches the derived runtime pack at `%LOCALAPPDATA%\ORPHEUS\runtime-104319` (or `$XDG_DATA_HOME/ORPHEUS/runtime-104319` on Linux).
 - Each derived pack records `ORPHEUS_DERIVATIONS_KEY` in `derived.txt`, so pulling new derivation logic automatically refreshes the cached pack on next launch without manual rebuild commands.
-- Compiles the release server (`target\release\orpheus_server.exe` with `inspector,lua-mods`) and builds/injects the local TLS relay (`owwfd_relay.dll`) if needed.
-- Runs `--check-runtime` preflight, starts the server on `127.0.0.1`, launches `Overwatch.exe` connected to your local server, and serves the live **Web 3D Scene Viewer** at `http://127.0.0.1:3726/`.
+- Compiles the unified release CLI (`target\release\orpheus.exe` with `inspector,lua-mods`) and builds/injects the pure-Rust TLS relay (`owwfd_relay.dll`) if needed.
+- Runs `check-runtime` preflight, starts the server on `127.0.0.1`, launches `Overwatch.exe` connected to your local server, and serves the live **Web 3D Scene Viewer** at `http://127.0.0.1:3726/`.
 - Persists your profile, settings, cosmetics, and career stats under `%LOCALAPPDATA%\ORPHEUS\state`.
 
 See the [Runtime data guide](data/README.md) for pure-Rust derivation cache details and troubleshooting.
 
 ### Native server on a private LAN
 
-Run `orpheus_server` directly with `--host <ipv4>` to opt in to a specific
+Run `orpheus serve` with `--host <ipv4>` (or `orpheus host`) to opt in to a specific
 local RFC 1918 address. Replace `192.168.50.10` with the address assigned to
 your LAN interface. Replace the two example paths with your runtime and state directories:
 
 ```powershell
-orpheus_server --runtime 'C:\Path\To\Runtime' --data-dir 'C:\Path\To\State' --host 192.168.50.10
+orpheus serve --runtime 'C:\Path\To\Runtime' --data-dir 'C:\Path\To\State' --host 192.168.50.10 --log-level info
 ```
 
 Without `--host`, the server still binds to `127.0.0.1`. Lobby, game UDP, stall
@@ -183,19 +183,19 @@ flowchart LR
 
 | Path | Role |
 | --- | --- |
-| `rust/src/` (`orpheus`) | Unified CLI (`orpheus`: `play`/`serve`/`host`/`join`/`doctor`/`check-runtime`/`script-query`/`test-affected`), `orpheus_server`, `orpheus_proton`, table-driven `LobbyRouter`, per-room OS threads (`orpheus-room-<id>`), replication, ECS combat (`game_combat/`), Lua Mod host (`mod_script.rs`), and HTTP 3D inspector + Host Console (`debug_http/`) |
-| `rust/crates/casc/`, `stu/`, `assets/` | Pure-Rust 104319 CASC storage reader (`orpheus-casc`), STUv1/v2 decoder (`orpheus-stu`), and full 380-file runtime derivation (`game_queues_174.json`, `0x0D8` `game_params_174.json`, etc.) & `ORPHEUS_DERIVATIONS_KEY` cache manager (`orpheus-assets`) |
-| `rust/crates/core/`, `wire/`, `bnet/`, `content/` | Acyclic foundation (`orpheus-core`), JAM cipher/framing/handshake (`orpheus-wire`), local Battle.net RPC (`orpheus-bnet`), and catalogs/heroes/progression/bilingual `SkinResolver` (`orpheus-content`) |
-| `rust/crates/lobby/` (`orpheus-lobby`) | Decoupled lobby session, `QueueCatalog`, accounts, collection, parties, ranked, custom rooms, templates, and match handoff (zero dependency on `sim`/`physics`/`statescript`) |
-| `rust/crates/sim/`, `workshop/`, `lua-mod/` | Pure-data ECS components & unified `EntityScriptHost` (`orpheus-sim`), native OW1 Workshop engine (`orpheus-workshop`), and sandboxed Lua 5.4 ABI v3 Super-Mod VM (`orpheus-lua-mod`) |
+| `rust/src/` (`orpheus`) | Single unified CLI (`orpheus`: `play`/`serve`/`host`/`join`/`proton`/`doctor`/`check-runtime`/`script-query`/`test-affected`), table-driven `LobbyRouter`, per-room OS threads (`orpheus-room-<id>`), replication, unified ECS combat (`game_combat/` + `SceneScriptWorld`), and Lua Mod host (`mod_script.rs`) |
+| `rust/crates/casc/`, `stu/`, `assets/` | Pure-Rust 104319 CASC storage reader (`orpheus-casc`), STUv1/v2 decoder (`orpheus-stu`), and full 382-file runtime derivation (`game_queues_174.json`, `0x0D8` `game_params_174.json`, `pve_voice_174.json`, `npc_combat_profiles_174.json`, `.003` `entity_mirror_components`) & `ORPHEUS_DERIVATIONS_KEY` cache manager (`orpheus-assets`) |
+| `rust/crates/core/`, `wire/`, `bnet/`, `content/` | Acyclic foundation & structured logger (`orpheus-core`, `ORPHEUS_LOG`/`--log-level`), JAM cipher/framing/handshake (`orpheus-wire`), local Battle.net RPC (`orpheus-bnet`), and catalogs/heroes/progression/bilingual `SkinResolver` (`orpheus-content`) |
+| `rust/crates/lobby/` (`orpheus-lobby`) | Decoupled lobby session, `QueueCatalog`, accounts, collection, parties, ranked, custom rooms, templates, and match handoff (zero dependency on `sim`/`physics`/`statescript`/`inspector`) |
+| `rust/crates/sim/`, `workshop/`, `lua-mod/` | Pure-data ECS components, `EntityRegistry`, & unified `EntityScriptHost` (`orpheus-sim`), native OW1 Workshop engine (`orpheus-workshop`), and sandboxed Lua 5.4 ABI v3 Super-Mod VM (`orpheus-lua-mod`) |
+| `rust/crates/inspector/` (`orpheus-inspector`) | Optional decoupled loopback HTTP 3D Scene Viewer & Host Console API crate (`--features inspector`) |
 | `rust/crates/physics/`, `collision/` | Unified 3D collision cache/ray/GJK solver (`orpheus-collision`), character mover/kinematics/posture, and `0x12` navigation chunk loader (`orpheus-physics`) |
 | `rust/crates/statescript/` (`orpheus-statescript`) | Portable StateScript graph loader, lazy bytecode expression evaluator (`CompiledExpr`), codec tables, and decoupled VM core |
 | `rust/crates/runtime/` (`orpheus-runtime`) | Runtime manifest inventory, preflight checks, and `prepare_server_runtime` CLI |
 | `rust/crates/launcher/`, `relay/` | Cross-platform Overwatch 1.74 launcher (`orpheus-launcher`) and pure-Rust `cdylib` WFD TLS relay + Hero Gallery preview/roster DLL (`orpheus-relay` → `owwfd_relay.dll`, no runtime `cl.exe` required) |
-| `rust/scripts/mods/` | Bundled Lua 5.4 Workshop mods (`dance_party_workshop.lua`, `low_gravity_arena.lua`, `headshot_only_practice.lua`) and AI patrol scripts |
+| `assets/{mods,workshop,ai}/` | Bundled Layer 2 OW1 Workshop rulesets, Layer 3 Lua 5.4 Super-Mods, and Lua AI patrol scripts |
 | `rust/assets/inspector/` | Zero-dependency Web 3D Orbit + Top/Elevation Scene Viewer frontend (`index.html`, `debug.js`, `debug.css`) |
-| `fixtures/behavior/`, `scripts/` | JSON behavior fixtures, `setup_and_play.ps1` one-click launcher, and cross-language verifier scripts |
-| `relay/` | Windows C++ client TLS relay source |
+| `fixtures/behavior/`, `docs/specs/`, `scripts/` | JSON behavior fixtures, protocol/replay specification texts (`docs/specs/`), `setup_and_play.ps1` one-click launcher, and cross-language verifier scripts |
 
 ## Contributing
 

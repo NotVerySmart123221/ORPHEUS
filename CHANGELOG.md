@@ -4,6 +4,15 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### ORPHEUS v4.0 Industrial-Grade Maintainability Refactor (Phases 8A–8G)
+
+- **Legacy retirement, directory unification & single CLI (Phase 8A):** Retired the legacy C++ `relay/` directory in favor of pure-Rust `orpheus-relay` (`owwfd_relay.dll`), folded `orpheus_proton` into `orpheus proton`, retired redundant `orpheus_server`, unified `rust/scripts/` into top-level `assets/{mods,workshop,ai}/`, and removed dead `ow174`-only Python scripts so `scripts/tests` passes with zero skipped tests.
+- **Zero mechanical `*_partN.rs` files & `orpheus-inspector` extraction (Phase 8B):** Refactored all 10 `*_partN.rs` files into cohesive semantic modules (all non-test `.rs` files `< 1,500` physical lines) and extracted the loopback HTTP 3D Scene Viewer & Host Console layer into `rust/crates/inspector/` (`orpheus-inspector`).
+- **Unified ECS entity authority & `SceneScriptWorld` (Phase 8C):** Migrated `RoomPet` and `RoomDeployable` natively into `RoomSimulation.world` (`bevy_ecs::World`) indexed by generation-safe `EntityRegistry`, eliminated query-time temporary ECS mirror churn in `query_ecs_combat_actors`, and collapsed `GateWorld`/`EncounterWorld`/`StockBotWorld`/`DeployableWorld` onto a single `SceneScriptWorld` (`EntityScriptHost`).
+- **Pure-Rust 104319 CASC derivation & zero PvE/deployable hardcoding (Phase 8D):** Derived `data/pve_voice_174.json`, `data/npc_combat_profiles_174.json`, and `.003` `entity_mirror_components` directly from 104319 CASC (382-file fresh derivation parity, `DERIVATIONS_VERSION = 2`), removed static `voice_table.json`, Boss hero GUID voice/navigation branches, and the 14-GUID `casc_verified_entity_components` table, generalized `(site.graph, site.node)` guards, and fixed `DERIVATIONS` ordering (`enriched` after `movers`).
+- **Zero production `.unwrap()`, poison-safe locks & structured logging (Phase 8E):** Eliminated 100% of pre-`#[cfg(test)]` `.unwrap()` calls across non-test `.rs` files, converted `server.rs` `Mutex` locks to poison-safe recovery, and added zero-dependency `orpheus_core::log` (`ORPHEUS_LOG` / `--log-level`).
+- **Automated `code_quality_gates`, `docs/specs/`, & CI modernization (Phases 8F–8G):** Upgraded `source_line_limit.rs` to `rust/tests/code_quality_gates.rs` (6 automated guardrails including `#![forbid(unsafe_code)]` quarantine and relative Markdown link validation), moved all 13 `docs/*.txt` specs into `docs/specs/`, modernized `.github/workflows/public-checks.yml`, and synchronized all v4.0 documentation.
+
 - Emit `CUSTOM_GAMES:23301` (`21286B49:23301`) selectable custom-game map lists
   from `extracted_maps.json` and populate unlock store `+0x16` lootbox category
   IDs from `LootBoxType` (`Base`..`Anniversary`/`Internal`, `-1` for non-lootbox

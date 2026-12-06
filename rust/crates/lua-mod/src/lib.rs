@@ -7,6 +7,8 @@
 //! slow-motion time scale, bot spawning/AI, custom projectiles, and live
 //! read-only world raycast & radius queries).
 
+#![forbid(unsafe_code)]
+
 use std::{
     fs, io,
     path::{Path, PathBuf},

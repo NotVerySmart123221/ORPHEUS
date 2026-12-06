@@ -1,0 +1,380 @@
+//! Automated architectural & industrial code-quality guardrails.
+//!
+//! Enforces six repository-wide invariants on every test run:
+//! 1. Every non-test `.rs` source file under `rust/` stays strictly below 1,500 physical lines.
+//! 2. Zero mechanical `*_partN.rs` / `partN.rs` files remain anywhere under `rust/`.
+//! 3. Zero `.unwrap()` calls appear in production (pre-`#[cfg(test)]`) non-test `.rs` code.
+//! 4. Strict Cargo workspace DAG boundaries hold for `orpheus-sim`, `orpheus-lobby`, and `orpheus-inspector`.
+//! 5. `unsafe` code is quarantined to `orpheus-launcher` and `orpheus-relay`, with `#![forbid(unsafe_code)]` on all other subcrates.
+//! 6. Relative Markdown links across top-level docs and `docs/**/*.md` resolve to existing files.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const MAX_NON_TEST_LINES: usize = 1_500;
+
+fn repo_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn is_test_source(path: &Path, content: &str) -> bool {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    if normalized.contains("/tests/") || normalized.contains("/benches/") {
+        return true;
+    }
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name == "tests.rs" || name.ends_with("_tests.rs") || name.ends_with("_test.rs") {
+        return true;
+    }
+    content
+        .lines()
+        .take(8)
+        .any(|line| line.trim() == "#![cfg(test)]")
+}
+
+fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|n| n == "target" || n == ".git")
+            {
+                continue;
+            }
+            collect_files_with_ext(&path, ext, out);
+        } else if path.extension().is_some_and(|e| e == ext) {
+            out.push(path);
+        }
+    }
+}
+
+fn is_mechanical_part_name(file_name: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".rs") else {
+        return false;
+    };
+    let Some(idx) = stem.rfind("part") else {
+        return false;
+    };
+    let suffix = &stem[idx + 4..];
+    !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())
+}
+
+#[test]
+fn non_test_rust_source_files_stay_under_1500_lines() {
+    let rust_root = repo_root().join("rust");
+    let mut files = Vec::new();
+    collect_files_with_ext(&rust_root, "rs", &mut files);
+    assert!(!files.is_empty(), "expected .rs files under rust/");
+
+    let mut violations = Vec::new();
+    for path in files {
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        let lines = content.lines().count();
+        if lines >= MAX_NON_TEST_LINES {
+            let rel = path.strip_prefix(&rust_root).unwrap_or(&path);
+            violations.push(format!("{} ({lines} lines)", rel.display()));
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Non-test .rs files must be < {MAX_NON_TEST_LINES} physical lines:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn zero_mechanical_part_n_files_remain() {
+    let rust_root = repo_root().join("rust");
+    let mut files = Vec::new();
+    collect_files_with_ext(&rust_root, "rs", &mut files);
+
+    let mut violations = Vec::new();
+    for path in files {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if is_mechanical_part_name(name) {
+                let rel = path.strip_prefix(repo_root()).unwrap_or(&path);
+                violations.push(rel.display().to_string());
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Mechanical *partN.rs files are forbidden:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn zero_production_unwrap_calls_before_cfg_test() {
+    let rust_root = repo_root().join("rust");
+    let mut files = Vec::new();
+    collect_files_with_ext(&rust_root, "rs", &mut files);
+
+    let mut violations = Vec::new();
+    for path in files {
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let code_part = line.split("//").next().unwrap_or("");
+            if code_part.contains(".unwrap()") {
+                let rel = path.strip_prefix(repo_root()).unwrap_or(&path);
+                violations.push(format!("{}:{}: {}", rel.display(), idx + 1, trimmed));
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Production .unwrap() calls are forbidden:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn strict_crate_dag_boundaries_hold() {
+    let checks: &[(&str, &[&str])] = &[
+        (
+            "rust/crates/sim/Cargo.toml",
+            &[
+                "orpheus-lobby",
+                "orpheus-bnet",
+                "orpheus-casc",
+                "orpheus-inspector",
+            ],
+        ),
+        (
+            "rust/crates/lobby/Cargo.toml",
+            &[
+                "orpheus-sim",
+                "orpheus-physics",
+                "orpheus-statescript",
+                "orpheus-inspector",
+            ],
+        ),
+        (
+            "rust/crates/inspector/Cargo.toml",
+            &[
+                "orpheus-lobby",
+                "orpheus-bnet",
+                "orpheus-casc",
+                "orpheus-sim",
+                "orpheus-statescript",
+            ],
+        ),
+    ];
+
+    for (manifest_rel, forbidden_list) in checks {
+        let manifest_path = repo_root().join(manifest_rel);
+        let manifest = fs::read_to_string(&manifest_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", manifest_path.display()));
+        for forbidden in *forbidden_list {
+            assert!(
+                !manifest.contains(forbidden),
+                "{manifest_rel} must never depend on {forbidden}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unsafe_code_is_quarantined_to_launcher_and_relay() {
+    let crates_dir = repo_root().join("rust/crates");
+    let entries = fs::read_dir(&crates_dir)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", crates_dir.display()));
+
+    let mut missing_forbid = Vec::new();
+    for entry in entries.flatten() {
+        let crate_dir = entry.path();
+        if !crate_dir.is_dir() {
+            continue;
+        }
+        let Some(name) = crate_dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if matches!(name, "launcher" | "relay") {
+            continue;
+        }
+        let lib_rs = crate_dir.join("src/lib.rs");
+        if lib_rs.exists() {
+            let content = fs::read_to_string(&lib_rs)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", lib_rs.display()));
+            if !content.contains("#![forbid(unsafe_code)]") {
+                missing_forbid.push(format!("rust/crates/{name}/src/lib.rs"));
+            }
+        }
+    }
+    missing_forbid.sort();
+    assert!(
+        missing_forbid.is_empty(),
+        "Subcrates outside launcher/relay must declare #![forbid(unsafe_code)]:\n{}",
+        missing_forbid.join("\n")
+    );
+
+    let rust_root = repo_root().join("rust");
+    let mut files = Vec::new();
+    collect_files_with_ext(&rust_root, "rs", &mut files);
+    let mut unsafe_hits = Vec::new();
+    for path in files {
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        if normalized.contains("/rust/crates/launcher/")
+            || normalized.contains("/rust/crates/relay/")
+        {
+            continue;
+        }
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]") {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let code_part = line.split("//").next().unwrap_or("");
+            if code_part.contains("unsafe {") || code_part.contains("unsafe fn ") {
+                let rel = path.strip_prefix(repo_root()).unwrap_or(&path);
+                unsafe_hits.push(format!("{}:{}: {}", rel.display(), idx + 1, trimmed));
+            }
+        }
+    }
+    unsafe_hits.sort();
+    assert!(
+        unsafe_hits.is_empty(),
+        "Production unsafe code is forbidden outside launcher and relay:\n{}",
+        unsafe_hits.join("\n")
+    );
+}
+
+fn extract_markdown_links(line: &str) -> Vec<&str> {
+    let mut links = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b']' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let start = i + 2;
+            let mut depth = 1usize;
+            let mut j = start;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] {
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if depth == 0 && j > start {
+                let raw = line[start..j - 1].trim();
+                let target = raw.split_whitespace().next().unwrap_or("");
+                if !target.is_empty() {
+                    links.push(target);
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    links
+}
+
+#[test]
+fn markdown_relative_links_resolve_cleanly() {
+    let root = repo_root();
+    let mut md_files: Vec<PathBuf> = [
+        "README.md",
+        "README.zh-CN.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "CHANGELOG.md",
+        "data/README.md",
+    ]
+    .into_iter()
+    .map(|rel| root.join(rel))
+    .filter(|p| p.exists())
+    .collect();
+    collect_files_with_ext(&root.join("docs"), "md", &mut md_files);
+    md_files.sort();
+
+    let mut broken = Vec::new();
+    for md_path in md_files {
+        let content = fs::read_to_string(&md_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", md_path.display()));
+        let parent = md_path.parent().unwrap_or(root);
+        let mut in_fence = false;
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            for target in extract_markdown_links(line) {
+                let clean = target.trim_matches(|c| c == '<' || c == '>');
+                if clean.is_empty()
+                    || clean.starts_with('#')
+                    || clean.starts_with("http://")
+                    || clean.starts_with("https://")
+                    || clean.starts_with("mailto:")
+                    || clean.starts_with("file://")
+                {
+                    continue;
+                }
+                let path_only = clean
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .split('?')
+                    .next()
+                    .unwrap_or("");
+                if path_only.is_empty() {
+                    continue;
+                }
+                let resolved = parent.join(path_only);
+                if !resolved.exists() {
+                    let rel = md_path.strip_prefix(root).unwrap_or(&md_path);
+                    broken.push(format!(
+                        "{}:{}: broken link `{target}`",
+                        rel.display(),
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    broken.sort();
+    assert!(
+        broken.is_empty(),
+        "Broken relative Markdown links found:\n{}",
+        broken.join("\n")
+    );
+}

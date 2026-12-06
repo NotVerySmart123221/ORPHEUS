@@ -13,11 +13,6 @@ on:
   pull_request:
     branches: [rust]
   workflow_dispatch:
-    inputs:
-      legacy_python_comparison:
-        description: Run the archived Python server comparison tool tests
-        type: boolean
-        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
@@ -27,22 +22,30 @@ permissions:
   contents: read
 
 jobs:
-  gallery-preview-policy:
+  code-quality-gates:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6.0.2
         with:
           persist-credentials: false
-      - name: Check native preview policy contract
-        run: python3 -B scripts/check_gallery_preview_policy.py
+      - name: Install Rust tools
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: quality-gates
+          save-if: ${{ github.ref == 'refs/heads/rust' }}
+      - name: Check Rust formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Run architectural and code-quality guardrails
+        run: cargo +stable test --locked --test code_quality_gates
 
   rust-protocol-tests:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       matrix:
-        features: [default, inspector, lua-debug]
+        features: [default, inspector, inspector-lua-mods, lua-debug]
     steps:
       - uses: actions/checkout@v6.0.2
         with:
@@ -56,21 +59,29 @@ jobs:
       - name: Check Rust formatting
         if: matrix.features == 'default'
         run: cargo +stable fmt --all -- --check
-      - name: Lint Rust targets
+      - name: Lint default workspace targets
         if: matrix.features == 'default'
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - name: Lint Inspector code
+      - name: Lint Inspector-only workspace targets
         if: matrix.features == 'inspector'
-        run: cargo +stable clippy --locked -p orpheus --features inspector --lib -- -D warnings
-      - name: Lint optional Lua override
+        run: cargo +stable clippy --locked --workspace --all-targets --no-default-features --features inspector -- -D warnings
+      - name: Lint Inspector + Lua Mods workspace targets
+        if: matrix.features == 'inspector-lua-mods'
+        run: cargo +stable clippy --locked --workspace --all-targets --features "inspector,lua-mods" -- -D warnings
+      - name: Lint optional Lua debug override
         if: matrix.features == 'lua-debug'
-        run: cargo +stable clippy --locked -p orpheus --all-targets --features lua-debug -- -D warnings
-      - name: Run optional Lua override regressions
+        run: cargo +stable clippy --locked --workspace --all-targets --features lua-debug -- -D warnings
+      - name: Run Inspector + Lua Mods library tests
+        if: matrix.features == 'inspector-lua-mods'
+        run: cargo +stable test --locked -p orpheus --features "inspector,lua-mods" --lib --quiet
+      - name: Run optional Lua debug override regressions
         if: matrix.features == 'lua-debug'
         run: cargo +stable test --locked -p orpheus --features lua-debug --lib --quiet
-      - name: Run Rust protocol regressions
+      - name: Run Rust protocol regressions and pure-Rust relay tests
         if: matrix.features == 'default'
         run: |
+          cargo +stable test --locked -p orpheus-relay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo +stable test --locked --color never --workspace --all-targets |
             Tee-Object -FilePath "$env:RUNNER_TEMP/orpheus-workspace-tests.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -142,11 +153,11 @@ jobs:
       - name: Test Inspector-only behavior
         if: matrix.features == 'inspector'
         run: |
-          cargo +stable test --locked --color never -p orpheus -p orpheus-statescript --features orpheus/inspector --lib --test runtime_preflight -- debug_http::tests:: owner_trace::tests:: debug_control_requires_debug_port_before_startup node_observation_limit_counts_only_distinct_sites |
+          cargo +stable test --locked --color never -p orpheus -p orpheus-inspector -p orpheus-statescript --features orpheus/inspector --lib --test runtime_preflight -- debug_http_tests:: owner_trace::tests:: debug_control_requires_debug_port_before_startup node_observation_limit_counts_only_distinct_sites |
             Tee-Object -Variable inspectorOutput
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($pattern in @(
-            '^test debug_http::tests::\S+ \.\.\. ok$'
+            '^test debug_http_tests::\S+ \.\.\. ok$'
             '^test owner_trace::tests::\S+ \.\.\. ok$'
             '^test debug_control_requires_debug_port_before_startup \.\.\. ok$'
             '^test \S+::node_observation_limit_counts_only_distinct_sites \.\.\. ok$'
@@ -215,28 +226,14 @@ jobs:
       - uses: actions/setup-python@v6.2.0
         with:
           python-version: "3.12"
-      - name: Check Rust tooling
-        run: >-
-          python -B -m unittest
-          scripts.tests.test_receiver_convergence
-          scripts.tests.test_runtime_state_metadata
-          scripts.tests.test_statescript_coverage
-          scripts.tests.test_statescript_evidence
-          scripts.tests.test_statescript_scaffold
-      - name: Check the pinned wire reader
-        env:
-          ORPHEUS_PYTHON_REFERENCE: ${{ github.workspace }}/python-reference
+      - name: Check Rust helper scripts (zero skipped)
         run: |
-          python -I -S -B -m unittest discover -s scripts/tests -p "test_sprint_wire.py"
+          $output = python -B -m unittest discover -s scripts/tests -p "test_*.py" -v 2>&1
+          $output | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -I -S -B -m unittest discover -s scripts/tests -p "test_state_link_wire.py"
-          exit $LASTEXITCODE
-      - name: Check archived Python server comparison tools
-        if: github.event_name == 'workflow_dispatch' && inputs.legacy_python_comparison
-        run: >-
-          python -B -m unittest
-          scripts.tests.test_compare_actor_startup
-          scripts.tests.test_golden_inputs
+          if ($output -match 'skipped=') {
+            throw "scripts/tests must pass with zero skipped tests"
+          }
       - name: Check Python against this Rust checkout's fixture
         working-directory: python-reference
         env:

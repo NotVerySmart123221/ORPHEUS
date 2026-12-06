@@ -4,6 +4,8 @@
 //! and executes them deterministically on 16ms integer command ticks strictly
 //! after Layer 1 ECS/StateScript and strictly before Layer 3 Lua Super-Mods.
 
+#![forbid(unsafe_code)]
+
 pub mod ast;
 pub mod parser;
 pub mod vm;

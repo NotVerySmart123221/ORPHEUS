@@ -389,7 +389,7 @@ In the prepared schedule, the independent reader finds one parentless rifle grap
 
 ### Synthetic two-instance state-link wire check
 
-[`scripts/tests/test_state_link_wire.py`](../scripts/tests/test_state_link_wire.py) exercises owner and observer two-instance state-link encoding and decoding against the same pinned Python `main` reader checkout (`b28139d4fa230480c0cea147d369724f97569c30`):
+The retired legacy Python reader test (`test_state_link_wire.py`, removed in v4.0) was superseded by the native Rust unit test `synthetic_two_instance_registered_state_link_encodes_for_owner_and_observer`:
 
 ```sh
 # Python reader synthetic frames and Rust-to-Python state-link chunks (no runtime pack needed):

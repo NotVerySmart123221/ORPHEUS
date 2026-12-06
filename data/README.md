@@ -7,7 +7,7 @@ Public Rust tests use synthetic fixtures. The native server and its prepared-run
 ORPHEUS derives the entire **1.74.0.0.104319** runtime pack directly from your local Overwatch installation in pure Rust (`orpheus-casc` + `orpheus-stu` + `orpheus-assets`) — **no `.NET 8 SDK`, C# tools, or Python packing scripts are required**:
 
 ```powershell
-cargo run --release --locked --bin orpheus_server -- --check-runtime-graphs --game "C:\Games\Overwatch"
+cargo run --release --locked --bin orpheus -- check-runtime --graphs --game "C:\Games\Overwatch"
 ```
 
 Or simply pass `--game "C:\Games\Overwatch"` when starting the server (or launch via `scripts\PLAY_ORPHEUS.cmd`).
@@ -19,12 +19,12 @@ Or simply pass `--game "C:\Games\Overwatch"` when starting the server (or launch
 
 Whenever `orpheus-casc`, `orpheus-stu`, or `orpheus-assets` derivation logic changes, `ORPHEUS_DERIVATIONS_KEY` changes automatically and the next run refreshes the cached pack atomically without manual intervention.
 
-### What pure-Rust derivation produces automatically (379 files + `manifest.json`)
+### What pure-Rust derivation produces automatically (381 derived files + `manifest.json` = 382 entries)
 
 1. **PE Message Schemas, Battle.net Descriptors & Signing Key (`client`)**: extracted directly from `_retail_/Overwatch.exe` `.rdata` (`data/schemas_174.json`, `data/game_schemas_174.json`, `bnet/descriptors.pb`, `data/lobby_state_blob.key`).
-2. **CASC Resource Keys, Catalogs & Clean-Room Lobby Templates (`resource_keys`, `lists`, `arcade_cards`, `heroes`, `lobby_templates`, `queues`)**: extracted directly from `090`, `075`, `09F`, `0A5`, `054`, `0C5`, and `0D7` assets — zero packet captures required.
-3. **StateScript Graphs, Movers, Codecs & Stock Models (`status_scripts`, `graphs`, `movers`, `codecs`, `model`)**: full 736-graph closure with 32 hero bodies, possessable alternate bodies (`0x0407` D.Va MEKA, `0x039C` RIP-Tire), persistent projectiles, 65 status/aura scripts, 7 mode rulesets, 32 stock hero skeletons & hardpoints, 41 character movers, and 327 wire codec layouts.
-4. **Skeletal Hurtboxes, Emotes, Voice & Map Environment (`enriched`, `voice`)**: multi-capsule hurtboxes (`combat_hurt_volumes.json`), emote/greeting durations & scalar tracks, localized player/combat voice catalogs, and map environment rules.
+2. **CASC Resource Keys, Catalogs & Clean-Room Lobby Templates (`resource_keys`, `lists`, `arcade_cards`, `heroes`, `lobby_templates`, `queues`, `stu_params`)**: extracted directly from `090`, `075`, `09F`, `0A5`, `054`, `0C5`, `0D7`, and `0D8` assets — zero packet captures required.
+3. **StateScript Graphs, Movers, Codecs & Stock Models (`status_scripts`, `graphs`, `movers`, `codecs`, `model`)**: full 736-graph closure with 32 hero bodies, `.003` `entity_mirror_components`, possessable alternate bodies (`0x0407` D.Va MEKA, `0x039C` RIP-Tire), persistent projectiles, 65 status/aura scripts, 7 mode rulesets, 32 stock hero skeletons & hardpoints, 41 character movers, and 327 wire codec layouts.
+4. **Skeletal Hurtboxes, Emotes, Voice & PvE Combat Profiles (`enriched`, `voice`, `pve_voice`, `npc_profiles`)**: multi-capsule hurtboxes (`combat_hurt_volumes.json`), emote/greeting durations & scalar tracks, localized player/combat voice catalogs, derived PvE Boss speech durations (`data/pve_voice_174.json`), derived NPC engagement envelopes & map anchors (`data/npc_combat_profiles_174.json`), and map environment rules.
 5. **Map Placements, Collision Caches & `0x12` Navigation (`maps`, `spawners`, `junkenstein`, `collision`, `navigation`)**: all 95 maps' `.col` + `.rays.col` (190 XZ-compressed `OW174COL` v5 caches with `breakable_model_shapes`), 77 tactical volume maps (`data/navigation/*.json.gz`), 78 AI cell maps (`data/aicells/*.bin.gz`), and full Junkenstein PvE NPC/world tables.
 
 ---
@@ -35,7 +35,7 @@ To run the native preflight stage alone:
 
 ```powershell
 $env:ORPHEUS_RUNTIME_DIR = 'C:\path\to\authorized-base-runtime'
-cargo run --locked --bin orpheus_server -- --check-runtime
+cargo run --locked --bin orpheus -- check-runtime
 ```
 
 > [!IMPORTANT]
