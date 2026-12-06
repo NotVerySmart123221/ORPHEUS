@@ -29,6 +29,40 @@ pub(crate) const REAPER_BALCONY: [f64; 3] = [71.52854, 18.48874, -104.94691];
 const REAPER_EXIT_YAW: i32 = 3591;
 const REAPER_EXIT_TICKS: u32 = 100;
 
+/// Data-driven per-unit navigation and firing envelope profile.
+#[derive(Clone, Copy, Debug)]
+struct NpcNavProfile {
+    hero: u64,
+    gate_reach: Option<f64>,
+    primary_range: Option<f64>,
+    secondary_min: Option<f64>,
+}
+
+const NPC_NAV_PROFILES: &[NpcNavProfile] = &[
+    NpcNavProfile {
+        hero: ZOMNIC,
+        gate_reach: Some(3.0),
+        primary_range: None,
+        secondary_min: None,
+    },
+    NpcNavProfile {
+        hero: SHOCK_TIRE,
+        gate_reach: Some(5.0),
+        primary_range: None,
+        secondary_min: None,
+    },
+    NpcNavProfile {
+        hero: ROADHOG,
+        gate_reach: None,
+        primary_range: Some(ROADHOG_PRIMARY_RANGE),
+        secondary_min: Some(ROADHOG_SECONDARY_MIN),
+    },
+];
+
+fn npc_nav_profile(hero: u64) -> Option<&'static NpcNavProfile> {
+    NPC_NAV_PROFILES.iter().find(|entry| entry.hero == hero)
+}
+
 pub(crate) const ROADHOG_PRIMARY_RANGE: f64 = 8.749;
 const ROADHOG_SECONDARY_MIN: f64 = 8.75;
 const ROADHOG_SECONDARY_MAX: f64 = 19.75;
@@ -458,13 +492,18 @@ impl BossPursuit {
             Some(arc) => arc.aim(from, target, &clear),
             None => visible(from, target.feet),
         };
+        let profile = npc_nav_profile(bot.spawn.hero);
         for &(range, enemy) in enemies
             .iter()
             .take_while(|(range, _)| *range <= firing_range)
         {
-            let secondary = bot.spawn.hero == ROADHOG && range >= ROADHOG_SECONDARY_MIN;
-            if bot.spawn.hero == ROADHOG && range > ROADHOG_PRIMARY_RANGE && !secondary {
-                continue;
+            let secondary = profile
+                .and_then(|p| p.secondary_min)
+                .is_some_and(|min| range >= min);
+            if let Some(primary) = profile.and_then(|p| p.primary_range) {
+                if range > primary && !secondary {
+                    continue;
+                }
             }
             if let Some(direction) = firing_solution(bot.position, enemy.pose) {
                 self.stop(bot, tick);
@@ -479,8 +518,10 @@ impl BossPursuit {
             self.stop(bot, tick);
             return None;
         };
-        let pursuit_range = if bot.spawn.hero == ROADHOG && range <= firing_range {
-            ROADHOG_PRIMARY_RANGE
+        let pursuit_range = if range <= firing_range {
+            profile
+                .and_then(|p| p.primary_range)
+                .unwrap_or(firing_range)
         } else {
             firing_range
         };
@@ -565,11 +606,7 @@ pub(crate) struct GateApproach {
 
 impl GateApproach {
     pub(crate) fn new(hero: u64, gate: Point) -> Option<Self> {
-        let reach = match hero {
-            ZOMNIC => 3.0,
-            SHOCK_TIRE => 5.0,
-            _ => return None,
-        };
+        let reach = npc_nav_profile(hero)?.gate_reach?;
         Some(Self {
             gate,
             reach,

@@ -93,6 +93,7 @@ impl RoomSimulation {
             frame: tick,
             now_secs: 0.0,
             spawn_anchors: self.spawn_anchors.clone(),
+            game_params: Some(Arc::clone(&self.game_params)),
         };
         let mut vitals = definition.pools.vitals();
         let scripts =
@@ -652,6 +653,7 @@ impl RoomSimulation {
             movement_contacts: None,
             environment: Default::default(),
             ability_rules: crate::hero_ability_rules::HeroAbilityRules::default_shared(),
+            game_params: Arc::default(),
             health_events: health_events::RoomHealthEvents::default(),
             player_generations: HashMap::new(),
             latest_wire_generations: HashMap::new(),

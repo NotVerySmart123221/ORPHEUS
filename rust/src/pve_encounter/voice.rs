@@ -1,12 +1,20 @@
-//! Build 104319 encounter cues and enUS sample counts at 48 kHz.
+//! Build 104319 encounter cues and data-driven voice line timing table (48 kHz).
+
+use std::{
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::OnceLock,
+};
+
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{
+    accounts::parse_guid,
     script_expr::native_shape,
     script_graph::{Node, asset_guid},
 };
 pub use orpheus_statescript::script_voice::IntroCue;
-use serde_json::Value;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub(crate) const ENCOUNTER_VOICE_SET: u64 = 0x07a0_0000_0000_013b;
 
@@ -14,36 +22,44 @@ const STIMULUS: u64 = 0x0ee0_0000_0000_0000;
 const VOICE_LINE: u64 = 0x0760_0000_0000_0000;
 const BOSS_CUE: u64 = STIMULUS | 0x06bd;
 pub(crate) const VICTORY_CUE: u64 = STIMULUS | 0x0cb7;
+
 type Lines = &'static [(u16, u32)];
-const NARRATION: &[(u16, Lines)] = &[
-    (0x06b5, &[(0x8cb1, 160173)]),
-    (0x06b6, &[(0x89c6, 283783)]),
-    (0x06b7, &[(0x8cce, 296084)]),
-    (0x06c4, &[(0x8cdc, 264390)]),
-    (0x08e1, &[(0xa466, 296000)]),
-    (
-        0x06d6,
-        &[(0x8cb2, 280352), (0x8cb3, 250539), (0xa45e, 323008)],
-    ),
-    (
-        0x06da,
-        &[(0x8cc2, 525857), (0x8cc3, 384966), (0xa45f, 409344)],
-    ),
-    (
-        0x06dd,
-        &[(0x8cd3, 422035), (0x8cd5, 411218), (0xa460, 368128)],
-    ),
-    (
-        0x06e0,
-        &[
-            (0x8cdd, 327646),
-            (0x8cde, 318741),
-            (0x8cdf, 428763),
-            (0x8cf0, 186821),
-        ],
-    ),
-    (0x08e4, &[(0xa400, 323072), (0xa401, 311360)]),
-];
+
+#[derive(Deserialize)]
+struct RawVoiceTable {
+    narration: BTreeMap<String, Vec<(u16, u32)>>,
+    defeat_lines: BTreeMap<String, Vec<DefeatLine>>,
+}
+
+struct EncounterVoiceTable {
+    narration: BTreeMap<u64, Vec<(u16, u32)>>,
+    defeat_lines: BTreeMap<u64, Vec<DefeatLine>>,
+}
+
+fn voice_table() -> &'static EncounterVoiceTable {
+    static TABLE: OnceLock<EncounterVoiceTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let raw: RawVoiceTable =
+            serde_json::from_str(include_str!("voice_table.json")).expect("valid voice_table.json");
+        let narration = raw
+            .narration
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let code = u16::from_str_radix(k.trim_start_matches("0x"), 16).ok()?;
+                Some((STIMULUS | u64::from(code), v))
+            })
+            .collect();
+        let defeat_lines = raw
+            .defeat_lines
+            .into_iter()
+            .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
+            .collect();
+        EncounterVoiceTable {
+            narration,
+            defeat_lines,
+        }
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct VoiceRequest {
@@ -54,13 +70,25 @@ pub(crate) struct VoiceRequest {
 }
 
 pub(crate) fn intro_cue(node: &Node) -> Option<IntroCue> {
-    let (stimulus, narrator, delay_ms) = match node.pos {
-        61..=70 => (
-            STIMULUS | u64::from(NARRATION[usize::from(node.pos - 61)].0),
-            true,
-            0,
-        ),
-        77 => (BOSS_CUE, false, 200),
+    let stimulus = node
+        .field("m_stimulus")
+        .and_then(|cfg| cfg.get("m_voiceStimulus"))
+        .and_then(asset_guid)?;
+    let target = node
+        .field("m_targets")
+        .and_then(|v| v.get("$"))
+        .and_then(Value::as_str)?;
+    let (narrator, delay_ms) = match target {
+        "STU_A3DEF368" if voice_table().narration.contains_key(&stimulus) => (true, 0),
+        "STU_B5A0CAF0" if stimulus == BOSS_CUE => {
+            let ms = node
+                .field("m_B0263D2D")
+                .and_then(|v| v.get("m_value"))
+                .and_then(Value::as_f64)
+                .map(|secs| (secs * 1000.0).round() as u16)
+                .unwrap_or(0);
+            (false, ms)
+        }
         _ => return None,
     };
     matches_voice(node, stimulus, narrator, delay_ms).then_some(IntroCue {
@@ -83,24 +111,25 @@ pub(crate) fn victory_cue(node: &Node) -> bool {
 
 pub(crate) fn victory_line(hero: Option<u64>) -> (u64, u64) {
     let (line, samples): (u16, u32) = match hero {
-        Some(0x02e0_0000_0000_0004) => (0x8ce1, 630603),
-        Some(0x02e0_0000_0000_0040) => (0x8ce2, 632515),
-        Some(0x02e0_0000_0000_0002) => (0x8ce3, 589970),
-        Some(0x02e0_0000_0000_0065) => (0x8ce4, 810400),
-        Some(0x02e0_0000_0000_0016) => (0xa3ee, 603456),
-        _ => (0x8cf1, 393805),
+        Some(0x02e0_0000_0000_0004) => (0x8ce1, 630_603),
+        Some(0x02e0_0000_0000_0040) => (0x8ce2, 632_515),
+        Some(0x02e0_0000_0000_0002) => (0x8ce3, 589_970),
+        Some(0x02e0_0000_0000_0065) => (0x8ce4, 810_400),
+        Some(0x02e0_0000_0000_0016) => (0xa3ee, 603_456),
+        _ => (0x8cf1, 393_805),
     };
     (line_guid(line), u64::from(samples.div_ceil(48)))
 }
 
 pub(crate) fn gate_cue(node: &Node) -> Option<u64> {
-    let stimulus = STIMULUS
-        | match node.pos {
-            50 => 0x06c7,
-            51 => 0x06b8,
-            52 => 0x06b9,
-            _ => return None,
-        };
+    let stimulus = node
+        .field("m_stimulus")
+        .and_then(|cfg| cfg.get("m_voiceStimulus"))
+        .and_then(asset_guid)?;
+    let suffix = stimulus.checked_sub(STIMULUS)?;
+    if !matches!(suffix, 0x06c7 | 0x06b8 | 0x06b9) {
+        return None;
+    }
     matches_voice(node, stimulus, true, 0).then_some(stimulus)
 }
 
@@ -141,21 +170,21 @@ fn matches_voice(node: &Node, stimulus: u64, narrator: bool, delay_ms: u16) -> b
 pub(crate) fn gate_lines(stimulus: u64, attacker_hero: Option<u64>) -> Lines {
     match stimulus.checked_sub(STIMULUS) {
         Some(0x06c7) if attacker_hero == Some(0x02e0_0000_0000_0176) => {
-            &[(0x8c71, 420716), (0x8ce8, 283980)]
+            &[(0x8c71, 420_716), (0x8ce8, 283_980)]
         }
-        Some(0x06c7) => &[(0x8c71, 420716)],
+        Some(0x06c7) => &[(0x8c71, 420_716)],
         Some(0x06b8) => &[
-            (0x885f, 194670),
-            (0x8860, 159974),
-            (0x8870, 187612),
-            (0x8871, 181610),
-            (0x8c80, 232663),
+            (0x885f, 194_670),
+            (0x8860, 159_974),
+            (0x8870, 187_612),
+            (0x8871, 181_610),
+            (0x8c80, 232_663),
         ],
         Some(0x06b9) => &[
-            (0x89c2, 152851),
-            (0x8c81, 299349),
-            (0x8c82, 208786),
-            (0x8ce9, 224529),
+            (0x89c2, 152_851),
+            (0x8c81, 299_349),
+            (0x8c82, 208_786),
+            (0x8ce9, 224_529),
         ],
         _ => &[],
     }
@@ -177,17 +206,18 @@ pub(crate) fn select_line(lines: Lines, anchor: u32, variation: &mut u64) -> Opt
 
 pub(crate) fn intro_lines(cue: IntroCue, hero: u64, skin: Option<u64>) -> Lines {
     if cue.narrator {
-        return NARRATION
-            .iter()
-            .find(|(stimulus, _)| STIMULUS | u64::from(*stimulus) == cue.stimulus)
-            .map_or(&[], |(_, lines)| lines);
+        return voice_table()
+            .narration
+            .get(&cue.stimulus)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
     }
     let (encounter_skin, lines): (u16, &[_]) = match hero {
-        0x02e0_0000_0000_0002 => (0x1beb, &[(0x8a2b, 172357)]),
-        0x02e0_0000_0000_0004 => (0x196a, &[(0x8986, 114448)]),
-        0x02e0_0000_0000_0040 => (0x195c, &[(0x8a2c, 126194)]),
-        0x02e0_0000_0000_0065 => (0x1962, &[(0x8b14, 238877)]),
-        0x02e0_0000_0000_0016 => (0x16df, &[(0xa311, 150624), (0xa312, 102246)]),
+        0x02e0_0000_0000_0002 => (0x1beb, &[(0x8a2b, 172_357)]),
+        0x02e0_0000_0000_0004 => (0x196a, &[(0x8986, 114_448)]),
+        0x02e0_0000_0000_0040 => (0x195c, &[(0x8a2c, 126_194)]),
+        0x02e0_0000_0000_0065 => (0x1962, &[(0x8b14, 238_877)]),
+        0x02e0_0000_0000_0016 => (0x16df, &[(0xa311, 150_624), (0xa312, 102_246)]),
         _ => return &[],
     };
     if skin.is_none_or(|skin| skin == 0x0a50_0000_0000_0000 | u64::from(encounter_skin)) {
@@ -333,24 +363,22 @@ pub(crate) fn body_voice_set(hero: u64, skin: Option<u64>) -> Option<u64> {
 
 fn body_lines(definition: u64) -> Option<Lines> {
     Some(match definition {
-        0x07a0_0000_0000_0001 => &[(0x8a2b, 172357)],
-        0x07a0_0000_0000_0017 | 0x07a0_0000_0000_012c => &[(0x8986, 114448)],
-        0x07a0_0000_0000_0053 | 0x07a0_0000_0000_0149 => &[(0x8a2c, 126194)],
-        0x07a0_0000_0000_0055 | 0x07a0_0000_0000_0145 => &[(0x8b14, 238877)],
-        0x07a0_0000_0000_003f | 0x07a0_0000_0000_017d => &[(0xa311, 150624), (0xa312, 102246)],
+        0x07a0_0000_0000_0001 => &[(0x8a2b, 172_357)],
+        0x07a0_0000_0000_0017 | 0x07a0_0000_0000_012c => &[(0x8986, 114_448)],
+        0x07a0_0000_0000_0053 | 0x07a0_0000_0000_0149 => &[(0x8a2c, 126_194)],
+        0x07a0_0000_0000_0055 | 0x07a0_0000_0000_0145 => &[(0x8b14, 238_877)],
+        0x07a0_0000_0000_003f | 0x07a0_0000_0000_017d => &[(0xa311, 150_624), (0xa312, 102_246)],
         _ => return None,
     })
 }
 
 pub(crate) fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option<BossSpeech> {
-    if let Some((_, rows)) = DEFEAT_LINES.iter().find(|(cue, _)| *cue == stimulus) {
-        return Some(BossSpeech::Defeat(rows));
+    let table = voice_table();
+    if let Some(rows) = table.defeat_lines.get(&stimulus) {
+        return Some(BossSpeech::Defeat(rows.as_slice()));
     }
-    if let Some((_, rows)) = NARRATION
-        .iter()
-        .find(|(cue, _)| STIMULUS | u64::from(*cue) == stimulus)
-    {
-        return Some(BossSpeech::Spawn(rows));
+    if let Some(rows) = table.narration.get(&stimulus) {
+        return Some(BossSpeech::Spawn(rows.as_slice()));
     }
     if stimulus == BOSS_CUE {
         return body_voice_set(hero, skin)
@@ -363,7 +391,7 @@ pub(crate) fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option
                 return Some(BossSpeech::Barrier {
                     node: 65,
                     line: line_guid(0xb5b0),
-                    samples: 120440,
+                    samples: 120_440,
                     opponents: true,
                 });
             }
@@ -371,7 +399,7 @@ pub(crate) fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option
                 return Some(BossSpeech::Barrier {
                     node: 66,
                     line: line_guid(0xb577),
-                    samples: 120496,
+                    samples: 120_496,
                     opponents: false,
                 });
             }
@@ -414,7 +442,7 @@ pub(crate) fn voice_draw(anchor: u32, variation: &mut u64) -> f64 {
 }
 
 pub(crate) fn boss_duration(handle: u32, stimulus: u64, mode: bool) -> Option<f64> {
-    let duration = |samples: u32| f64::from(samples) / 48000.0;
+    let duration = |samples: u32| f64::from(samples) / 48_000.0;
     if !mode {
         if let Some(BossSpeech::Barrier { line, samples, .. }) =
             boss_speech(0x02e0_0000_0000_0016, None, stimulus)
@@ -430,16 +458,14 @@ pub(crate) fn boss_duration(handle: u32, stimulus: u64, mode: bool) -> Option<f6
                 .map(|(_, samples)| duration(*samples));
         }
     } else {
-        if let Some((_, rows)) = DEFEAT_LINES.iter().find(|(cue, _)| *cue == stimulus) {
+        let table = voice_table();
+        if let Some(rows) = table.defeat_lines.get(&stimulus) {
             return rows
                 .iter()
                 .find(|row| row.line as u32 == handle)
                 .map(|row| duration(row.samples));
         }
-        if let Some((_, rows)) = NARRATION
-            .iter()
-            .find(|(cue, _)| STIMULUS | u64::from(*cue) == stimulus)
-        {
+        if let Some(rows) = table.narration.get(&stimulus) {
             return rows
                 .iter()
                 .find(|(line, _)| u32::from(*line) == handle)
@@ -449,702 +475,13 @@ pub(crate) fn boss_duration(handle: u32, stimulus: u64, mode: bool) -> Option<f6
     None
 }
 
-// Defeat policy and enUS duration facts from pinned Python e1128509. No audio media.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 pub(crate) struct DefeatLine {
     pub line: u64,
     pub samples: u32,
     pub killer: Option<u64>,
     pub weight: f64,
 }
-const DEFEAT_LINES: &[(u64, &[DefeatLine])] = &[
-    (
-        0x0ee00000000006d9,
-        &[
-            DefeatLine {
-                line: 0x0760000000008cbc,
-                samples: 136427,
-                killer: None,
-                weight: 0.5,
-            },
-            DefeatLine {
-                line: 0x0760000000008cbd,
-                samples: 327448,
-                killer: Some(0x02e000000000013b),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cbe,
-                samples: 291962,
-                killer: Some(0x02e000000000006e),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cbf,
-                samples: 243415,
-                killer: Some(0x02e0000000000042),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cc0,
-                samples: 219273,
-                killer: Some(0x02e0000000000005),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a3fc,
-                samples: 238656,
-                killer: Some(0x02e0000000000006),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a3fd,
-                samples: 292160,
-                killer: Some(0x02e0000000000029),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a3fe,
-                samples: 258432,
-                killer: Some(0x02e000000000000a),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a3ff,
-                samples: 232896,
-                killer: Some(0x02e0000000000020),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a61c,
-                samples: 341760,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a623,
-                samples: 248384,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b91a,
-                samples: 283214,
-                killer: Some(0x02e0000000000195),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b91b,
-                samples: 303541,
-                killer: Some(0x02e0000000000003),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e19f,
-                samples: 302199,
-                killer: Some(0x02e0000000000200),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a0,
-                samples: 251453,
-                killer: Some(0x02e0000000000221),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1b3,
-                samples: 285934,
-                killer: Some(0x02e000000000021d),
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee00000000006dc,
-        &[
-            DefeatLine {
-                line: 0x0760000000008cc9,
-                samples: 395585,
-                killer: Some(0x02e0000000000042),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cca,
-                samples: 376787,
-                killer: Some(0x02e000000000006e),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008ccb,
-                samples: 397103,
-                killer: Some(0x02e000000000013b),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008ccc,
-                samples: 306340,
-                killer: Some(0x02e0000000000005),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008ccd,
-                samples: 427708,
-                killer: None,
-                weight: 0.5,
-            },
-            DefeatLine {
-                line: 0x076000000000a430,
-                samples: 256064,
-                killer: Some(0x02e0000000000006),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a431,
-                samples: 307712,
-                killer: Some(0x02e0000000000029),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a432,
-                samples: 304128,
-                killer: Some(0x02e0000000000020),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a433,
-                samples: 310592,
-                killer: Some(0x02e000000000000a),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a61b,
-                samples: 412608,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a622,
-                samples: 381376,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b91c,
-                samples: 368558,
-                killer: Some(0x02e0000000000003),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b91d,
-                samples: 275826,
-                killer: Some(0x02e0000000000195),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a1,
-                samples: 329537,
-                killer: Some(0x02e0000000000221),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a2,
-                samples: 371491,
-                killer: Some(0x02e0000000000200),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1b4,
-                samples: 302590,
-                killer: Some(0x02e000000000021d),
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee00000000006df,
-        &[
-            DefeatLine {
-                line: 0x0760000000008cd7,
-                samples: 338134,
-                killer: Some(0x02e0000000000005),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cd8,
-                samples: 297238,
-                killer: Some(0x02e000000000006e),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cd9,
-                samples: 259641,
-                killer: Some(0x02e000000000013b),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x0760000000008cda,
-                samples: 366662,
-                killer: Some(0x02e0000000000042),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a434,
-                samples: 427904,
-                killer: Some(0x02e0000000000006),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a435,
-                samples: 352512,
-                killer: Some(0x02e0000000000020),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a436,
-                samples: 332480,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a437,
-                samples: 286663,
-                killer: Some(0x02e000000000000a),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a463,
-                samples: 270656,
-                killer: Some(0x02e0000000000029),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a61a,
-                samples: 438848,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a621,
-                samples: 464832,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b91e,
-                samples: 332775,
-                killer: Some(0x02e0000000000003),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b91f,
-                samples: 292200,
-                killer: Some(0x02e0000000000195),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a3,
-                samples: 324936,
-                killer: Some(0x02e0000000000221),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a4,
-                samples: 271888,
-                killer: Some(0x02e0000000000200),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1b5,
-                samples: 310529,
-                killer: Some(0x02e000000000021d),
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee00000000008e3,
-        &[
-            DefeatLine {
-                line: 0x076000000000a40b,
-                samples: 203520,
-                killer: Some(0x02e000000000006e),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a40c,
-                samples: 357696,
-                killer: Some(0x02e0000000000042),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a40e,
-                samples: 305600,
-                killer: Some(0x02e000000000000a),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a40f,
-                samples: 320576,
-                killer: Some(0x02e0000000000029),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a410,
-                samples: 279872,
-                killer: Some(0x02e0000000000006),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a413,
-                samples: 309760,
-                killer: Some(0x02e0000000000020),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a414,
-                samples: 329024,
-                killer: Some(0x02e000000000013b),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a415,
-                samples: 244864,
-                killer: Some(0x02e0000000000005),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a41b,
-                samples: 119360,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a61e,
-                samples: 312512,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a61f,
-                samples: 302336,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b922,
-                samples: 404261,
-                killer: Some(0x02e0000000000003),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b923,
-                samples: 335051,
-                killer: Some(0x02e0000000000195),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a7,
-                samples: 350750,
-                killer: Some(0x02e0000000000221),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a8,
-                samples: 242888,
-                killer: Some(0x02e0000000000200),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1b7,
-                samples: 297941,
-                killer: Some(0x02e000000000021d),
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee00000000008e9,
-        &[
-            DefeatLine {
-                line: 0x076000000000a438,
-                samples: 287360,
-                killer: Some(0x02e000000000000a),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a439,
-                samples: 398784,
-                killer: Some(0x02e0000000000042),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a43a,
-                samples: 290880,
-                killer: Some(0x02e0000000000029),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a43b,
-                samples: 244928,
-                killer: Some(0x02e000000000006e),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a43c,
-                samples: 287744,
-                killer: Some(0x02e0000000000005),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a43d,
-                samples: 376320,
-                killer: Some(0x02e000000000013b),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a43e,
-                samples: 339264,
-                killer: Some(0x02e0000000000006),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a43f,
-                samples: 317696,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a440,
-                samples: 350592,
-                killer: Some(0x02e0000000000020),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a61d,
-                samples: 315456,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a620,
-                samples: 292032,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b920,
-                samples: 366401,
-                killer: Some(0x02e0000000000003),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b921,
-                samples: 349309,
-                killer: Some(0x02e0000000000195),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a5,
-                samples: 318758,
-                killer: Some(0x02e0000000000221),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1a6,
-                samples: 291649,
-                killer: Some(0x02e0000000000200),
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000e1b6,
-                samples: 315323,
-                killer: Some(0x02e000000000021d),
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee000000000091b,
-        &[
-            DefeatLine {
-                line: 0x076000000000a5ed,
-                samples: 158912,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5ee,
-                samples: 142144,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5ef,
-                samples: 134080,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5f0,
-                samples: 131008,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5f1,
-                samples: 114624,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000b949,
-                samples: 132134,
-                killer: None,
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee000000000091d,
-        &[
-            DefeatLine {
-                line: 0x076000000000a5f7,
-                samples: 174912,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5f8,
-                samples: 140352,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5f9,
-                samples: 128704,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5fa,
-                samples: 141248,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a5fb,
-                samples: 163392,
-                killer: None,
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee000000000091e,
-        &[
-            DefeatLine {
-                line: 0x076000000000a601,
-                samples: 166272,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a602,
-                samples: 173760,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a603,
-                samples: 177728,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a604,
-                samples: 143424,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a605,
-                samples: 134336,
-                killer: None,
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee0000000000921,
-        &[
-            DefeatLine {
-                line: 0x076000000000a60b,
-                samples: 155200,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a60c,
-                samples: 127168,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a60d,
-                samples: 109760,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a60e,
-                samples: 132160,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a60f,
-                samples: 108608,
-                killer: None,
-                weight: 1.0,
-            },
-        ],
-    ),
-    (
-        0x0ee0000000000923,
-        &[
-            DefeatLine {
-                line: 0x076000000000a615,
-                samples: 175296,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a616,
-                samples: 139584,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a617,
-                samples: 112704,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a618,
-                samples: 132032,
-                killer: None,
-                weight: 1.0,
-            },
-            DefeatLine {
-                line: 0x076000000000a619,
-                samples: 129344,
-                killer: None,
-                weight: 1.0,
-            },
-        ],
-    ),
-];
 
 #[cfg(test)]
 mod tests {

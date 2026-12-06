@@ -233,6 +233,7 @@ pub struct SceneAssets {
     stats: Arc<StatsCatalog>,
     heroes: Arc<HeroCatalog>,
     pools: Arc<PoolCatalog>,
+    game_params: Arc<crate::game_params::GameParamsCatalog>,
 }
 
 mod encounter;
@@ -291,6 +292,9 @@ impl SceneAssets {
             stats: Arc::new(StatsCatalog::load(data.join("game_stats_174.json"))?),
             heroes: Arc::new(HeroCatalog::load(data.join("game_heroes_174.json"))?),
             pools,
+            game_params: Arc::new(crate::game_params::GameParamsCatalog::load_optional(
+                data.join("game_params_174.json"),
+            )?),
         })
     }
 
@@ -643,6 +647,7 @@ impl SceneAssets {
         simulation.set_body_contact_sets(self.graphs.body_contact_sets());
         simulation.set_stats_catalog(Arc::clone(&self.stats), map.mode_guid);
         simulation.set_ability_rules(Arc::clone(&self.ability_rules));
+        simulation.set_game_params(Arc::clone(&self.game_params));
         simulation.enable_received_damage_feedback();
         simulation.enable_authored_hit_feedback(1.0);
         simulation.enable_authored_elimination_feedback();

@@ -13,6 +13,7 @@ pub mod client;
 pub mod codecs;
 pub mod collision;
 pub mod enriched;
+pub mod game_params;
 pub mod graphs;
 pub mod guid_names;
 pub mod heroes;
@@ -212,6 +213,10 @@ pub const DERIVATIONS: &[Derivation] = &[
     Derivation {
         name: "codecs",
         derive: codecs::derive,
+    },
+    Derivation {
+        name: "game_params",
+        derive: game_params::derive,
     },
 ];
 

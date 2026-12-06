@@ -151,6 +151,38 @@ impl ClientWheelUse {
     }
 }
 
+/// Typed classification for retail 104319 `0x0240...` `ClientGameMessage` GUIDs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GameMessageKind {
+    WheelUse,
+    WheelSelection,
+    PickHero,
+    OpenOrCloseHeroSelect,
+    PickTargetHero,
+    OpenTargetHero,
+    CloseTargetHero,
+}
+
+/// Static `(guid, GameMessageKind)` dispatch table for `0x0240...` client game messages.
+pub const GAME_MESSAGE_TABLE: &[(u64, GameMessageKind)] = &[
+    (WHEEL_USE, GameMessageKind::WheelUse),
+    (WHEEL_SELECTION, GameMessageKind::WheelSelection),
+    (PICK_HERO, GameMessageKind::PickHero),
+    (OPEN_OR_CLOSE, GameMessageKind::OpenOrCloseHeroSelect),
+    (PICK_TARGET_HERO, GameMessageKind::PickTargetHero),
+    (OPEN_TARGET_HERO, GameMessageKind::OpenTargetHero),
+    (CLOSE_TARGET_HERO, GameMessageKind::CloseTargetHero),
+];
+
+impl GameMessageKind {
+    pub fn from_guid(guid: u64) -> Option<Self> {
+        GAME_MESSAGE_TABLE
+            .iter()
+            .find(|&&(entry, _)| entry == guid)
+            .map(|&(_, kind)| kind)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClientGameMessage<'a> {
     pub entity: u32,
@@ -189,12 +221,16 @@ impl<'a> ClientGameMessage<'a> {
         })
     }
 
+    pub fn kind(self) -> Option<GameMessageKind> {
+        GameMessageKind::from_guid(self.guid)
+    }
+
     pub fn hero_select<'catalog>(
         self,
         heroes: &'catalog HeroCatalog,
     ) -> Option<HeroSelectRequest<'catalog>> {
-        match self.guid {
-            PICK_HERO => {
+        match self.kind()? {
+            GameMessageKind::PickHero => {
                 let bytes = self.parameters.as_bytes();
                 // One typed hero parameter (005D), followed by two entity words.
                 const HERO_PARAMETER: [u8; 13] =
@@ -213,18 +249,18 @@ impl<'a> ClientGameMessage<'a> {
                         .find_asset(HERO_ASSET_TYPE, |guid| heroes.get(guid)),
                 ))
             }
-            OPEN_OR_CLOSE => Some(HeroSelectRequest::OpenOrClose(
+            GameMessageKind::OpenOrCloseHeroSelect => Some(HeroSelectRequest::OpenOrClose(
                 self.parameters.bool_before_entities(),
             )),
-            PICK_TARGET_HERO => Some(HeroSelectRequest::TargetHero {
+            GameMessageKind::PickTargetHero => Some(HeroSelectRequest::TargetHero {
                 hero: self
                     .parameters
                     .find_asset(HERO_ASSET_TYPE, |guid| heroes.get(guid)),
                 confirmed: self.parameters.bool_before_entities().unwrap_or(false),
             }),
-            OPEN_TARGET_HERO => Some(HeroSelectRequest::OpenTargetHero),
-            CLOSE_TARGET_HERO => Some(HeroSelectRequest::CloseTargetHero),
-            _ => None,
+            GameMessageKind::OpenTargetHero => Some(HeroSelectRequest::OpenTargetHero),
+            GameMessageKind::CloseTargetHero => Some(HeroSelectRequest::CloseTargetHero),
+            GameMessageKind::WheelUse | GameMessageKind::WheelSelection => None,
         }
     }
 }

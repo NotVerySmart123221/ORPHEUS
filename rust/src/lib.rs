@@ -55,6 +55,7 @@ pub mod game_ingress;
 pub mod game_instance;
 pub mod game_messages;
 pub mod game_parameters;
+pub mod game_params;
 pub mod game_pools;
 pub mod game_progression;
 pub mod game_projectiles;

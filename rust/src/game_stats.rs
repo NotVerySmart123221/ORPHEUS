@@ -177,6 +177,19 @@ impl StatsCatalog {
         self.display.get(&stat).copied().flatten()
     }
 
+    pub fn has_stat(&self, stat: u64) -> bool {
+        self.display.contains_key(&stat)
+    }
+
+    /// Resolve a hero's authored damage-blocked stat GUID dynamically from its
+    /// `game_stats_174.json` slot table rather than a static hero-to-stat match.
+    pub fn damage_blocked_stat_for_hero(&self, hero: u64, mode: u64) -> Option<u64> {
+        self.hero_stats(hero, mode)
+            .iter()
+            .map(|slot| slot.guid)
+            .find(|guid| DAMAGE_BLOCKED_STATS.contains(guid))
+    }
+
     /// Medal placement among the caller's team, including all players in a
     /// free-for-all. Equal positive scores keep the input order.
     pub fn medals(&self, team: &[&PlayerStats], mode: u64) -> Vec<Medals> {

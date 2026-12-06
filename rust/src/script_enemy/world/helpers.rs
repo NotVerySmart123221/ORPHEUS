@@ -890,86 +890,28 @@ impl EnemyWorld<'_> {
                 && config["m_F00C2F3D"]["m_resourceKey"].is_null()
             {
                 let identifier = asset_guid(&config["m_F00C2F3D"]["m_identifier"])?;
-                let amounts = match (
-                    site.graph,
-                    site.node,
-                    self.binding.pair.body,
+                let Value::Asset(difficulty) = *self.binding.mode_variables.get(&6751)? else {
+                    return None;
+                };
+                let catalog = match self.binding.game_params.as_deref() {
+                    Some(catalog) => catalog,
+                    None => {
+                        #[cfg(test)]
+                        {
+                            crate::game_params::GameParamsCatalog::test_env_cached()
+                        }
+                        #[cfg(not(test))]
+                        {
+                            return None;
+                        }
+                    }
+                };
+                let amount = catalog.lookup_entity_param(
                     self.binding.pair.controller,
+                    difficulty,
                     identifier,
-                ) {
-                    (
-                        0x0019,
-                        Some(10),
-                        0x0400_0000_0000_0022,
-                        0x0400_0000_0000_1958,
-                        0x0d80_0000_0000_1961,
-                    ) => [1.75, 3.5, 5.25, 7.0],
-                    (
-                        0x01c6,
-                        Some(26 | 29),
-                        0x0400_0000_0000_028f,
-                        0x0400_0000_0000_1959,
-                        0x0d80_0000_0000_1961 | 0x0d80_0000_0000_1962,
-                    ) => [f64::from(1.8000001_f32), 4.5, 6.75, 9.0],
-                    (
-                        0x01c6,
-                        Some(29),
-                        0x0400_0000_0000_028f,
-                        0x0400_0000_0000_1959,
-                        0x0d80_0000_0000_1c98,
-                    ) => [10.0, 25.0, 37.5, 50.0],
-                    (
-                        0x022b,
-                        Some(31),
-                        0x0400_0000_0000_0380,
-                        0x0400_0000_0000_16fb,
-                        0x0d80_0000_0000_1961,
-                    ) => [15.0, 30.0, 30.0, 30.0],
-                    (
-                        0x022b,
-                        Some(31),
-                        0x0400_0000_0000_0380,
-                        0x0400_0000_0000_16fb,
-                        0x0d80_0000_0000_1962,
-                    ) => [10.0, 20.0, 20.0, 20.0],
-                    (
-                        0x006d,
-                        Some(10),
-                        0x0400_0000_0000_00e4,
-                        0x0400_0000_0000_172e,
-                        0x0d80_0000_0000_1961,
-                    ) => [5.0, 10.0, 15.0, 20.0],
-                    (
-                        0x0ca1,
-                        Some(0),
-                        0x0400_0000_0000_171c,
-                        0x0400_0000_0000_171d,
-                        0x0d80_0000_0000_1961,
-                    ) => [30.0, 60.0, 60.0, 90.0],
-                    (
-                        0x157c,
-                        Some(60),
-                        0x0400_0000_0000_26f0,
-                        0x0400_0000_0000_1dd3,
-                        0x0d80_0000_0000_1961,
-                    ) => [f64::from(3.2_f32), 8.0, 12.0, 16.0],
-                    (
-                        0x157c,
-                        Some(207),
-                        0x0400_0000_0000_26f0,
-                        0x0400_0000_0000_1dd3,
-                        0x0d80_0000_0000_1962,
-                    ) => [16.0, 40.0, 60.0, 80.0],
-                    _ => return None,
-                };
-                let difficulty = match self.binding.mode_variables.get(&6751)? {
-                    Value::Asset(0x0d80_0000_0000_195e) => 0,
-                    Value::Asset(0x0d80_0000_0000_195f) => 1,
-                    Value::Asset(0x0d80_0000_0000_26df) => 2,
-                    Value::Asset(0x0d80_0000_0000_1960) => 3,
-                    _ => return None,
-                };
-                return Some(Value::Float(amounts[difficulty]));
+                )?;
+                return Some(Value::Float(amount));
             }
             if matches!(
                 (site.graph, site.node),
@@ -988,18 +930,21 @@ impl EnemyWorld<'_> {
                 return Some(Value::Integer(i64::from(self.binding.team)));
             }
         }
-        if native_shape(config, "STU_A3DEF368", None) {
-            Some(Value::Entity(GAME_MODE_ENTITY))
-        } else if native_shape(config, "STU_9622CAD6", None) {
-            Some(Value::Entity(0))
-        } else if native_shape(config, "STU_37F20D24", Some("m_resourceKey"))
-            && config.get("m_resourceKey").is_none_or(Json::is_null)
-        {
-            Some(Value::Asset(self.binding.mode))
-        } else if native_shape(config, "STU_A77AC2AC", None) {
-            Some(Value::Bool(self.binding.mode == TUTORIAL_MODE))
-        } else {
-            None
+        match config.get("$").and_then(Json::as_str)? {
+            "STU_A3DEF368" if native_shape(config, "STU_A3DEF368", None) => {
+                Some(Value::Entity(GAME_MODE_ENTITY))
+            }
+            "STU_9622CAD6" if native_shape(config, "STU_9622CAD6", None) => Some(Value::Entity(0)),
+            "STU_37F20D24"
+                if native_shape(config, "STU_37F20D24", Some("m_resourceKey"))
+                    && config.get("m_resourceKey").is_none_or(Json::is_null) =>
+            {
+                Some(Value::Asset(self.binding.mode))
+            }
+            "STU_A77AC2AC" if native_shape(config, "STU_A77AC2AC", None) => {
+                Some(Value::Bool(self.binding.mode == TUTORIAL_MODE))
+            }
+            _ => None,
         }
     }
 }

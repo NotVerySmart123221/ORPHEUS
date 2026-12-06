@@ -1,5 +1,30 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EntityVectorQuery {
+    Forward,
+    Right,
+    Up,
+    EyePosition,
+}
+
+const ENTITY_VECTOR_QUERIES: &[(&str, EntityVectorQuery)] = &[
+    ("STU_021D01CD", EntityVectorQuery::Forward),
+    ("STU_24087C9E", EntityVectorQuery::Forward),
+    ("STU_66F3B89E", EntityVectorQuery::Right),
+    ("STU_EE66D6C3", EntityVectorQuery::Up),
+    ("STU_FC99C77E", EntityVectorQuery::EyePosition),
+];
+
+impl EntityVectorQuery {
+    fn from_stu_class(class: &str) -> Option<Self> {
+        ENTITY_VECTOR_QUERIES
+            .iter()
+            .find(|&&(name, _)| name == class)
+            .map(|&(_, kind)| kind)
+    }
+}
+
 impl BodyWorld {
     pub(super) fn world_voice_submit(
         &mut self,
@@ -695,16 +720,19 @@ impl BodyWorld {
                 .get("m_entity")
                 .is_some_and(|entity| native_shape(entity, "STU_B5A0CAF0", None))
         {
-            let yaw = f64::from(self.movement.yaw) * std::f64::consts::TAU / 65_536.0;
-            let (sin, cos) = yaw.sin_cos();
-            let vector = match config.get("$").and_then(Json::as_str) {
-                Some("STU_021D01CD") | Some("STU_24087C9E") => Some([sin, 0.0, cos]),
-                Some("STU_66F3B89E") => Some([cos, 0.0, -sin]),
-                Some("STU_EE66D6C3") => Some([0.0, 1.0, 0.0]),
-                Some("STU_FC99C77E") => Some(self.eye_position.unwrap_or(self.position)),
-                _ => None,
-            };
-            if let Some(vector) = vector {
+            if let Some(kind) = config
+                .get("$")
+                .and_then(Json::as_str)
+                .and_then(EntityVectorQuery::from_stu_class)
+            {
+                let yaw = f64::from(self.movement.yaw) * std::f64::consts::TAU / 65_536.0;
+                let (sin, cos) = yaw.sin_cos();
+                let vector = match kind {
+                    EntityVectorQuery::Forward => [sin, 0.0, cos],
+                    EntityVectorQuery::Right => [cos, 0.0, -sin],
+                    EntityVectorQuery::Up => [0.0, 1.0, 0.0],
+                    EntityVectorQuery::EyePosition => self.eye_position.unwrap_or(self.position),
+                };
                 return Some(Value::Vector(vector.map(|v| f64::from(v as f32))));
             }
         }

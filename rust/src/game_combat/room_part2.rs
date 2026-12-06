@@ -14,6 +14,10 @@ impl RoomSimulation {
         self.ability_rules = rules;
     }
 
+    pub(crate) fn set_game_params(&mut self, params: Arc<crate::game_params::GameParamsCatalog>) {
+        self.game_params = params;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_spawn_anchors(&mut self, anchors: Arc<crate::scene_assets::SpawnAnchors>) {
         self.spawn_anchors = Some(anchors);

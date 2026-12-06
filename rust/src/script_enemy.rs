@@ -246,6 +246,7 @@ pub(crate) struct EnemyBinding {
     pub frame: u32,
     pub now_secs: f64,
     pub spawn_anchors: Option<Arc<crate::scene_assets::SpawnAnchors>>,
+    pub game_params: Option<Arc<crate::game_params::GameParamsCatalog>>,
 }
 
 pub(crate) struct EnemyWorld<'a> {

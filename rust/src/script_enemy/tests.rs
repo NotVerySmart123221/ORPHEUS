@@ -101,6 +101,7 @@ fn authored_pose_queries_read_live_npc_pose_with_static_fallback() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
         mode_voice_set: None,
     };
     let mut vitals = definition.pools.vitals();
@@ -164,6 +165,7 @@ fn npc_bound_body_angles_follow_the_live_pose_outside_encounter_mode() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
         mode_voice_set: None,
     };
     let mut vitals = definition.pools.vitals();
@@ -232,6 +234,7 @@ fn shared_captured_aim_lifecycle_contract() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
         mode_voice_set: None,
     };
     let mut vitals = definition.pools.vitals();
@@ -399,6 +402,7 @@ fn shared_flashbang_velocity_action_contract() {
             frame: source_frame,
             now_secs: 1.6,
             spawn_anchors: None,
+            game_params: None,
             mode_voice_set: None,
         };
         let mut vitals = definition.pools.vitals();
@@ -541,6 +545,7 @@ fn shared_flashbang_targeted_message_contract() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
         mode_voice_set: None,
     };
     let mut vitals = definition.pools.vitals();
@@ -708,6 +713,7 @@ fn shared_self_damage_clock_contract() {
             frame,
             now_secs: time,
             spawn_anchors: None,
+            game_params: None,
         };
         let mut vitals = Vitals::new(contract["health"].as_f64().unwrap(), 0.0, 0.0);
         let mut retirement = false;
@@ -825,6 +831,7 @@ fn local_health_events_capture_ai_self_damage_only_when_enabled() {
             frame: 3,
             now_secs: 0.048,
             spawn_anchors: None,
+            game_params: None,
             mode_voice_set: None,
         };
         let mut vitals = Vitals::new(
@@ -1158,6 +1165,7 @@ fn projectile_control_fixture(
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
         mode_voice_set: None,
     };
     let mut vitals = definition.pools.vitals();
@@ -1367,6 +1375,7 @@ fn authored_boss_intro_end_releases_the_paired_controller_facing() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
     };
     let mut vitals = Vitals::new(250.0, 0.0, 0.0);
     let mut messages = VecDeque::new();
@@ -1516,6 +1525,7 @@ fn authored_flashbang_wrapper_sets_the_loaded_hit_effect_schema() {
             frame: 0,
             now_secs: 0.0,
             spawn_anchors: Some(Arc::default()),
+            game_params: None,
         };
         let mut vitals = definition.pools.vitals();
         let mut retirement_requested = false;
@@ -1735,6 +1745,7 @@ fn prepared_boss_pools_register_without_profile_duplication() {
             frame: 0,
             now_secs: 0.0,
             spawn_anchors: None,
+            game_params: None,
         };
         let mut vitals = definition.pools.vitals();
         let startup =
@@ -1880,6 +1891,7 @@ fn common_enemy_pools_replace_bootstrap_and_follow_damage_abort_and_reentry() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
     };
     let mut vitals = definition.pools.vitals();
     let mut scripts =
@@ -2006,6 +2018,7 @@ fn shared_retired_entity_contract() {
             frame: 0,
             now_secs: 0.0,
             spawn_anchors: None,
+            game_params: None,
             retired_entities: Arc::new(if state == "retired" {
                 BTreeSet::from([target])
             } else {
@@ -2100,6 +2113,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         frame: 0,
         now_secs: 0.0,
         spawn_anchors: None,
+        game_params: None,
     };
     let mut behaviors = indexmap::IndexMap::new();
     let mut controls = AiControlRecords::default();
