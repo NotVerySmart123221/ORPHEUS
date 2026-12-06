@@ -25,8 +25,10 @@ pub mod maps;
 pub mod model;
 pub mod movers;
 pub mod navigation;
+pub mod npc_profiles;
 pub mod progress;
 pub mod prop_shapes;
+pub mod pve_voice;
 pub mod queues;
 pub mod resource_keys;
 pub mod spawners;
@@ -171,10 +173,6 @@ pub const DERIVATIONS: &[Derivation] = &[
         derive: voice::derive,
     },
     Derivation {
-        name: "enriched",
-        derive: enriched::derive,
-    },
-    Derivation {
         name: "lobby_templates",
         derive: lobby_templates::derive,
     },
@@ -203,12 +201,24 @@ pub const DERIVATIONS: &[Derivation] = &[
         derive: junkenstein::derive,
     },
     Derivation {
+        name: "pve_voice",
+        derive: pve_voice::derive,
+    },
+    Derivation {
+        name: "npc_profiles",
+        derive: npc_profiles::derive,
+    },
+    Derivation {
         name: "graphs",
         derive: graphs::derive,
     },
     Derivation {
         name: "movers",
         derive: movers::derive,
+    },
+    Derivation {
+        name: "enriched",
+        derive: enriched::derive,
     },
     Derivation {
         name: "codecs",

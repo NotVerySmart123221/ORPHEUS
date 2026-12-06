@@ -2902,7 +2902,7 @@ fn authored_reaper_publishes_an_observer_baseline_and_receives_wave_setup() {
     let hero = 0x02e0_0000_0000_0002;
     let definition = encounter_definition(None, &graphs, &heroes, hero).unwrap();
     let request = EntityCreation {
-        position: crate::pve_encounter::navigation::REAPER_BALCONY,
+        position: crate::pve_encounter::navigation::balcony_anchor_position(),
         kind: CreationKind::Hero {
             hero,
             team: 1,
@@ -3254,7 +3254,7 @@ fn authored_reaper_publishes_an_observer_baseline_and_receives_wave_setup() {
     let state = room.state_mut(entity).unwrap().unwrap();
     assert_eq!(
         state.bot.position,
-        crate::pve_encounter::navigation::REAPER_BALCONY
+        crate::pve_encounter::navigation::balcony_anchor_position()
     );
     assert!(matches!(
         state.enemy.as_ref().unwrap().reaper_exit,
@@ -3277,7 +3277,7 @@ fn authored_reaper_publishes_an_observer_baseline_and_receives_wave_setup() {
     let (landed, position) = landing.expect("Reaper lands on the street");
     assert!(airborne);
     assert!(
-        position[1] < crate::pve_encounter::navigation::REAPER_BALCONY[1] - 3.0,
+        position[1] < crate::pve_encounter::navigation::balcony_anchor_position()[1] - 3.0,
         "{position:?}"
     );
     let defender_position = [87.0, 12.6, -64.0];

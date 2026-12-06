@@ -2,10 +2,15 @@
 
 use std::{
     cmp::{Ordering, Reverse},
-    collections::{BinaryHeap, HashMap, VecDeque},
+    collections::{BTreeMap, BinaryHeap, HashMap, VecDeque},
+    path::PathBuf,
+    sync::OnceLock,
 };
 
+use serde::Deserialize;
+
 use crate::{
+    accounts::parse_guid,
     collision_index::TriangleIndex,
     collision_scene::CollisionScene,
     commands::Command,
@@ -25,50 +30,100 @@ pub(crate) const WITCH: u64 = 0x02e0_0000_0000_0004;
 pub(crate) const SUMMONER: u64 = 0x02e0_0000_0000_0016;
 pub(crate) const ROADHOG: u64 = 0x02e0_0000_0000_0040;
 pub(crate) const JUNKRAT: u64 = 0x02e0_0000_0000_0065;
-pub(crate) const REAPER_BALCONY: [f64; 3] = [71.52854, 18.48874, -104.94691];
-const REAPER_EXIT_YAW: i32 = 3591;
-const REAPER_EXIT_TICKS: u32 = 100;
 
-/// Data-driven per-unit navigation and firing envelope profile.
-#[derive(Clone, Copy, Debug)]
+#[derive(Deserialize)]
+struct RawBalconyExit {
+    hero: String,
+    position: [f64; 3],
+    exit_yaw: i32,
+    exit_ticks: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
 struct NpcNavProfile {
-    hero: u64,
+    #[serde(default)]
     gate_reach: Option<f64>,
+    #[serde(default)]
+    firing_range: Option<f64>,
+    #[serde(default)]
     primary_range: Option<f64>,
+    #[serde(default)]
     secondary_min: Option<f64>,
+    #[serde(default)]
+    uses_grenade_arc: bool,
 }
 
-const NPC_NAV_PROFILES: &[NpcNavProfile] = &[
-    NpcNavProfile {
-        hero: ZOMNIC,
-        gate_reach: Some(3.0),
-        primary_range: None,
-        secondary_min: None,
-    },
-    NpcNavProfile {
-        hero: SHOCK_TIRE,
-        gate_reach: Some(5.0),
-        primary_range: None,
-        secondary_min: None,
-    },
-    NpcNavProfile {
-        hero: ROADHOG,
-        gate_reach: None,
-        primary_range: Some(ROADHOG_PRIMARY_RANGE),
-        secondary_min: Some(ROADHOG_SECONDARY_MIN),
-    },
-];
-
-fn npc_nav_profile(hero: u64) -> Option<&'static NpcNavProfile> {
-    NPC_NAV_PROFILES.iter().find(|entry| entry.hero == hero)
+#[derive(Deserialize)]
+struct RawNpcCombatProfiles {
+    balcony_exit: RawBalconyExit,
+    profiles: BTreeMap<String, NpcNavProfile>,
 }
 
-pub(crate) const ROADHOG_PRIMARY_RANGE: f64 = 8.749;
-const ROADHOG_SECONDARY_MIN: f64 = 8.75;
-const ROADHOG_SECONDARY_MAX: f64 = 19.75;
+struct BalconyExitConfig {
+    hero: u64,
+    position: [f64; 3],
+    exit_yaw: i32,
+    exit_ticks: u32,
+}
+
+struct NpcCombatProfiles {
+    balcony_exit: BalconyExitConfig,
+    profiles: BTreeMap<u64, NpcNavProfile>,
+}
+
+fn load_npc_profiles_json() -> String {
+    let candidates = [
+        std::env::var_os("ORPHEUS_RUNTIME_DIR").map(PathBuf::from),
+        orpheus_assets::cache::default_runtime_dir(),
+    ];
+    for dir in candidates.into_iter().flatten() {
+        let path = dir.join(orpheus_assets::npc_profiles::NPC_PROFILES);
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return text;
+        }
+    }
+    include_str!("../../../fixtures/behavior/npc-combat-profiles-fallback-v1.json").to_owned()
+}
+
+fn npc_profiles() -> &'static NpcCombatProfiles {
+    static TABLE: OnceLock<NpcCombatProfiles> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let raw_text = load_npc_profiles_json();
+        let raw: RawNpcCombatProfiles = serde_json::from_str(&raw_text)
+            .or_else(|_| {
+                serde_json::from_str(include_str!(
+                    "../../../fixtures/behavior/npc-combat-profiles-fallback-v1.json"
+                ))
+            })
+            .expect("valid npc_combat_profiles_174.json");
+        let balcony_hero = parse_guid(&raw.balcony_exit.hero).unwrap_or(REAPER);
+        let profiles = raw
+            .profiles
+            .into_iter()
+            .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
+            .collect();
+        NpcCombatProfiles {
+            balcony_exit: BalconyExitConfig {
+                hero: balcony_hero,
+                position: raw.balcony_exit.position,
+                exit_yaw: raw.balcony_exit.exit_yaw,
+                exit_ticks: raw.balcony_exit.exit_ticks,
+            },
+            profiles,
+        }
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn balcony_anchor_position() -> [f64; 3] {
+    npc_profiles().balcony_exit.position
+}
+
+fn npc_nav_profile(hero: u64) -> Option<NpcNavProfile> {
+    npc_profiles().profiles.get(&hero).copied()
+}
 
 const REPLAN_TICKS: u32 = 30;
-const ZOMNIC: u64 = 0x02e0_0000_0000_0175;
 pub(crate) const SHOCK_TIRE: u64 = 0x02e0_0000_0000_0176;
 pub(crate) const ZOMBARDIER: u64 = 0x02e0_0000_0000_0177;
 const SEARCH_POP_BUDGET: usize = 16;
@@ -156,7 +211,8 @@ impl ReaperExit {
     }
 
     pub(crate) fn at_spawn(bot: &Bot) -> Option<Self> {
-        (bot.spawn.hero == REAPER && distance(bot.position, REAPER_BALCONY) < 0.25)
+        let balcony = &npc_profiles().balcony_exit;
+        (bot.spawn.hero == balcony.hero && distance(bot.position, balcony.position) < 0.25)
             .then_some(Self::Waiting)
     }
 
@@ -187,14 +243,15 @@ impl ReaperExit {
         let Self::Walking { start, mover } = self else {
             unreachable!();
         };
+        let balcony = &npc_profiles().balcony_exit;
         let elapsed = tick.saturating_sub(*start);
         mover
             .step_against(
                 rays,
                 Command {
                     frame: tick,
-                    yaw: REAPER_EXIT_YAW,
-                    forward: if can_walk && elapsed < REAPER_EXIT_TICKS {
+                    yaw: balcony.exit_yaw,
+                    forward: if can_walk && elapsed < balcony.exit_ticks {
                         i8::MAX
                     } else {
                         0
@@ -209,7 +266,7 @@ impl ReaperExit {
         let pose = mover.pose();
         bot.apply_objective_pose(pose, tick);
         let landed = pose.flags & IN_AIR == 0
-            && (pose.position[1] < REAPER_BALCONY[1] - 3.0 || elapsed >= REAPER_EXIT_TICKS);
+            && (pose.position[1] < balcony.position[1] - 3.0 || elapsed >= balcony.exit_ticks);
         if landed {
             bot.stop_objective(tick);
         }
@@ -458,10 +515,10 @@ impl BossPursuit {
         defenders: &[crate::script_enemy::EnemyTarget],
         clear: impl Fn(Point, Point, f64) -> bool,
     ) -> Option<BossTarget> {
-        let firing_range = match (bot.spawn.hero, arc) {
-            (REAPER, _) => 20.0,
-            (ROADHOG, _) => ROADHOG_SECONDARY_MAX,
-            (JUNKRAT, Some(arc)) => arc.range,
+        let profile = npc_nav_profile(bot.spawn.hero);
+        let firing_range = match (profile, arc) {
+            (Some(p), Some(arc)) if p.uses_grenade_arc => arc.range,
+            (Some(p), _) if p.firing_range.is_some() => p.firing_range.unwrap_or(0.0),
             _ => {
                 self.stop(bot, tick);
                 return None;
@@ -492,7 +549,6 @@ impl BossPursuit {
             Some(arc) => arc.aim(from, target, &clear),
             None => visible(from, target.feet),
         };
-        let profile = npc_nav_profile(bot.spawn.hero);
         for &(range, enemy) in enemies
             .iter()
             .take_while(|(range, _)| *range <= firing_range)

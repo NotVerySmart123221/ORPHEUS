@@ -223,38 +223,23 @@ fn start_entity_vm(
     }
 }
 
-/// CASC-verified (`0x0400` entity blueprint) support for Mirror components:
+/// CASC-derived (`0x003` entity blueprint) support for Mirror components:
 /// `(has_target_tag_filter_26, has_health_51)`.
 ///
-/// Only entities verified to carry these components in retail 1.74 CASC may
-/// receive them on `Create` so we never trigger a Mirror deserialization crash
-/// while ensuring all barriers, turrets, and companions receive friendly blue
-/// team coloring (component 26) and health bars (component 51).
-fn casc_verified_entity_components(definition: u64, authored_body_vitals: bool) -> (bool, bool) {
+/// Queries `GraphStore::entity_mirror_components` derived directly from retail
+/// 1.74 `.003` STU definitions so every barrier, turret, wall, and companion
+/// gets exact retail component admission without hardcoded GUID tables.
+fn resolve_entity_mirror_components(
+    graphs: Option<&GraphStore>,
+    definition: u64,
+    authored_body_vitals: bool,
+) -> (bool, bool) {
     if authored_body_vitals {
         return (true, true);
     }
-    match definition {
-        // Barriers & destructible turrets/companions verified with STUTargetTagComponent + STUHealthComponent:
-        0x0400_0000_0000_011a // Reinhardt Barrier Field
-        | 0x0400_0000_0000_2284 // Brigitte Barrier Shield
-        | 0x0400_0000_0000_2d25 // Sigma Experimental Barrier
-        | 0x0400_0000_0000_26b0 // Symmetra Photon Barrier
-        | 0x0400_0000_0000_1941 // Barrier / Shield Pet
-        | 0x0400_0000_0000_03da // Torbjörn Turret
-        | 0x0400_0000_0000_13f4 // Torbjörn Turret
-        | 0x0400_0000_0000_0223 // Symmetra Pet / Teleporter
-        | 0x0400_0000_0000_2533 // Ashe Dynamite
-        => (true, true),
-        // Entities verified with STUTargetTagComponent (26) only (no component 51):
-        0x0400_0000_0000_090b // Mei Ice Wall
-        | 0x0400_0000_0000_1846 // Orisa Barrier
-        | 0x0400_0000_0000_2902 // Torbjörn Thrown Turret
-        | 0x0400_0000_0000_2b61 // Ashe B.O.B.
-        | 0x0400_0000_0000_3d10 // Companion Pet
-        => (true, false),
-        _ => (false, false),
-    }
+    graphs
+        .and_then(|g| g.entity_mirror_components(definition))
+        .unwrap_or((false, false))
 }
 
 #[allow(clippy::too_many_arguments)]

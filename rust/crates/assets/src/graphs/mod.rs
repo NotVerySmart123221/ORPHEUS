@@ -313,8 +313,9 @@ pub fn derive_with_progress(
     bundle.insert("asset_textures".into(), asset_textures);
 
     let mut bundle_val = Json::Object(bundle);
-    progress.report(7, 8, "target tags & gzip");
+    progress.report(7, 8, "target tags, mirror components & gzip");
     apply_target_tags_and_component92(&assets, &mut bundle_val)?;
+    attach_entity_mirror_components(&assets, &mut bundle_val);
 
     let text = serde_json::to_vec(&bundle_val).expect("JSON values serialize");
     let mut encoder = GzEncoder::new(Vec::new(), Compression::new(9));
@@ -330,6 +331,61 @@ pub fn derive_with_progress(
 // ---------------------------------------------------------------------------
 // Asset index
 // ---------------------------------------------------------------------------
+
+fn collect_entity_guids_in_json(value: &Json, out: &mut BTreeSet<u64>) {
+    match value {
+        Json::Object(map) => {
+            for (k, v) in map {
+                if k.len() == 18 && k.starts_with("0x0400") {
+                    if let Ok(guid) = u64::from_str_radix(&k[2..], 16) {
+                        out.insert(guid);
+                    }
+                }
+                collect_entity_guids_in_json(v, out);
+            }
+        }
+        Json::Array(items) => {
+            for v in items {
+                collect_entity_guids_in_json(v, out);
+            }
+        }
+        Json::String(s) if s.len() == 18 && s.starts_with("0x0400") => {
+            if let Ok(guid) = u64::from_str_radix(&s[2..], 16) {
+                out.insert(guid);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Inspect `.003` CASC entity definitions referenced anywhere in the graph bundle
+/// and record `(has STUTargetTagComponent #26, has STUHealthComponent #51)`.
+fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
+    let mut entity_guids = BTreeSet::new();
+    collect_entity_guids_in_json(bundle, &mut entity_guids);
+    let mut mirror_map = Map::new();
+    for guid in entity_guids {
+        let Ok(asset) = assets.entity(guid & INDEX) else {
+            continue;
+        };
+        let doc = Document::new(&asset);
+        let mut has_target_tag = false;
+        let mut has_health = false;
+        for (obj, _) in &doc.objects {
+            match class_name(obj) {
+                "STUTargetTagComponent" => has_target_tag = true,
+                "STUHealthComponent" => has_health = true,
+                _ => {}
+            }
+        }
+        if has_target_tag || has_health {
+            mirror_map.insert(guid_hex(guid), json!([has_target_tag, has_health]));
+        }
+    }
+    if let Some(obj) = bundle.as_object_mut() {
+        obj.insert("entity_mirror_components".into(), Json::Object(mirror_map));
+    }
+}
 
 struct Assets<'a> {
     install: &'a Install,

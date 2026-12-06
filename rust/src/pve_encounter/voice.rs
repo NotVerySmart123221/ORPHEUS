@@ -3,6 +3,7 @@
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
     sync::OnceLock,
 };
 
@@ -26,21 +27,97 @@ pub(crate) const VICTORY_CUE: u64 = STIMULUS | 0x0cb7;
 type Lines = &'static [(u16, u32)];
 
 #[derive(Deserialize)]
+struct RawBodyVoiceSet {
+    default_set: String,
+    theme_skin: String,
+    encounter_set: String,
+}
+
+#[derive(Deserialize)]
+struct RawGateLineGroup {
+    default: Vec<(u16, u32)>,
+    #[serde(default)]
+    by_attacker: BTreeMap<String, Vec<(u16, u32)>>,
+}
+
+#[derive(Deserialize)]
+struct RawBarrierLine {
+    hero: String,
+    stimulus: String,
+    node: u16,
+    line: u64,
+    samples: u32,
+    opponents: bool,
+}
+
+#[derive(Deserialize)]
 struct RawVoiceTable {
     narration: BTreeMap<String, Vec<(u16, u32)>>,
     defeat_lines: BTreeMap<String, Vec<DefeatLine>>,
+    victory_lines: BTreeMap<String, (u16, u32)>,
+    victory_default: (u16, u32),
+    gate_lines: BTreeMap<String, RawGateLineGroup>,
+    body_voice_sets: BTreeMap<String, RawBodyVoiceSet>,
+    body_intro_lines: BTreeMap<String, Vec<(u16, u32)>>,
+    barrier_lines: Vec<RawBarrierLine>,
+}
+
+struct BodyVoiceSetBinding {
+    default_set: u64,
+    theme_skin: u64,
+    encounter_set: u64,
+}
+
+struct GateLineBinding {
+    default: Vec<(u16, u32)>,
+    by_attacker: BTreeMap<u64, Vec<(u16, u32)>>,
+}
+
+struct BarrierLineBinding {
+    hero: u64,
+    stimulus: u64,
+    node: u16,
+    line: u64,
+    samples: u32,
+    opponents: bool,
 }
 
 struct EncounterVoiceTable {
     narration: BTreeMap<u64, Vec<(u16, u32)>>,
     defeat_lines: BTreeMap<u64, Vec<DefeatLine>>,
+    victory_lines: BTreeMap<u64, (u16, u32)>,
+    victory_default: (u16, u32),
+    gate_lines: BTreeMap<u64, GateLineBinding>,
+    body_voice_sets: BTreeMap<u64, BodyVoiceSetBinding>,
+    body_intro_lines: BTreeMap<u64, Vec<(u16, u32)>>,
+    barrier_lines: Vec<BarrierLineBinding>,
+}
+
+fn load_pve_voice_json() -> String {
+    let candidates = [
+        std::env::var_os("ORPHEUS_RUNTIME_DIR").map(PathBuf::from),
+        orpheus_assets::cache::default_runtime_dir(),
+    ];
+    for dir in candidates.into_iter().flatten() {
+        let path = dir.join(orpheus_assets::pve_voice::PVE_VOICE);
+        if let Ok(text) = std::fs::read_to_string(path) {
+            return text;
+        }
+    }
+    include_str!("../../../fixtures/behavior/pve-voice-fallback-v1.json").to_owned()
 }
 
 fn voice_table() -> &'static EncounterVoiceTable {
     static TABLE: OnceLock<EncounterVoiceTable> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let raw: RawVoiceTable =
-            serde_json::from_str(include_str!("voice_table.json")).expect("valid voice_table.json");
+        let raw_text = load_pve_voice_json();
+        let raw: RawVoiceTable = serde_json::from_str(&raw_text)
+            .or_else(|_| {
+                serde_json::from_str(include_str!(
+                    "../../../fixtures/behavior/pve-voice-fallback-v1.json"
+                ))
+            })
+            .expect("valid pve_voice_174.json");
         let narration = raw
             .narration
             .into_iter()
@@ -54,9 +131,72 @@ fn voice_table() -> &'static EncounterVoiceTable {
             .into_iter()
             .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
             .collect();
+        let victory_lines = raw
+            .victory_lines
+            .into_iter()
+            .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
+            .collect();
+        let gate_lines = raw
+            .gate_lines
+            .into_iter()
+            .filter_map(|(k, g)| {
+                let stim = parse_guid(&k)?;
+                let by_attacker = g
+                    .by_attacker
+                    .into_iter()
+                    .filter_map(|(hk, v)| Some((parse_guid(&hk)?, v)))
+                    .collect();
+                Some((
+                    stim,
+                    GateLineBinding {
+                        default: g.default,
+                        by_attacker,
+                    },
+                ))
+            })
+            .collect();
+        let body_voice_sets = raw
+            .body_voice_sets
+            .into_iter()
+            .filter_map(|(k, v)| {
+                Some((
+                    parse_guid(&k)?,
+                    BodyVoiceSetBinding {
+                        default_set: parse_guid(&v.default_set)?,
+                        theme_skin: parse_guid(&v.theme_skin)?,
+                        encounter_set: parse_guid(&v.encounter_set)?,
+                    },
+                ))
+            })
+            .collect();
+        let body_intro_lines = raw
+            .body_intro_lines
+            .into_iter()
+            .filter_map(|(k, v)| Some((parse_guid(&k)?, v)))
+            .collect();
+        let barrier_lines = raw
+            .barrier_lines
+            .into_iter()
+            .filter_map(|b| {
+                Some(BarrierLineBinding {
+                    hero: parse_guid(&b.hero)?,
+                    stimulus: parse_guid(&b.stimulus)?,
+                    node: b.node,
+                    line: b.line,
+                    samples: b.samples,
+                    opponents: b.opponents,
+                })
+            })
+            .collect();
         EncounterVoiceTable {
             narration,
             defeat_lines,
+            victory_lines,
+            victory_default: raw.victory_default,
+            gate_lines,
+            body_voice_sets,
+            body_intro_lines,
+            barrier_lines,
         }
     })
 }
@@ -110,14 +250,10 @@ pub(crate) fn victory_cue(node: &Node) -> bool {
 }
 
 pub(crate) fn victory_line(hero: Option<u64>) -> (u64, u64) {
-    let (line, samples): (u16, u32) = match hero {
-        Some(0x02e0_0000_0000_0004) => (0x8ce1, 630_603),
-        Some(0x02e0_0000_0000_0040) => (0x8ce2, 632_515),
-        Some(0x02e0_0000_0000_0002) => (0x8ce3, 589_970),
-        Some(0x02e0_0000_0000_0065) => (0x8ce4, 810_400),
-        Some(0x02e0_0000_0000_0016) => (0xa3ee, 603_456),
-        _ => (0x8cf1, 393_805),
-    };
+    let table = voice_table();
+    let (line, samples) = hero
+        .and_then(|h| table.victory_lines.get(&h).copied())
+        .unwrap_or(table.victory_default);
     (line_guid(line), u64::from(samples.div_ceil(48)))
 }
 
@@ -126,8 +262,7 @@ pub(crate) fn gate_cue(node: &Node) -> Option<u64> {
         .field("m_stimulus")
         .and_then(|cfg| cfg.get("m_voiceStimulus"))
         .and_then(asset_guid)?;
-    let suffix = stimulus.checked_sub(STIMULUS)?;
-    if !matches!(suffix, 0x06c7 | 0x06b8 | 0x06b9) {
+    if !voice_table().gate_lines.contains_key(&stimulus) {
         return None;
     }
     matches_voice(node, stimulus, true, 0).then_some(stimulus)
@@ -168,26 +303,15 @@ fn matches_voice(node: &Node, stimulus: u64, narrator: bool, delay_ms: u16) -> b
 }
 
 pub(crate) fn gate_lines(stimulus: u64, attacker_hero: Option<u64>) -> Lines {
-    match stimulus.checked_sub(STIMULUS) {
-        Some(0x06c7) if attacker_hero == Some(0x02e0_0000_0000_0176) => {
-            &[(0x8c71, 420_716), (0x8ce8, 283_980)]
+    let Some(group) = voice_table().gate_lines.get(&stimulus) else {
+        return &[];
+    };
+    if let Some(hero) = attacker_hero {
+        if let Some(rows) = group.by_attacker.get(&hero) {
+            return rows.as_slice();
         }
-        Some(0x06c7) => &[(0x8c71, 420_716)],
-        Some(0x06b8) => &[
-            (0x885f, 194_670),
-            (0x8860, 159_974),
-            (0x8870, 187_612),
-            (0x8871, 181_610),
-            (0x8c80, 232_663),
-        ],
-        Some(0x06b9) => &[
-            (0x89c2, 152_851),
-            (0x8c81, 299_349),
-            (0x8c82, 208_786),
-            (0x8ce9, 224_529),
-        ],
-        _ => &[],
     }
+    group.default.as_slice()
 }
 
 pub(crate) fn select_line(lines: Lines, anchor: u32, variation: &mut u64) -> Option<(u64, u64)> {
@@ -212,19 +336,10 @@ pub(crate) fn intro_lines(cue: IntroCue, hero: u64, skin: Option<u64>) -> Lines 
             .map(Vec::as_slice)
             .unwrap_or(&[]);
     }
-    let (encounter_skin, lines): (u16, &[_]) = match hero {
-        0x02e0_0000_0000_0002 => (0x1beb, &[(0x8a2b, 172_357)]),
-        0x02e0_0000_0000_0004 => (0x196a, &[(0x8986, 114_448)]),
-        0x02e0_0000_0000_0040 => (0x195c, &[(0x8a2c, 126_194)]),
-        0x02e0_0000_0000_0065 => (0x1962, &[(0x8b14, 238_877)]),
-        0x02e0_0000_0000_0016 => (0x16df, &[(0xa311, 150_624), (0xa312, 102_246)]),
-        _ => return &[],
+    let Some(set) = body_voice_set(hero, skin) else {
+        return &[];
     };
-    if skin.is_none_or(|skin| skin == 0x0a50_0000_0000_0000 | u64::from(encounter_skin)) {
-        lines
-    } else {
-        &[]
-    }
+    body_lines(set).unwrap_or(&[])
 }
 
 pub(crate) fn line_guid(index: u16) -> u64 {
@@ -239,7 +354,6 @@ pub(crate) enum BossSpeech {
     Barrier {
         node: u16,
         line: u64,
-        samples: u32,
         opponents: bool,
     },
 }
@@ -345,31 +459,19 @@ pub(crate) fn speech_submission(
 }
 
 pub(crate) fn body_voice_set(hero: u64, skin: Option<u64>) -> Option<u64> {
-    let (default, theme, encounter) = match hero {
-        0x02e0_0000_0000_0002 => (1, 0x1beb, 1),
-        0x02e0_0000_0000_0004 => (0x17, 0x196a, 0x12c),
-        0x02e0_0000_0000_0040 => (0x53, 0x195c, 0x149),
-        0x02e0_0000_0000_0065 => (0x55, 0x1962, 0x145),
-        0x02e0_0000_0000_0016 => (0x3f, 0x16df, 0x17d),
-        _ => return None,
-    };
-    let voice = match skin {
-        None => default,
-        Some(skin) if skin == 0x0a50_0000_0000_0000 | theme => encounter,
-        _ => return None,
-    };
-    Some(0x07a0_0000_0000_0000 | voice)
+    let binding = voice_table().body_voice_sets.get(&hero)?;
+    match skin {
+        None => Some(binding.default_set),
+        Some(skin) if skin == binding.theme_skin => Some(binding.encounter_set),
+        _ => None,
+    }
 }
 
 fn body_lines(definition: u64) -> Option<Lines> {
-    Some(match definition {
-        0x07a0_0000_0000_0001 => &[(0x8a2b, 172_357)],
-        0x07a0_0000_0000_0017 | 0x07a0_0000_0000_012c => &[(0x8986, 114_448)],
-        0x07a0_0000_0000_0053 | 0x07a0_0000_0000_0149 => &[(0x8a2c, 126_194)],
-        0x07a0_0000_0000_0055 | 0x07a0_0000_0000_0145 => &[(0x8b14, 238_877)],
-        0x07a0_0000_0000_003f | 0x07a0_0000_0000_017d => &[(0xa311, 150_624), (0xa312, 102_246)],
-        _ => return None,
-    })
+    voice_table()
+        .body_intro_lines
+        .get(&definition)
+        .map(Vec::as_slice)
 }
 
 pub(crate) fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option<BossSpeech> {
@@ -385,26 +487,16 @@ pub(crate) fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option
             .and_then(body_lines)
             .map(BossSpeech::Body);
     }
-    if hero == 0x02e0_0000_0000_0016 {
-        match stimulus {
-            0x0ee0_0000_0000_0a5a => {
-                return Some(BossSpeech::Barrier {
-                    node: 65,
-                    line: line_guid(0xb5b0),
-                    samples: 120_440,
-                    opponents: true,
-                });
-            }
-            0x0ee0_0000_0000_0a5b => {
-                return Some(BossSpeech::Barrier {
-                    node: 66,
-                    line: line_guid(0xb577),
-                    samples: 120_496,
-                    opponents: false,
-                });
-            }
-            _ => (),
-        }
+    if let Some(barrier) = table
+        .barrier_lines
+        .iter()
+        .find(|b| b.hero == hero && b.stimulus == stimulus)
+    {
+        return Some(BossSpeech::Barrier {
+            node: barrier.node,
+            line: barrier.line,
+            opponents: barrier.opponents,
+        });
     }
     None
 }
@@ -444,15 +536,18 @@ pub(crate) fn voice_draw(anchor: u32, variation: &mut u64) -> f64 {
 pub(crate) fn boss_duration(handle: u32, stimulus: u64, mode: bool) -> Option<f64> {
     let duration = |samples: u32| f64::from(samples) / 48_000.0;
     if !mode {
-        if let Some(BossSpeech::Barrier { line, samples, .. }) =
-            boss_speech(0x02e0_0000_0000_0016, None, stimulus)
+        let table = voice_table();
+        if let Some(barrier) = table
+            .barrier_lines
+            .iter()
+            .find(|b| b.stimulus == stimulus && handle == b.line as u32)
         {
-            return (handle == line as u32).then(|| duration(samples));
+            return Some(duration(barrier.samples));
         }
         if stimulus == BOSS_CUE {
-            return [1, 0x17, 0x53, 0x55, 0x3f]
-                .iter()
-                .filter_map(|index| body_lines(0x07a0_0000_0000_0000 | index))
+            return table
+                .body_intro_lines
+                .values()
                 .flatten()
                 .find(|(line, _)| u32::from(*line) == handle)
                 .map(|(_, samples)| duration(*samples));

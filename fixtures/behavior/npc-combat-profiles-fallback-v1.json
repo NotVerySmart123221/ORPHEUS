@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "balcony_exit": {
+    "hero": "0x02E0000000000002",
+    "anchor_tag": "0x0D6000000000031F",
+    "position": [
+      71.5285415649414,
+      18.488739013671875,
+      -104.94690704345705
+    ],
+    "exit_yaw": 3591,
+    "exit_ticks": 100
+  },
+  "profiles": {
+    "0x02E0000000000002": {
+      "firing_range": 20.0
+    },
+    "0x02E0000000000040": {
+      "firing_range": 19.75,
+      "primary_range": 8.749,
+      "secondary_min": 8.75
+    },
+    "0x02E0000000000065": {
+      "uses_grenade_arc": true
+    },
+    "0x02E0000000000175": {
+      "gate_reach": 3.0
+    },
+    "0x02E0000000000176": {
+      "gate_reach": 5.0
+    }
+  }
+}

@@ -46,7 +46,7 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
     let install = Install::open_any_locale(&game_dir).unwrap();
     let outputs_list = fs::read_to_string(pack_dir.join(orpheus_assets::OUTPUTS)).unwrap();
     let written_count = outputs_list.lines().count();
-    assert_eq!(written_count, 32 + 190 + 77 + 78 + 3);
+    assert_eq!(written_count, 32 + 190 + 77 + 78 + 3 + 2);
     struct PackPath<'a>(&'a std::path::Path);
     impl PackPath<'_> {
         fn path(&self) -> &std::path::Path {

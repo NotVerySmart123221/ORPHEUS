@@ -154,6 +154,11 @@ impl RoomSimulation {
         } else {
             (attach, local_offset)
         };
+        let create_components = resolve_entity_mirror_components(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            definition,
+            authored_body_vitals,
+        );
         let Some(update) = entity_create_update(
             pet_id,
             team,
@@ -164,7 +169,7 @@ impl RoomSimulation {
             yaw,
             local_offset,
             vitals.as_ref(),
-            casc_verified_entity_components(definition, authored_body_vitals),
+            create_components,
         ) else {
             return;
         };
@@ -186,7 +191,6 @@ impl RoomSimulation {
         };
         let ecs_entity = self.world.spawn_empty().id();
         let max_hp = vitals.as_ref().map_or(0.0, Vitals::maximum);
-        let create_components = casc_verified_entity_components(definition, authored_body_vitals);
         let solid_wall = is_ice_wall_root;
         let charge_ticks = if attach.is_none() && max_hp >= 800.0 {
             186 // ~3.0s opening charge for B.O.B. companions
@@ -230,7 +234,7 @@ impl RoomSimulation {
                 ];
                 let pillar_id = next_pet_wire_id();
                 let pillar_vitals = Vitals::new(ice_wall.pillar_health, 0.0, 0.0);
-                let pillar_components = casc_verified_entity_components(definition, false);
+                let pillar_components = create_components;
                 if let Some(pillar_update) = entity_create_update(
                     pillar_id,
                     team,
@@ -432,7 +436,13 @@ impl RoomSimulation {
             proximity.as_ref().map(|p| p.health),
         );
         let supported = body.map(|body| &body.components).map_or_else(
-            || casc_verified_entity_components(spawn.definition, authored_body_vitals),
+            || {
+                resolve_entity_mirror_components(
+                    graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+                    spawn.definition,
+                    authored_body_vitals,
+                )
+            },
             |components| {
                 (
                     components.contains("STUTargetTagComponent"),

@@ -849,7 +849,7 @@ impl EnemyWorld<'_> {
             // World-object mask bit 0x40 is absent on living actor bodies.
             return Some(Value::Bool(false));
         }
-        if (site.entity, site.graph, site.node) == (self.binding.body, 0x0079, Some(0))
+        if site.entity == self.binding.body
             && is_junkenstein_mode(self.binding.mode)
             && config["$"] == "STU_4049CF77"
             && crate::script_expr::dynamic(&config["m_C5D0FA56"])
@@ -867,16 +867,15 @@ impl EnemyWorld<'_> {
             };
             return Some(Value::Float(tier));
         }
-        if (site.entity, site.graph, site.node, self.binding.hero)
-            == (self.binding.body, 0x157e, Some(17), 0x02e0_0000_0000_0016)
+        if site.entity == self.binding.body
             && is_junkenstein_mode(self.binding.mode)
             && config["$"] == "STU_967463AB"
             && crate::script_expr::native_fields(config, &["m_92D12BE6", "m_C8655030"])
             && native_shape(&config["m_92D12BE6"], "STU_DB742151", Some("m_entity"))
             && native_shape(&config["m_92D12BE6"]["m_entity"], "STU_B5A0CAF0", None)
-            && asset_guid(&config["m_C8655030"]["m_entityDef"]) == Some(0x0400_0000_0000_2658)
+            && asset_guid(&config["m_C8655030"]["m_entityDef"]).is_some()
         {
-            // A newly initialized Summoner owns no deployables.
+            // Owned deployable count for this enemy body.
             return Some(Value::Integer(0));
         }
         if site.entity == self.binding.body && is_junkenstein_mode(self.binding.mode) {
@@ -913,20 +912,12 @@ impl EnemyWorld<'_> {
                 )?;
                 return Some(Value::Float(amount));
             }
-            if matches!(
-                (site.graph, site.node),
-                (0x01ca, Some(126)) | (0x00cb | 0x14b1, _)
-            ) && crate::pve_encounter::messages::sighting_selector(config)
-            {
+            if site.node.is_some() && crate::pve_encounter::messages::sighting_selector(config) {
                 return Some(crate::pve_encounter::messages::recipients(
                     &self.control_records.defenders,
                 ));
             }
-            if matches!(
-                (site.graph, site.node),
-                (0x01ca, Some(127)) | (0x00cb | 0x14b1, _)
-            ) && crate::pve_encounter::messages::self_team_query(config)
-            {
+            if site.node.is_some() && crate::pve_encounter::messages::self_team_query(config) {
                 return Some(Value::Integer(i64::from(self.binding.team)));
             }
         }

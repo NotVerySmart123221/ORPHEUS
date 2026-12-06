@@ -346,6 +346,10 @@ impl GraphStore {
             uses_host_health_events,
             bodies,
             entities,
+            entity_mirror_components: keyed_by_guid(bundle.entity_mirror_components)?
+                .into_iter()
+                .map(|(guid, [tag, health])| (guid, (tag, health)))
+                .collect(),
             persistent_projectiles: keyed_by_guid(bundle.persistent_projectiles)?,
             mode_variables: keyed_by_guid(bundle.mode_variables)?
                 .into_iter()
@@ -426,6 +430,11 @@ impl GraphStore {
 
     pub fn graph(&self, index: u32) -> Option<&Graph> {
         self.graphs.get(&index)
+    }
+
+    /// CASC-derived `.003` Mirror component presence `(STUTargetTagComponent #26, STUHealthComponent #51)`.
+    pub fn entity_mirror_components(&self, definition: u64) -> Option<(bool, bool)> {
+        self.entity_mirror_components.get(&definition).copied()
     }
 
     pub(crate) fn is_projected_message_topic(&self, id: u64) -> bool {

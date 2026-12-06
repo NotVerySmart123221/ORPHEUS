@@ -488,6 +488,8 @@ pub(super) struct Bundle {
     #[serde(default)]
     entities: BTreeMap<String, Body>,
     #[serde(default)]
+    entity_mirror_components: BTreeMap<String, [bool; 2]>,
+    #[serde(default)]
     mode_variables: BTreeMap<String, BTreeMap<u32, Value>>,
     #[serde(default)]
     mode_scripts: BTreeMap<String, ModeScripts>,
@@ -610,6 +612,7 @@ pub struct GraphStore {
     pub(super) bodies: BTreeMap<u64, Body>,
     pub(super) persistent_projectiles: BTreeMap<u64, ProjectileDefinition>,
     pub(super) entities: BTreeMap<u64, Body>,
+    pub(super) entity_mirror_components: BTreeMap<u64, (bool, bool)>,
     pub(super) mode_variables: BTreeMap<u64, BTreeMap<u32, ModeValue>>,
     pub(super) mode_scripts: BTreeMap<u64, ModeScripts>,
     pub(super) mode_rulesets: ModeRulesets,

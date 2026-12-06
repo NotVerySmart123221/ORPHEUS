@@ -434,7 +434,7 @@ fn state_conditioned_entry(
     })
 }
 
-fn value_as_u64(value: &Value) -> Option<u64> {
+pub(crate) fn value_as_u64(value: &Value) -> Option<u64> {
     match value {
         Value::UInt(v) | Value::Guid(v) => Some(*v),
         Value::Int(v) => u64::try_from(*v).ok(),
@@ -442,7 +442,7 @@ fn value_as_u64(value: &Value) -> Option<u64> {
     }
 }
 
-fn unique_row_sound(asset: &Asset, row: &Object) -> Option<u64> {
+pub(crate) fn unique_row_sound(asset: &Asset, row: &Object) -> Option<u64> {
     let container = row.get("m_AF226247").and_then(|v| asset.resolve(v))?;
     let mut unique_sound: Option<u64> = None;
     for field in ["m_1485B834", "m_798027DE", "m_A84AA2B5", "m_D872E45C"] {
@@ -499,8 +499,8 @@ impl VoiceTiming {
     }
 }
 
-/// Read the duration in seconds of a WWise RIFF/WAVE `.wem` asset.
-pub(crate) fn read_wem_seconds(data: &[u8]) -> Option<f64> {
+/// Read the exact sample count and sample rate `(samples, rate)` of a WWise RIFF/WAVE `.wem` asset.
+pub(crate) fn read_wem_samples_and_rate(data: &[u8]) -> Option<(u32, u32)> {
     if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
         return None;
     }
@@ -530,11 +530,27 @@ pub(crate) fn read_wem_seconds(data: &[u8]) -> Option<f64> {
             samples = u32::from_le_bytes(data[start..start + 4].try_into().ok()?);
         }
         if rate != 0 && samples != 0 {
-            return Some(f64::from(samples) / f64::from(rate));
+            return Some((samples, rate));
         }
         pos = chunk_end + (length & 1);
     }
     None
+}
+
+/// Read the 48 kHz-normalized sample count of a WWise RIFF/WAVE `.wem` asset.
+pub(crate) fn read_wem_samples_48k(data: &[u8]) -> Option<u32> {
+    let (samples, rate) = read_wem_samples_and_rate(data)?;
+    if rate == 48_000 {
+        Some(samples)
+    } else {
+        Some(((f64::from(samples) * 48_000.0) / f64::from(rate)).round() as u32)
+    }
+}
+
+/// Read the duration in seconds of a WWise RIFF/WAVE `.wem` asset.
+pub(crate) fn read_wem_seconds(data: &[u8]) -> Option<f64> {
+    let (samples, rate) = read_wem_samples_and_rate(data)?;
+    Some(f64::from(samples) / f64::from(rate))
 }
 
 /// Parse a `0x00D` `teChunkedData` file and return its unique `0x078` stimulus
