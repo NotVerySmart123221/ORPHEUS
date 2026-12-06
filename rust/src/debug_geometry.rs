@@ -400,6 +400,35 @@ pub(crate) struct DebugContactSweepHit {
     pub triangle: Option<u32>,
 }
 
+#[cfg(feature = "inspector")]
+impl orpheus_inspector::InspectorGeometry for DebugGeometry {
+    fn initial_view_json(&self) -> std::io::Result<Vec<u8>> {
+        serde_json::to_vec(&self.view()).map_err(std::io::Error::other)
+    }
+
+    fn region_view_json(
+        &self,
+        center: [f64; 3],
+        half_extent: f64,
+    ) -> Option<std::io::Result<Vec<u8>>> {
+        let region = GeometryRegion::new(center, half_extent)?;
+        Some(serde_json::to_vec(&self.region(region)).map_err(std::io::Error::other))
+    }
+
+    fn collision_compare_json(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        length: f64,
+        mask: Option<u16>,
+        radius: f32,
+        top: f32,
+    ) -> Option<std::io::Result<Vec<u8>>> {
+        let query = CollisionCompareQuery::new(origin, direction, length, mask, radius, top)?;
+        Some(serde_json::to_vec(&self.compare_collision(query)).map_err(std::io::Error::other))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

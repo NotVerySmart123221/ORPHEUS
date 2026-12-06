@@ -929,8 +929,8 @@ impl RoomDeployable {
     }
 }
 
-mod room_part1;
-mod room_part2;
+mod spawning;
+mod stepping;
 #[cfg(test)]
 mod tests;
 

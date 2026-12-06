@@ -1036,7 +1036,6 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "hmac",
- "httparse",
  "indexmap",
  "mio",
  "mlua",
@@ -1046,6 +1045,7 @@ dependencies = [
  "orpheus-collision",
  "orpheus-content",
  "orpheus-core",
+ "orpheus-inspector",
  "orpheus-launcher",
  "orpheus-lobby",
  "orpheus-lua-mod",
@@ -1145,6 +1145,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "orpheus-inspector"
+version = "0.0.0"
+dependencies = [
+ "httparse",
+ "orpheus-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

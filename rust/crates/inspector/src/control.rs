@@ -11,7 +11,7 @@ pub(super) const MAX_HOST_CONSOLE_BODY_BYTES: usize = 1024;
 const MAX_BROADCAST_CHARS: usize = 240;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum HostConsoleAction {
+pub enum HostConsoleAction {
     Broadcast {
         message: String,
     },
@@ -27,13 +27,13 @@ pub(crate) enum HostConsoleAction {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct HostConsoleReply {
+pub struct HostConsoleReply {
     pub ok: bool,
     pub action: &'static str,
     pub detail: String,
 }
 
-pub(crate) type HostConsoleHandler =
+pub type HostConsoleHandler =
     Box<dyn Fn(HostConsoleAction) -> io::Result<HostConsoleReply> + Send + Sync>;
 
 #[derive(Deserialize)]

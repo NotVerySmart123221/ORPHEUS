@@ -1,4 +1,4 @@
-//! Optional, loopback-only HTTP view of native server state.
+//! Optional, loopback-only Web 3D Scene Viewer HTTP server and Host Console API.
 
 use std::{
     io::{self, Read, Write},
@@ -8,78 +8,133 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
-
-use crate::{
-    debug_geometry::{CollisionCompareQuery, DebugGeometry, GeometryRegion},
-    game_debug::{MAX_DEBUG_STEP_BUDGET, RoomControlCommand, RoomControlStatus, Snapshot},
-    service_tcp::{PeerStream, PeerWorkers, accept},
-};
+use orpheus_core::service_tcp::{PeerStream, PeerWorkers, accept};
+use serde::{Deserialize, Serialize};
 
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PEERS: usize = 8;
-const MAX_REQUEST_BYTES: usize = 8192;
-const MAX_REGION_QUERY_BYTES: usize = 128;
+pub const MAX_REQUEST_BYTES: usize = 8192;
+pub const MAX_REGION_QUERY_BYTES: usize = 128;
 const MAX_COMPARE_QUERY_BYTES: usize = 256;
-const MAX_CONTROL_BODY_BYTES: usize = 256;
-const HTML: &str = include_str!("../../assets/inspector/index.html");
-const CSS: &str = include_str!("../../assets/inspector/debug.css");
-const SCRIPT: &str = include_str!("../../assets/inspector/debug.js");
+pub const MAX_CONTROL_BODY_BYTES: usize = 256;
+pub const MAX_DEBUG_STEP_BUDGET: u32 = 60;
+const HTML: &str = include_str!("../assets/index.html");
+const CSS: &str = include_str!("../assets/debug.css");
+const SCRIPT: &str = include_str!("../assets/debug.js");
 
-pub(crate) use control::{HostConsoleAction, HostConsoleHandler, HostConsoleReply};
+pub use control::{HostConsoleAction, HostConsoleHandler, HostConsoleReply};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RoomControlCommand {
+    Pause,
+    Resume,
+    Step(u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct RoomControlStatus {
+    pub paused: bool,
+    pub pending_steps: u32,
+    pub sim_tick: u32,
+    pub stepped_ticks: u64,
+    pub max_step_budget: u32,
+}
+
+/// Geometry sampling and dual-collision comparison provider supplied by the
+/// host server so `orpheus-inspector` stays decoupled from simulation internals.
+pub trait InspectorGeometry: Send + Sync + 'static {
+    fn initial_view_json(&self) -> io::Result<Vec<u8>>;
+    fn region_view_json(&self, center: [f64; 3], half_extent: f64) -> Option<io::Result<Vec<u8>>>;
+    fn collision_compare_json(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        length: f64,
+        mask: Option<u16>,
+        radius: f32,
+        top: f32,
+    ) -> Option<io::Result<Vec<u8>>>;
+}
+
+type StateHandler = Box<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
 type ControlHandler =
     Box<dyn Fn([u64; 2], RoomControlCommand) -> io::Result<RoomControlStatus> + Send + Sync>;
 
-pub(crate) struct DebugHttp {
+pub struct DebugHttp {
     addr: SocketAddr,
     stop: mpsc::Sender<()>,
     worker: Option<JoinHandle<io::Result<()>>>,
 }
 
 impl DebugHttp {
-    pub(crate) fn bind(
+    pub fn bind<G, S>(
         port: u16,
-        geometry: DebugGeometry,
-        state: impl Fn() -> io::Result<Snapshot> + Send + Sync + 'static,
-    ) -> io::Result<Self> {
-        Self::bind_inner(port, geometry, Box::new(state), None, None)
+        geometry: G,
+        state: impl Fn() -> io::Result<S> + Send + Sync + 'static,
+    ) -> io::Result<Self>
+    where
+        G: InspectorGeometry,
+        S: Serialize + 'static,
+    {
+        Self::bind_inner(
+            port,
+            Box::new(geometry),
+            Box::new(move || {
+                let snapshot = state()?;
+                serde_json::to_vec(&snapshot).map_err(io::Error::other)
+            }),
+            None,
+            None,
+        )
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn bind_with_control(
+    pub fn bind_with_control<G, S>(
         port: u16,
-        geometry: DebugGeometry,
-        state: impl Fn() -> io::Result<Snapshot> + Send + Sync + 'static,
+        geometry: G,
+        state: impl Fn() -> io::Result<S> + Send + Sync + 'static,
         control: impl Fn([u64; 2], RoomControlCommand) -> io::Result<RoomControlStatus>
         + Send
         + Sync
         + 'static,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Self>
+    where
+        G: InspectorGeometry,
+        S: Serialize + 'static,
+    {
         Self::bind_inner(
             port,
-            geometry,
-            Box::new(state),
+            Box::new(geometry),
+            Box::new(move || {
+                let snapshot = state()?;
+                serde_json::to_vec(&snapshot).map_err(io::Error::other)
+            }),
             Some(Box::new(control)),
             None,
         )
     }
 
-    pub(crate) fn bind_with_host_console(
+    pub fn bind_with_host_console<G, S>(
         port: u16,
-        geometry: DebugGeometry,
-        state: impl Fn() -> io::Result<Snapshot> + Send + Sync + 'static,
+        geometry: G,
+        state: impl Fn() -> io::Result<S> + Send + Sync + 'static,
         control: impl Fn([u64; 2], RoomControlCommand) -> io::Result<RoomControlStatus>
         + Send
         + Sync
         + 'static,
         host_console: impl Fn(HostConsoleAction) -> io::Result<HostConsoleReply> + Send + Sync + 'static,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Self>
+    where
+        G: InspectorGeometry,
+        S: Serialize + 'static,
+    {
         Self::bind_inner(
             port,
-            geometry,
-            Box::new(state),
+            Box::new(geometry),
+            Box::new(move || {
+                let snapshot = state()?;
+                serde_json::to_vec(&snapshot).map_err(io::Error::other)
+            }),
             Some(Box::new(control)),
             Some(Box::new(host_console)),
         )
@@ -87,12 +142,12 @@ impl DebugHttp {
 
     fn bind_inner(
         port: u16,
-        geometry: DebugGeometry,
-        state: Box<dyn Fn() -> io::Result<Snapshot> + Send + Sync>,
+        geometry: Box<dyn InspectorGeometry>,
+        state: StateHandler,
         control: Option<ControlHandler>,
         host_console: Option<HostConsoleHandler>,
     ) -> io::Result<Self> {
-        let initial_geometry = serde_json::to_vec(&geometry.view()).map_err(io::Error::other)?;
+        let initial_geometry = geometry.initial_view_json()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
@@ -117,11 +172,11 @@ impl DebugHttp {
         })
     }
 
-    pub(crate) fn addr(&self) -> SocketAddr {
+    pub fn addr(&self) -> SocketAddr {
         self.addr
     }
 
-    pub(crate) fn stop(&mut self) -> io::Result<()> {
+    pub fn stop(&mut self) -> io::Result<()> {
         if let Some(worker) = self.worker.take() {
             let _ = self.stop.send(());
             worker
@@ -141,9 +196,9 @@ impl Drop for DebugHttp {
 struct Endpoint {
     host: String,
     origin: String,
-    geometry: DebugGeometry,
+    geometry: Box<dyn InspectorGeometry>,
     initial_geometry: Vec<u8>,
-    state: Box<dyn Fn() -> io::Result<Snapshot> + Send + Sync>,
+    state: StateHandler,
     control: Option<ControlHandler>,
     host_console: Option<HostConsoleHandler>,
 }
@@ -277,29 +332,38 @@ fn serve_peer(mut socket: PeerStream, endpoint: &Endpoint) -> io::Result<()> {
                     &endpoint.initial_geometry,
                 ),
                 ("/api/debug/v1/geometry", Some(query)) => {
-                    let Some(region) = parse_geometry_region(query) else {
+                    let Some((center, half_extent)) = parse_geometry_region(query) else {
                         return error_response(&mut socket, "400 Bad Request");
                     };
-                    let body = serde_json::to_vec(&endpoint.geometry.region(region))
-                        .map_err(io::Error::other)?;
+                    let Some(body_res) = endpoint.geometry.region_view_json(center, half_extent)
+                    else {
+                        return error_response(&mut socket, "400 Bad Request");
+                    };
+                    let body = body_res?;
                     respond(&mut socket, "200 OK", "application/json", &body)
                 }
                 ("/api/debug/v1/collision-compare", Some(query)) => {
-                    let Some(compare) = parse_collision_compare(query) else {
+                    let Some((origin, direction, length, mask, radius, top)) =
+                        parse_collision_compare(query)
+                    else {
                         return error_response(&mut socket, "400 Bad Request");
                     };
-                    let body = serde_json::to_vec(&endpoint.geometry.compare_collision(compare))
-                        .map_err(io::Error::other)?;
+                    let Some(body_res) = endpoint
+                        .geometry
+                        .collision_compare_json(origin, direction, length, mask, radius, top)
+                    else {
+                        return error_response(&mut socket, "400 Bad Request");
+                    };
+                    let body = body_res?;
                     respond(&mut socket, "200 OK", "application/json", &body)
                 }
                 ("/api/debug/v1/collision-compare", None) => {
                     error_response(&mut socket, "400 Bad Request")
                 }
                 ("/api/debug/v1/state", None) => {
-                    let Ok(state) = (endpoint.state)() else {
+                    let Ok(body) = (endpoint.state)() else {
                         return error_response(&mut socket, "503 Service Unavailable");
                     };
-                    let body = serde_json::to_vec(&state).map_err(io::Error::other)?;
                     respond(&mut socket, "200 OK", "application/json", &body)
                 }
                 _ => error_response(&mut socket, "404 Not Found"),
@@ -495,7 +559,7 @@ fn parse_control_command(body: &[u8]) -> Option<RoomControlCommand> {
     }
 }
 
-fn parse_geometry_region(query: &str) -> Option<GeometryRegion> {
+fn parse_geometry_region(query: &str) -> Option<([f64; 3], f64)> {
     if query.len() > MAX_REGION_QUERY_BYTES {
         return None;
     }
@@ -518,7 +582,7 @@ fn parse_geometry_region(query: &str) -> Option<GeometryRegion> {
     if axes.next().is_some() {
         return None;
     }
-    GeometryRegion::new(center, half_extent?)
+    Some((center, half_extent?))
 }
 
 fn parse_vec3_param(value: &str) -> Option<[f64; 3]> {
@@ -542,7 +606,9 @@ fn parse_mask_param(value: &str) -> Option<u16> {
     }
 }
 
-fn parse_collision_compare(query: &str) -> Option<CollisionCompareQuery> {
+type ParsedCompareQuery = ([f64; 3], [f64; 3], f64, Option<u16>, f32, f32);
+
+fn parse_collision_compare(query: &str) -> Option<ParsedCompareQuery> {
     if query.len() > MAX_COMPARE_QUERY_BYTES {
         return None;
     }
@@ -561,14 +627,14 @@ fn parse_collision_compare(query: &str) -> Option<CollisionCompareQuery> {
             _ => return None,
         }
     }
-    CollisionCompareQuery::new(
+    Some((
         origin?,
         direction?,
         length?,
         mask,
         radius.unwrap_or(0.5),
         top.unwrap_or(1.0),
-    )
+    ))
 }
 
 fn parse_headers(headers: &[httparse::Header<'_>], endpoint: &Endpoint) -> Option<ParsedHeaders> {
@@ -695,5 +761,52 @@ fn respond_with_allow(
 }
 
 mod control;
+
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use std::net::TcpStream;
+
+    struct StubGeometry;
+    impl InspectorGeometry for StubGeometry {
+        fn initial_view_json(&self) -> io::Result<Vec<u8>> {
+            Ok(br#"{"ok":true}"#.to_vec())
+        }
+        fn region_view_json(
+            &self,
+            _center: [f64; 3],
+            _half_extent: f64,
+        ) -> Option<io::Result<Vec<u8>>> {
+            Some(Ok(br#"{"region":true}"#.to_vec()))
+        }
+        fn collision_compare_json(
+            &self,
+            _origin: [f64; 3],
+            _direction: [f64; 3],
+            _length: f64,
+            _mask: Option<u16>,
+            _radius: f32,
+            _top: f32,
+        ) -> Option<io::Result<Vec<u8>>> {
+            Some(Ok(br#"{"compare":true}"#.to_vec()))
+        }
+    }
+
+    #[test]
+    fn standalone_inspector_serves_loopback_assets_and_state() {
+        let mut http = DebugHttp::bind(0, StubGeometry, || Ok(serde_json::json!({"tick": 1})))
+            .expect("bind inspector");
+        let addr = http.addr();
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        write!(
+            stream,
+            "GET /api/debug/v1/state HTTP/1.1\r\nHost: {addr}\r\n\r\n"
+        )
+        .expect("write");
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).expect("read");
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains(r#"{"tick":1}"#), "{resp}");
+        http.stop().expect("stop");
+    }
+}

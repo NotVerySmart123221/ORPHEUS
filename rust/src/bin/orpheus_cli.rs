@@ -620,7 +620,12 @@ pub(crate) fn affected_crates_for_paths(paths: &[String]) -> BTreeSet<&'static s
         ("orpheus-stu", &["orpheus-assets"]),
         (
             "orpheus-core",
-            &["orpheus-bnet", "orpheus-lobby", "orpheus"],
+            &[
+                "orpheus-bnet",
+                "orpheus-inspector",
+                "orpheus-lobby",
+                "orpheus",
+            ],
         ),
         (
             "orpheus-wire",
@@ -648,6 +653,7 @@ pub(crate) fn affected_crates_for_paths(paths: &[String]) -> BTreeSet<&'static s
         ("orpheus-workshop", &["orpheus"]),
         ("orpheus-lua-mod", &["orpheus"]),
         ("orpheus-assets", &["orpheus-launcher", "orpheus"]),
+        ("orpheus-inspector", &["orpheus"]),
         ("orpheus-launcher", &["orpheus"]),
         ("orpheus-relay", &[]),
         ("orpheus-golden-trace", &[]),
@@ -673,6 +679,7 @@ pub(crate) fn affected_crates_for_paths(paths: &[String]) -> BTreeSet<&'static s
                 "content" => Some("orpheus-content"),
                 "core" => Some("orpheus-core"),
                 "golden-trace" => Some("orpheus-golden-trace"),
+                "inspector" => Some("orpheus-inspector"),
                 "launcher" => Some("orpheus-launcher"),
                 "lobby" => Some("orpheus-lobby"),
                 "lua-mod" => Some("orpheus-lua-mod"),

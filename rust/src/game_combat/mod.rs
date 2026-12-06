@@ -454,12 +454,12 @@ pub(crate) struct RoomSpatialFrame {
 // The stock impact-sphere and ground-wave target filters select living damageable bodies.
 pub(crate) const DAMAGEABLE_BODY_MASK: u64 = 1 << 6;
 
-mod room_part1;
-mod room_part2;
-mod room_part3;
-mod room_part4;
-mod room_part5;
+mod combat_settlement;
+mod ecs_actors;
+mod room_setup;
 mod spatial;
+mod spatial_queries;
+mod tick_pipeline;
 
 struct RoomSpatialQueries {
     free_for_all: bool,

@@ -1,8 +1,13 @@
-use std::{collections::BTreeSet, net::TcpStream};
+use std::{
+    collections::BTreeSet,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    sync::Arc,
+};
 
-use super::*;
 use crate::{
-    collision_cache::CollisionCache, collision_scene::CollisionScene, game_content::GameMap,
+    collision_cache::CollisionCache, collision_scene::CollisionScene,
+    debug_geometry::DebugGeometry, debug_http::*, game_content::GameMap, game_debug::Snapshot,
 };
 use serde_json::{Value, json};
 
@@ -106,7 +111,10 @@ fn serves_loopback_assets_geometry_and_live_state() {
 
 #[test]
 fn serves_requested_geometry_and_rejects_invalid_regions() {
-    let http = DebugHttp::bind(0, fixture_geometry(), || unreachable!()).unwrap();
+    let http = DebugHttp::bind(0, fixture_geometry(), || -> io::Result<Snapshot> {
+        unreachable!()
+    })
+    .unwrap();
     let addr = http.addr();
     let query = |parameters| {
         request(
@@ -158,7 +166,10 @@ fn serves_requested_geometry_and_rejects_invalid_regions() {
 
 #[test]
 fn caps_request_bytes_and_header_count() {
-    let http = DebugHttp::bind(0, fixture_geometry(), || unreachable!()).unwrap();
+    let http = DebugHttp::bind(0, fixture_geometry(), || -> io::Result<Snapshot> {
+        unreachable!()
+    })
+    .unwrap();
     let addr = http.addr();
     let mut request_line = format!("GET / HTTP/1.1\r\nHost: {addr}\r\nLong: ");
     request_line.push_str(&"x".repeat(MAX_REQUEST_BYTES - request_line.len()));
@@ -175,7 +186,7 @@ fn caps_request_bytes_and_header_count() {
 #[test]
 fn refuses_untrusted_requests_and_hides_snapshot_errors() {
     let http = DebugHttp::bind(0, fixture_geometry(), || {
-        Err(io::Error::other("private simulation error"))
+        Err::<Snapshot, _>(io::Error::other("private simulation error"))
     })
     .unwrap();
     let addr = http.addr();

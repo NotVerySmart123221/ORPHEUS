@@ -41,12 +41,15 @@ pub(crate) const MAX_DEBUG_VM_STATES: usize = 64;
 pub(crate) const MAX_DEBUG_VM_VARS: usize = 32;
 #[cfg(any(test, feature = "inspector"))]
 const MAX_DEBUG_VM_REJECTION_SITES: usize = 16;
-#[cfg(any(test, feature = "inspector"))]
+#[cfg(feature = "inspector")]
+pub(crate) use orpheus_inspector::{MAX_DEBUG_STEP_BUDGET, RoomControlCommand, RoomControlStatus};
+
+#[cfg(all(test, not(feature = "inspector")))]
 pub(crate) const MAX_DEBUG_STEP_BUDGET: u32 = 60;
 #[cfg(any(test, feature = "inspector"))]
 const MAX_DEBUG_STRING_CHARS: usize = 64;
 
-#[cfg(any(test, feature = "inspector"))]
+#[cfg(all(test, not(feature = "inspector")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RoomControlCommand {
     Pause,
@@ -54,7 +57,7 @@ pub(crate) enum RoomControlCommand {
     Step(u32),
 }
 
-#[cfg(any(test, feature = "inspector"))]
+#[cfg(all(test, not(feature = "inspector")))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct RoomControlStatus {
     pub paused: bool,

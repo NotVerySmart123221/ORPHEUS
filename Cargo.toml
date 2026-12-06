@@ -7,6 +7,7 @@ members = [
     "rust/crates/content",
     "rust/crates/core",
     "rust/crates/golden-trace",
+    "rust/crates/inspector",
     "rust/crates/launcher",
     "rust/crates/lobby",
     "rust/crates/lua-mod",
@@ -28,6 +29,7 @@ default-members = [
     "rust/crates/content",
     "rust/crates/core",
     "rust/crates/golden-trace",
+    "rust/crates/inspector",
     "rust/crates/launcher",
     "rust/crates/lobby",
     "rust/crates/lua-mod",
@@ -151,7 +153,7 @@ orpheus-physics = { path = "rust/crates/physics", features = ["inspector"] }
 default = []
 lua-mods = ["dep:mlua", "dep:orpheus-lua-mod", "orpheus-physics/lua-mods"]
 lua-debug = ["lua-mods"]
-inspector = ["dep:httparse", "orpheus-statescript/node-observations", "orpheus-physics/inspector"]
+inspector = ["dep:orpheus-inspector", "orpheus-statescript/node-observations", "orpheus-physics/inspector"]
 script-coverage = ["inspector", "orpheus-statescript/extended-node-observations"]
 
 [dependencies]
@@ -160,7 +162,6 @@ crc32fast = "1"
 flate2 = "1.1"
 getrandom = "0.3"
 hmac = "0.12"
-httparse = { version = "1", optional = true }
 indexmap = { version = "2", features = ["serde"] }
 mio = { version = "1.1.1", features = ["net", "os-poll"] }
 mlua = { version = "=0.11.6", default-features = false, features = ["lua54", "vendored", "send"], optional = true }
@@ -170,6 +171,7 @@ orpheus-casc = { path = "rust/crates/casc" }
 orpheus-collision = { path = "rust/crates/collision" }
 orpheus-content = { path = "rust/crates/content" }
 orpheus-core = { path = "rust/crates/core" }
+orpheus-inspector = { path = "rust/crates/inspector", optional = true }
 orpheus-launcher = { path = "rust/crates/launcher" }
 orpheus-lobby = { path = "rust/crates/lobby" }
 orpheus-lua-mod = { path = "rust/crates/lua-mod", optional = true }

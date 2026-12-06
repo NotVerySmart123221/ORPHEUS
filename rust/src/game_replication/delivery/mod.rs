@@ -96,9 +96,9 @@ fn acknowledged_contact(
     created.contains(&entity) && !pending_respawn.contains(&entity)
 }
 
-mod part1;
-mod part2;
-mod part3;
+mod body_lifecycle;
+mod input_and_weapons;
+mod presentation;
 
 impl WorldDelivery {
     pub(crate) fn new(owner: u32) -> Self {

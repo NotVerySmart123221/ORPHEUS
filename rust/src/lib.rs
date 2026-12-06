@@ -39,7 +39,9 @@ pub mod combat_voice;
 #[cfg(any(test, feature = "inspector"))]
 mod debug_geometry;
 #[cfg(feature = "inspector")]
-mod debug_http;
+pub(crate) use orpheus_inspector as debug_http;
+#[cfg(all(test, feature = "inspector"))]
+mod debug_http_tests;
 pub mod game_body;
 pub mod game_bots;
 pub mod game_clock;
