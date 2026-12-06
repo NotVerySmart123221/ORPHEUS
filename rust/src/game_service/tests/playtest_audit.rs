@@ -29,7 +29,7 @@ fn ecs_combat_actor_query_unifies_player_and_bot_families() {
         crate::game_bots::BotWalk::from_mover(5.5, 40.0, 40.0),
         1,
     );
-    let mut sim = RoomSimulation::new(vec![bot]).unwrap();
+    let sim = RoomSimulation::new(vec![bot]).unwrap();
     let actors = sim.query_ecs_combat_actors();
     assert_eq!(actors.len(), 1);
     assert_eq!(actors[0].wire_entity, 0x1000_0001);

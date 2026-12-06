@@ -594,15 +594,9 @@ impl RoomSimulation {
         self.by_wire
             .get(&wire)
             .or_else(|| self.players_by_wire.get(&wire))
+            .or_else(|| self.pet_entities.get(&wire))
+            .or_else(|| self.deployable_entities.get(&wire))
             == Some(&entity)
-            || self
-                .room_pets
-                .get(&wire)
-                .is_some_and(|pet| pet.ecs_entity == entity)
-            || self
-                .room_deployables
-                .get(&wire)
-                .is_some_and(|dep| dep.ecs_entity == entity)
     }
 
     pub(crate) fn room_cue_listener_current(&self, owner: u32, listener: BodyId) -> bool {
@@ -863,7 +857,7 @@ impl RoomSimulation {
 
     pub(super) fn route_room_message(
         &mut self,
-        wire: u32,
+        _wire: u32,
         entity: Entity,
         source: u32,
         message: RoomMessage,
@@ -888,11 +882,17 @@ impl RoomSimulation {
                     script.receive_room_message(source, message);
                 }
             }
-        } else if let Some(pet) = self.room_pets.get_mut(&wire) {
+        } else if let Some(mut pet) = self
+            .world
+            .get_mut::<super::super::deployables::RoomPet>(entity)
+        {
             if let Some(component) = pet.component.as_mut() {
                 let _ = component.queue_room_message_from(source, message);
             }
-        } else if let Some(dep) = self.room_deployables.get_mut(&wire) {
+        } else if let Some(mut dep) = self
+            .world
+            .get_mut::<super::super::deployables::RoomDeployable>(entity)
+        {
             if let Some(component) = dep.component.as_mut() {
                 let _ = component.queue_room_message_from(source, message);
             }
@@ -901,7 +901,7 @@ impl RoomSimulation {
 
     pub(super) fn route_entity_variable_write(
         &mut self,
-        wire: u32,
+        _wire: u32,
         entity: Entity,
         variable: u32,
         value: crate::script_wire::Value,
@@ -924,7 +924,10 @@ impl RoomSimulation {
                     let _ = script.set_entity_variable(variable, value);
                 }
             }
-        } else if let Some(pet) = self.room_pets.get_mut(&wire) {
+        } else if let Some(mut pet) = self
+            .world
+            .get_mut::<super::super::deployables::RoomPet>(entity)
+        {
             if let Some(component) = pet.component.as_mut() {
                 let _ = component.set_entity_variable(
                     variable,
@@ -932,7 +935,10 @@ impl RoomSimulation {
                     &mut crate::script_init::EmptyWorld,
                 );
             }
-        } else if let Some(dep) = self.room_deployables.get_mut(&wire) {
+        } else if let Some(mut dep) = self
+            .world
+            .get_mut::<super::super::deployables::RoomDeployable>(entity)
+        {
             if let Some(component) = dep.component.as_mut() {
                 let _ = component.set_entity_variable(
                     variable,

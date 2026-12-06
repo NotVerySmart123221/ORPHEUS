@@ -22,12 +22,12 @@ use crate::{
     mover::sample_movement_flags,
     script_codecs::CodecTable,
     script_enemy::projectile_pattern,
-    script_expr::{EngineSetting, EntityRelation, is_zeroed_owner_selector, native_shape},
+    script_expr::{EntityRelation, is_zeroed_owner_selector, native_shape},
     script_graph::{GraphStore, graph_asset_index},
     script_init::{
         self, AiControlOverride, AiWeaponOverride, Component, HUD_MAX_HEALTH, InitFault, Issue,
         MAX_INIT_WORK, MovementSample, OWNER_HEALTH, RoomCue, RoomMessage, Root, Site,
-        TargetTagEffect, TargetTagEffects, World,
+        TargetTagEffect, TargetTagEffects,
     },
     script_runtime::held_button_mask,
     script_snapshot_wire::{SceneProjection, SnapshotEncoder, View},
@@ -55,7 +55,7 @@ pub(crate) struct StockBotCatalog {
 }
 
 #[derive(Clone)]
-pub(super) struct StockBotWorld {
+pub(crate) struct StockBotWorld {
     graphs: Arc<GraphStore>,
     mode: u64,
     entity: u32,
@@ -83,17 +83,27 @@ pub(super) struct StockBotWorld {
 }
 
 impl StockBotWorld {
+    pub(in crate::game_combat) fn graphs_ref(&self) -> &GraphStore {
+        &self.graphs
+    }
+
+    pub(in crate::game_combat) fn mode_guid(&self) -> u64 {
+        self.mode
+    }
+
+    pub(in crate::game_combat) fn spatial_frame_ref(&self) -> Option<&RoomSpatialFrame> {
+        self.spatial_frame.as_deref()
+    }
+
     fn filter_flags(&self) -> u64 {
         crate::entity_script_host::EntityScriptHost::encode_body_filter_flags(self.team, self.dead)
     }
-}
 
-impl World for StockBotWorld {
-    fn admits_generic_player_runtime(&self, site: Site) -> bool {
+    pub(in crate::game_combat) fn admits_generic_player_runtime(&self, site: Site) -> bool {
         site.entity == self.entity && !self.placement_graphs.contains(&site.graph)
     }
 
-    fn set_combat_mod(
+    pub(in crate::game_combat) fn set_combat_mod(
         &mut self,
         site: Site,
         entry: Option<crate::script_init::CombatModEntry>,
@@ -112,8 +122,8 @@ impl World for StockBotWorld {
         true
     }
 
-    fn animation_duration(
-        &mut self,
+    pub(in crate::game_combat) fn animation_duration(
+        &self,
         site: Site,
         blend_tree: u64,
         alias: u64,
@@ -125,7 +135,7 @@ impl World for StockBotWorld {
             .duration(self.body, blend_tree, alias, category)
     }
 
-    fn play_script(
+    pub(in crate::game_combat) fn play_script(
         &mut self,
         site: Site,
         target: u32,
@@ -147,7 +157,12 @@ impl World for StockBotWorld {
         })
     }
 
-    fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
+    pub(in crate::game_combat) fn queue_health_change(
+        &mut self,
+        site: Site,
+        target: u32,
+        delta: f64,
+    ) -> bool {
         if site.entity != self.entity || !delta.is_finite() || delta == 0.0 {
             return false;
         }
@@ -165,7 +180,11 @@ impl World for StockBotWorld {
         false
     }
 
-    fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
+    pub(in crate::game_combat) fn queue_health_changes(
+        &mut self,
+        site: Site,
+        changes: &[(u32, f64)],
+    ) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -174,7 +193,8 @@ impl World for StockBotWorld {
             .is_some_and(|frame| self.script_requests.queue_health_changes(frame, changes))
     }
 
-    fn queue_modify_health_with_instigator(
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn queue_modify_health_with_instigator(
         &mut self,
         site: Site,
         instigator: Option<u32>,
@@ -208,20 +228,11 @@ impl World for StockBotWorld {
         false
     }
 
-    fn spatial_ray_cast(
+    pub(in crate::game_combat) fn participant_targets(
         &self,
         site: Site,
-        vm_frame: u32,
-        origin: [f64; 3],
-        direction: [f64; 3],
-        max_distance: f64,
-    ) -> Option<Option<crate::script_expr::SpatialRayHit>> {
-        self.spatial_frame
-            .as_deref()?
-            .ray_cast(site, vm_frame, origin, direction, max_distance)
-    }
-
-    fn participant_targets(&self, site: Site, filter: &Json) -> Option<Vec<u32>> {
+        filter: &Json,
+    ) -> Option<Vec<u32>> {
         if site.entity != self.entity {
             return None;
         }
@@ -249,8 +260,8 @@ impl World for StockBotWorld {
         Some(matches)
     }
 
-    fn tracked_targets(
-        &mut self,
+    pub(in crate::game_combat) fn tracked_targets(
+        &self,
         site: Site,
         _origin: u32,
         _offset: [f64; 3],
@@ -260,7 +271,8 @@ impl World for StockBotWorld {
         (site.entity == self.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
     }
 
-    fn cone_targets(
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn cone_targets(
         &self,
         site: Site,
         _origin: u32,
@@ -273,8 +285,9 @@ impl World for StockBotWorld {
         (site.entity == self.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
     }
 
-    fn swept_tracked_targets(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn swept_tracked_targets(
+        &self,
         site: Site,
         _origin: u32,
         _start_offset: [f64; 3],
@@ -287,7 +300,7 @@ impl World for StockBotWorld {
         (site.entity == self.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
     }
 
-    fn view_targets(
+    pub(in crate::game_combat) fn view_targets(
         &self,
         site: Site,
         _query: &crate::script_init::ViewTargetQuery<'_>,
@@ -295,11 +308,11 @@ impl World for StockBotWorld {
         (site.entity == self.entity).then(Vec::new)
     }
 
-    fn admits_velocity_ops(&self, site: Site) -> bool {
+    pub(in crate::game_combat) fn admits_velocity_ops(&self, site: Site) -> bool {
         site.entity == self.entity && !self.dead
     }
 
-    fn apply_velocity_ops(
+    pub(in crate::game_combat) fn apply_velocity_ops(
         &mut self,
         site: Site,
         frame: u32,
@@ -320,7 +333,12 @@ impl World for StockBotWorld {
         applied
     }
 
-    fn queue_room_message(&mut self, site: Site, target: u32, message: RoomMessage) -> bool {
+    pub(in crate::game_combat) fn queue_room_message(
+        &mut self,
+        site: Site,
+        target: u32,
+        message: RoomMessage,
+    ) -> bool {
         site.entity == self.entity
             && !self.dead
             && self
@@ -329,7 +347,12 @@ impl World for StockBotWorld {
                 .is_some_and(|frame| self.script_requests.queue_message(frame, target, message))
     }
 
-    fn queue_room_cue(&mut self, site: Site, targets: &[u32], cue: RoomCue) -> bool {
+    pub(in crate::game_combat) fn queue_room_cue(
+        &mut self,
+        site: Site,
+        targets: &[u32],
+        cue: RoomCue,
+    ) -> bool {
         site.entity == self.entity
             && !self.dead
             && self.spatial_frame.as_deref().is_some_and(|frame| {
@@ -338,7 +361,7 @@ impl World for StockBotWorld {
             })
     }
 
-    fn actor_voice_available(&self, site: Site) -> bool {
+    pub(in crate::game_combat) fn actor_voice_available(&self, site: Site) -> bool {
         site.entity == self.entity
             && !self.dead
             && self
@@ -347,7 +370,7 @@ impl World for StockBotWorld {
                 .is_some_and(|frame| frame.actor_voice_available(site.entity))
     }
 
-    fn queue_actor_voice(
+    pub(in crate::game_combat) fn queue_actor_voice(
         &mut self,
         site: Site,
         criterion: u64,
@@ -356,7 +379,7 @@ impl World for StockBotWorld {
         self.queue_actor_voice_with_audience(site, criterion, site.entity, None, None, choose);
     }
 
-    fn queue_actor_voice_with_audience(
+    pub(in crate::game_combat) fn queue_actor_voice_with_audience(
         &mut self,
         site: Site,
         criterion: u64,
@@ -380,7 +403,7 @@ impl World for StockBotWorld {
         }
     }
 
-    fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
+    pub(in crate::game_combat) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
         if entity == GAME_MODE_ENTITY {
             return self
                 .graphs
@@ -405,7 +428,10 @@ impl World for StockBotWorld {
         }
     }
 
-    fn entity_velocity(&self, entity: u32) -> crate::script_expr::VelocityQuery {
+    pub(in crate::game_combat) fn entity_velocity(
+        &self,
+        entity: u32,
+    ) -> crate::script_expr::VelocityQuery {
         if entity == self.entity {
             return crate::script_expr::VelocityQuery::Present(self.velocity);
         }
@@ -417,21 +443,22 @@ impl World for StockBotWorld {
         crate::script_expr::VelocityQuery::Unbound
     }
 
-    fn body_scale(&mut self, site: Site, target: u32, override_value: &Value) -> Option<f64> {
+    pub(in crate::game_combat) fn body_scale(
+        &self,
+        site: Site,
+        target: u32,
+        override_value: &Value,
+    ) -> Option<f64> {
         if site.entity != self.entity {
             return None;
         }
         if target != self.entity && self.spatial_frame.is_none() {
             return None;
         }
-        match override_value {
-            Value::Null | Value::Integer(1) => Some(1.0),
-            Value::Float(scale) if *scale == 1.0 => Some(1.0),
-            _ => None,
-        }
+        crate::entity_script_host::EntityScriptHost::resolve_body_scale(override_value, true)
     }
 
-    fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.position);
         }
@@ -442,11 +469,11 @@ impl World for StockBotWorld {
             .or_else(|| frame.dead_position(entity))
     }
 
-    fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn position(&self, entity: u32) -> Option<[f64; 3]> {
         self.known_position(entity)
     }
 
-    fn forward(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.forward);
         }
@@ -454,27 +481,12 @@ impl World for StockBotWorld {
         Some(crate::game_hitscan::direction_for_angles(yaw, pitch))
     }
 
-    fn pitch(&self, entity: u32) -> Option<f64> {
+    pub(in crate::game_combat) fn pitch(&self, entity: u32) -> Option<f64> {
         let forward = self.forward(entity)?;
         Some(forward[1].clamp(-1.0, 1.0).asin().to_degrees())
     }
 
-    fn body_angle(
-        &self,
-        entity: u32,
-        axis: crate::script_expr::BodyAngle,
-    ) -> crate::script_expr::AngleQuery {
-        let Some(forward) = self.forward(entity) else {
-            return crate::script_expr::AngleQuery::Unbound;
-        };
-        let degrees = match axis {
-            crate::script_expr::BodyAngle::Yaw => forward[0].atan2(forward[2]).to_degrees(),
-            crate::script_expr::BodyAngle::Pitch => forward[1].clamp(-1.0, 1.0).asin().to_degrees(),
-        };
-        crate::script_expr::AngleQuery::Present(degrees)
-    }
-
-    fn authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn authored_position(&self, entity: u32) -> Option<[f64; 3]> {
         self.known_position(entity).or_else(|| {
             self.spatial_frame
                 .as_deref()
@@ -483,11 +495,12 @@ impl World for StockBotWorld {
         })
     }
 
-    fn authored_forward(&self, entity: u32) -> Option<[f64; 3]> {
-        self.forward(entity)
-    }
-
-    fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn body_bone_point(
+        &self,
+        entity: u32,
+        bone: u64,
+        local: [f64; 3],
+    ) -> Option<[f64; 3]> {
         if entity != self.entity {
             return self.spatial_frame.as_ref()?.actor_bone_point(
                 &self.graphs,
@@ -508,7 +521,7 @@ impl World for StockBotWorld {
         crate::script_expr::body_space_point(self.position, Some(self.forward), point)
     }
 
-    fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some([
                 self.position[0],
@@ -519,41 +532,54 @@ impl World for StockBotWorld {
         self.spatial_frame.as_deref()?.actor_eye_position(entity)
     }
 
-    fn movement_sample(&self, site: Site) -> Option<MovementSample> {
+    pub(in crate::game_combat) fn movement_sample(&self, site: Site) -> Option<MovementSample> {
         (site.entity == self.entity)
             .then_some(self.movement)
             .flatten()
     }
 
-    fn entity_exists(&self, entity: u32) -> Option<bool> {
+    pub(in crate::game_combat) fn entity_exists(&self, entity: u32) -> Option<bool> {
         if entity == GAME_MODE_ENTITY {
             return Some(self.graphs.mode_variables(self.mode).is_some());
         }
         (entity == self.entity).then_some(true)
     }
 
-    fn entity_hero(&self, _site: Site, entity: u32) -> Option<u64> {
+    pub(in crate::game_combat) fn entity_hero(&self, _site: Site, entity: u32) -> Option<u64> {
         if entity == self.entity {
             return Some(self.hero);
         }
         self.spatial_frame.as_deref()?.actor_hero(entity)
     }
 
-    fn entity_definition(&self, _site: Site, entity: u32) -> Option<u64> {
+    pub(in crate::game_combat) fn entity_definition(
+        &self,
+        _site: Site,
+        entity: u32,
+    ) -> Option<u64> {
         (entity == self.entity).then_some(self.body)
     }
 
-    fn entity_team(&self, _site: Site, entity: u32) -> Option<i8> {
+    pub(in crate::game_combat) fn entity_team(&self, _site: Site, entity: u32) -> Option<i8> {
         i8::try_from(self.team)
             .ok()
             .filter(|_| entity == self.entity)
     }
 
-    fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
+    pub(in crate::game_combat) fn entity_filter_flags(
+        &self,
+        _site: Site,
+        entity: u32,
+    ) -> Option<u64> {
         (entity == self.entity).then(|| self.filter_flags())
     }
 
-    fn has_target_tag(&self, _site: Site, entity: u32, tag: u64) -> Option<bool> {
+    pub(in crate::game_combat) fn has_target_tag(
+        &self,
+        _site: Site,
+        entity: u32,
+        tag: u64,
+    ) -> Option<bool> {
         if entity != self.entity {
             return None;
         }
@@ -564,11 +590,22 @@ impl World for StockBotWorld {
         Some(body.target_tags.as_ref()?.contains(&tag))
     }
 
-    fn set_target_tag_effect(&mut self, site: Site, effect: TargetTagEffect, active: bool) -> bool {
+    pub(in crate::game_combat) fn set_target_tag_effect(
+        &mut self,
+        site: Site,
+        effect: TargetTagEffect,
+        active: bool,
+    ) -> bool {
         site.entity == self.entity && self.target_tag_effects.apply(effect, active)
     }
 
-    fn set_display_name(&mut self, site: Site, entity: u32, name: u64, active: bool) -> bool {
+    pub(in crate::game_combat) fn set_display_name(
+        &mut self,
+        site: Site,
+        entity: u32,
+        name: u64,
+        active: bool,
+    ) -> bool {
         if site.entity != self.entity || entity != self.entity {
             return false;
         }
@@ -580,42 +617,41 @@ impl World for StockBotWorld {
         true
     }
 
-    fn engine_setting(&self, _site: Site, key: u32) -> EngineSetting {
-        crate::body_ruleset::engine_setting(&self.graphs, self.mode, key)
-    }
-
-    fn local_command_present(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn local_command_present(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn local_combat_context_available(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn local_combat_context_available(
+        &self,
+        site: Site,
+    ) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn has_dynamic_map_rigid_bodies(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn has_dynamic_map_rigid_bodies(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn for_code_transport(&self, _site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn for_code_transport(&self, _site: Site) -> Option<bool> {
         Some(false)
     }
 
-    fn voice_context(&mut self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn voice_context(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then(|| self.actor_voice_available(site))
     }
 
-    fn voice_manager(&mut self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn voice_manager(&self, site: Site) -> Option<bool> {
         self.voice_context(site)
     }
 
-    fn voice_clock(&mut self, site: Site, now_ms: u64) -> Option<f64> {
+    pub(in crate::game_combat) fn voice_clock(&self, site: Site, now_ms: u64) -> Option<f64> {
         self.voice_context(site)
             .filter(|&ok| ok)
             .map(|_| now_ms as f64 / 1000.0)
     }
 
-    fn voice_stimulus(
-        &mut self,
+    pub(in crate::game_combat) fn voice_stimulus(
+        &self,
         site: Site,
         guid: u64,
     ) -> Option<Option<crate::script_voice::Stimulus>> {
@@ -633,12 +669,16 @@ impl World for StockBotWorld {
         }))
     }
 
-    fn voice_allow(&mut self, site: Site, stimulus: crate::script_voice::Stimulus) -> Option<bool> {
+    pub(in crate::game_combat) fn voice_allow(
+        &self,
+        site: Site,
+        stimulus: crate::script_voice::Stimulus,
+    ) -> Option<bool> {
         self.actor_voice_available(site)
             .then_some(stimulus.playable)
     }
 
-    fn voice_submit(
+    pub(in crate::game_combat) fn voice_submit(
         &mut self,
         site: Site,
         stimulus: crate::script_voice::Stimulus,
@@ -665,7 +705,13 @@ impl World for StockBotWorld {
         Ok(Some(u32::from(self.queue_room_cue(site, &listeners, cue))))
     }
 
-    fn voice_duration(&mut self, site: Site, handle: u32, guid: u64, _mode: bool) -> Option<f64> {
+    pub(in crate::game_combat) fn voice_duration(
+        &self,
+        site: Site,
+        handle: u32,
+        guid: u64,
+        _mode: bool,
+    ) -> Option<f64> {
         if !self.actor_voice_available(site) || handle == 0 {
             return None;
         }
@@ -677,43 +723,61 @@ impl World for StockBotWorld {
         )
     }
 
-    fn voice_part(&mut self, site: Site, _number: u16) -> Option<f64> {
+    pub(in crate::game_combat) fn voice_part(&self, site: Site, _number: u16) -> Option<f64> {
         self.actor_voice_available(site).then_some(0.0)
     }
 
-    fn player_stats_available(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn player_stats_available(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn player_stats_service_available(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn player_stats_service_available(
+        &self,
+        site: Site,
+    ) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn spatial_binding_owner_available(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn spatial_binding_owner_available(
+        &self,
+        site: Site,
+    ) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn outline_context_available(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn outline_context_available(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn voice_category_service_available(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn voice_category_service_available(
+        &self,
+        site: Site,
+    ) -> Option<bool> {
         (site.entity == self.entity).then_some(false)
     }
 
-    fn set_cinematic_aim_lock(&mut self, site: Site, _active: bool) -> bool {
+    pub(in crate::game_combat) fn set_cinematic_aim_lock(&self, site: Site, _active: bool) -> bool {
         site.entity == self.entity
     }
 
-    fn set_captured_aim_lock(&mut self, site: Site, _degrees: Option<[f64; 2]>) -> bool {
+    pub(in crate::game_combat) fn set_captured_aim_lock(
+        &self,
+        site: Site,
+        _degrees: Option<[f64; 2]>,
+    ) -> bool {
         site.entity == self.entity
     }
 
-    fn body_active(&self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn body_active(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then_some(true)
     }
 
-    fn body_health(&self, site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    pub(in crate::game_combat) fn body_health(
+        &self,
+        site: Site,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         (site.entity == self.entity).then(|| match kind {
             None if maximum => self.vitals.maximum(),
             None => self.vitals.total(),
@@ -721,7 +785,7 @@ impl World for StockBotWorld {
         })
     }
 
-    fn add_health_pool(
+    pub(in crate::game_combat) fn add_health_pool(
         &mut self,
         site: Site,
         kind: PoolKind,
@@ -733,19 +797,23 @@ impl World for StockBotWorld {
             .flatten()
     }
 
-    fn remove_health_pool(&mut self, site: Site, pool: u32) -> Option<f64> {
+    pub(in crate::game_combat) fn remove_health_pool(
+        &mut self,
+        site: Site,
+        pool: u32,
+    ) -> Option<f64> {
         (site.entity == self.entity)
             .then(|| self.vitals.remove_pool(pool))
             .flatten()
     }
 
-    fn health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
+    pub(in crate::game_combat) fn health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
         (site.entity == self.entity)
             .then(|| self.vitals.pool_current(pool))
             .flatten()
     }
 
-    fn add_temporary_shield(
+    pub(in crate::game_combat) fn add_temporary_shield(
         &mut self,
         site: Site,
         identifier: u64,
@@ -760,15 +828,29 @@ impl World for StockBotWorld {
             .flatten()
     }
 
-    fn temporary_shield_current(&self, site: Site, identifier: u64) -> Option<f64> {
+    pub(in crate::game_combat) fn temporary_shield_current(
+        &self,
+        site: Site,
+        identifier: u64,
+    ) -> Option<f64> {
         (site.entity == self.entity).then(|| self.vitals.temporary_shield_current(identifier))
     }
 
-    fn drain_temporary_shield(&mut self, site: Site, identifier: u64, amount: f64) -> Option<f64> {
+    pub(in crate::game_combat) fn drain_temporary_shield(
+        &mut self,
+        site: Site,
+        identifier: u64,
+        amount: f64,
+    ) -> Option<f64> {
         (site.entity == self.entity).then(|| self.vitals.drain_temporary_shield(identifier, amount))
     }
 
-    fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
+    pub(in crate::game_combat) fn related_entity(
+        &self,
+        site: Site,
+        relation: EntityRelation,
+        entity: u32,
+    ) -> Option<u32> {
         if site.entity != self.entity {
             return None;
         }
@@ -792,16 +874,16 @@ impl World for StockBotWorld {
         }
     }
 
-    fn ai_walk_speed(&self, site: Site) -> Option<f64> {
+    pub(in crate::game_combat) fn ai_walk_speed(&self, site: Site) -> Option<f64> {
         (site.entity == self.entity && !self.dead && self.placement_graphs.contains(&site.graph))
             .then_some(self.walk_speed)
     }
 
-    fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
+    pub(in crate::game_combat) fn selects_ai_behavior(&self, site: Site) -> Option<bool> {
         (site.entity == self.entity).then(|| self.placement_graphs.contains(&site.graph))
     }
 
-    fn ai_control_override(
+    pub(in crate::game_combat) fn ai_control_override(
         &mut self,
         site: Site,
         record: AiControlOverride,
@@ -818,8 +900,8 @@ impl World for StockBotWorld {
         Some(true)
     }
 
-    fn ai_weapon_override(
-        &mut self,
+    pub(in crate::game_combat) fn ai_weapon_override(
+        &self,
         site: Site,
         record: AiWeaponOverride,
         _active: bool,
@@ -828,7 +910,7 @@ impl World for StockBotWorld {
             .then_some(false)
     }
 
-    fn native(&mut self, site: Site, config: &Json) -> Option<Value> {
+    pub(in crate::game_combat) fn native(&self, site: Site, config: &Json) -> Option<Value> {
         if site.entity != self.entity {
             return None;
         }

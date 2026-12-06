@@ -374,6 +374,8 @@ mod workshop_bridge;
 pub(crate) use movement::MovementContactFrame;
 mod observed_projectiles;
 mod player;
+pub(crate) mod scene_script_world;
+pub(crate) use scene_script_world::SceneScriptWorld;
 mod script_requests;
 pub(crate) use script_requests::ActorVoiceQuery;
 pub(crate) mod status_scripts;
@@ -536,8 +538,9 @@ pub(crate) struct RoomSimulation {
     projectile_reports: observed_projectiles::RoomProjectileReports,
     mines: mine_room::MineRoom,
     witch_staff_links: IndexMap<u32, (u32, u16)>,
-    room_pets: IndexMap<u32, deployables::RoomPet>,
-    room_deployables: IndexMap<u32, deployables::RoomDeployable>,
+    entity_registry: crate::sim_ecs::EntityRegistry,
+    pet_entities: IndexMap<u32, Entity>,
+    deployable_entities: IndexMap<u32, Entity>,
     actor_statuses: HashMap<u32, ActorStatus>,
     status_scripts: IndexMap<(u32, u32), status_scripts::ActiveStatusScript>,
     aura_status_scripts:

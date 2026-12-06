@@ -176,6 +176,40 @@ impl EntityScriptHost {
         }
     }
 
+    /// Convert a 16-bit packed yaw angle into a unit horizontal forward vector `[sin, 0, cos]`.
+    pub fn packed_yaw_forward(yaw: i32) -> [f64; 3] {
+        let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
+        let (sin, cos) = rad.sin_cos();
+        [sin, 0.0, cos]
+    }
+
+    /// Derive yaw/pitch degrees from a normalized forward direction vector.
+    pub fn forward_body_angle(forward: [f64; 3], axis: BodyAngle) -> AngleQuery {
+        let degrees = match axis {
+            BodyAngle::Yaw => forward[0].atan2(forward[2]).to_degrees(),
+            BodyAngle::Pitch => forward[1].clamp(-1.0, 1.0).asin().to_degrees(),
+        };
+        AngleQuery::Present(degrees)
+    }
+
+    /// Unified team-relation filter check (`m_66747E7D` / `m_89831602`) shared across
+    /// `BodyWorld`, `EnemyWorld`, and `SceneScriptWorld`.
+    pub fn matches_team_filter(
+        own_team: Option<u8>,
+        candidate_team: Option<u8>,
+        filter: &Json,
+        default_hostile: bool,
+    ) -> bool {
+        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
+        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        match (team_mode, hostile_flag) {
+            (1, 0) => candidate_team == own_team,
+            (2, _) | (_, 1) => candidate_team != own_team,
+            _ if default_hostile => candidate_team != own_team,
+            _ => true,
+        }
+    }
+
     /// Unified participant target filter matching shared by `StockBotWorld`, `BodyWorld`,
     /// and `EnemyWorld`.
     pub fn matches_participant_filter(
@@ -290,5 +324,24 @@ mod tests {
             EntityScriptHost::encode_body_filter_flags(1, true),
             1 | (0x0080_0000 << 1) | 0x10
         );
+        let fwd = EntityScriptHost::packed_yaw_forward(0x4000);
+        assert!((fwd[0] - 1.0).abs() < 1e-6 && fwd[2].abs() < 1e-6);
+        assert_eq!(
+            EntityScriptHost::forward_body_angle([0.0, 0.0, 1.0], BodyAngle::Yaw),
+            AngleQuery::Present(0.0)
+        );
+        let hostile_filter = serde_json::json!({ "m_89831602": 1 });
+        assert!(EntityScriptHost::matches_team_filter(
+            Some(0),
+            Some(1),
+            &hostile_filter,
+            false
+        ));
+        assert!(!EntityScriptHost::matches_team_filter(
+            Some(0),
+            Some(0),
+            &hostile_filter,
+            false
+        ));
     }
 }

@@ -394,14 +394,14 @@ impl RoomSimulation {
         };
         let mut runtime = original_runtime.clone();
         let result = {
-            let mut world = GateWorld {
+            let mut world = super::SceneScriptWorld::gate(GateWorld {
                 graphs: &runtime.graphs,
                 mode: runtime.mode,
                 entity: handle.wire,
                 state: &mut runtime.state,
                 bodies: self,
                 mode_variables: &mode_variables,
-            };
+            });
             runtime
                 .script
                 .set_instance_variable(1, 8567, Value::Float(capacity), &mut world)
@@ -1045,14 +1045,14 @@ impl RoomSimulation {
                 .snapshot()
                 .ok_or(InitFault::Halted)?
                 .variables;
-            let mut gate_world = GateWorld {
+            let mut gate_world = super::SceneScriptWorld::gate(GateWorld {
                 graphs: &gate_runtime.graphs,
                 mode: gate_runtime.mode,
                 entity: gate.entity,
                 state: &mut gate_runtime.state,
                 bodies: self,
                 mode_variables,
-            };
+            });
             gate_runtime.script.advance_frame(frame, &mut gate_world)?;
         }
         // E6: notify mode script of changed gate entity variables.
@@ -1113,7 +1113,7 @@ impl RoomSimulation {
                 .clone(),
         );
         let was_ended = encounter.result_action.is_some();
-        let mut world = EncounterWorld {
+        let mut world = super::SceneScriptWorld::encounter(EncounterWorld {
             graphs: &encounter.graphs,
             mode: encounter.mode,
             gate,
@@ -1134,7 +1134,7 @@ impl RoomSimulation {
             screens_complete: &mut encounter.screens_complete,
             team: encounter.team,
             difficulty: encounter.difficulty,
-        };
+        });
         encounter.script.advance_frame(frame, &mut world)?;
         // E10: publish mode variables, boss pause, match winner, and derived ECS projections.
         let mode = encounter.script.snapshot().ok_or(InitFault::Halted)?;
@@ -1218,14 +1218,14 @@ impl RoomSimulation {
             )
         };
         let result = {
-            let mut world = GateWorld {
+            let mut world = super::SceneScriptWorld::gate(GateWorld {
                 graphs: &runtime.graphs,
                 mode: runtime.mode,
                 entity: handle.wire,
                 state: &mut runtime.state,
                 bodies: self,
                 mode_variables: &mode_variables,
-            };
+            });
             runtime
                 .script
                 .queue_entity_frame_message(frame, message, parameters)

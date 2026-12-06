@@ -174,7 +174,7 @@ impl RoomSimulation {
         if let Some(frame) = frame_arc {
             // 4a. Proximity damage retains its existing bounds independently of the observer.
             let mut triggered_mines = Vec::new();
-            for (&dep_wire, dep) in &mut self.room_deployables {
+            for (dep_wire, dep) in self.iter_deployables() {
                 let Some(profile) = &dep.proximity else {
                     continue;
                 };
@@ -221,8 +221,7 @@ impl RoomSimulation {
                 }
             }
             for (wire, owner, center, hit, impulse, victims) in triggered_mines {
-                if let Some(dep) = self.room_deployables.shift_remove(&wire) {
-                    let _ = self.world.despawn(dep.ecs_entity);
+                if self.remove_deployable_entity(wire).is_some() {
                     Arc::make_mut(&mut self.retired_entity_ids).insert(wire);
                     self.retired_enemies.push(wire);
                 }
@@ -273,7 +272,7 @@ impl RoomSimulation {
 
             let trap_rule = self.ability_rules.junkrat_trap.clone();
             let mut triggered_traps: Vec<(u32, u32, u32)> = Vec::new();
-            for (&dep_wire, dep) in &self.room_deployables {
+            for (dep_wire, dep) in self.iter_deployables() {
                 let is_trap = trap_rule.matches_entity(dep.definition)
                     || dep.vitals.as_ref().is_some_and(|v| {
                         (90.0..=110.0).contains(&v.maximum()) && dep.component.is_none()
@@ -299,8 +298,7 @@ impl RoomSimulation {
                 }
             }
             for (trap_wire, trap_owner, victim) in triggered_traps {
-                if let Some(dep) = self.room_deployables.shift_remove(&trap_wire) {
-                    let _ = self.world.despawn(dep.ecs_entity);
+                if self.remove_deployable_entity(trap_wire).is_some() {
                     Arc::make_mut(&mut self.retired_entity_ids).insert(trap_wire);
                     self.retired_enemies.push(trap_wire);
                 }
@@ -350,7 +348,12 @@ impl RoomSimulation {
             }
 
             let mut ai_hits: Vec<(u32, u32, f64, Option<Vec3>)> = Vec::new();
-            for (&pet_wire, pet) in &mut self.room_pets {
+            let pet_pairs: Vec<(u32, Entity)> =
+                self.pet_entities.iter().map(|(&w, &e)| (w, e)).collect();
+            for (pet_wire, pet_entity) in pet_pairs {
+                let Some(mut pet) = self.world.get_mut::<RoomPet>(pet_entity) else {
+                    continue;
+                };
                 if pet.attach.is_some() || pet.solid_wall {
                     continue;
                 }
@@ -616,15 +619,13 @@ impl RoomSimulation {
     ) {
         let mine = self.ability_rules.junkrat_mine;
         let Some((mine_wire, mine_team, center)) = self
-            .room_deployables
-            .iter()
+            .iter_deployables()
             .find(|(_, d)| d.owner == owner_wire && d.definition == mine.entity)
-            .map(|(&w, d)| (w, d.team, d.position))
+            .map(|(w, d)| (w, d.team, d.position))
         else {
             return;
         };
-        if let Some(dep) = self.room_deployables.shift_remove(&mine_wire) {
-            let _ = self.world.despawn(dep.ecs_entity);
+        if self.remove_deployable_entity(mine_wire).is_some() {
             Arc::make_mut(&mut self.retired_entity_ids).insert(mine_wire);
             self.retired_enemies.push(mine_wire);
         }
@@ -887,19 +888,27 @@ impl RoomSimulation {
         &mut self,
     ) -> Vec<(u32, Vec<RoomScriptRequest>)> {
         let mut out = Vec::new();
-        for pet in self.room_pets.values_mut() {
-            if let Some(world) = pet.world.as_mut() {
-                let reqs = world.script_requests.take();
-                if !reqs.is_empty() {
-                    out.push((pet.owner, reqs));
+        let pet_entities: Vec<Entity> = self.pet_entities.values().copied().collect();
+        for entity in pet_entities {
+            if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
+                let owner = pet.owner;
+                if let Some(world) = pet.world.as_mut() {
+                    let reqs = world.script_requests.take();
+                    if !reqs.is_empty() {
+                        out.push((owner, reqs));
+                    }
                 }
             }
         }
-        for deployable in self.room_deployables.values_mut() {
-            if let Some(world) = deployable.world.as_mut() {
-                let reqs = world.script_requests.take();
-                if !reqs.is_empty() {
-                    out.push((deployable.owner, reqs));
+        let dep_entities: Vec<Entity> = self.deployable_entities.values().copied().collect();
+        for entity in dep_entities {
+            if let Some(mut deployable) = self.world.get_mut::<RoomDeployable>(entity) {
+                let owner = deployable.owner;
+                if let Some(world) = deployable.world.as_mut() {
+                    let reqs = world.script_requests.take();
+                    if !reqs.is_empty() {
+                        out.push((owner, reqs));
+                    }
                 }
             }
         }
@@ -908,11 +917,11 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub(crate) fn active_room_pets(&self) -> usize {
-        self.room_pets.len()
+        self.pet_entities.len()
     }
 
     #[cfg(test)]
     pub(crate) fn active_room_deployables(&self) -> usize {
-        self.room_deployables.len()
+        self.deployable_entities.len()
     }
 }

@@ -4,8 +4,77 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy_ecs::component::Component;
+use bevy_ecs::entity::Entity;
 use bevy_ecs::resource::Resource;
 use serde::{Deserialize, Serialize};
+
+/// Generation-safe registry entry mapping a wire entity ID to its live
+/// `bevy_ecs::Entity` and combat actor family.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegisteredEntity {
+    pub entity: Entity,
+    pub generation: u32,
+    pub kind: CombatActorKind,
+}
+
+/// Unified generation-safe registry of all live combat entities in a room's
+/// `bevy_ecs::World` (players, stock bots, encounter enemies, pets, deployables).
+#[derive(Clone, Debug, Default)]
+pub struct EntityRegistry {
+    by_wire: BTreeMap<u32, RegisteredEntity>,
+    next_generation: BTreeMap<u32, u32>,
+}
+
+impl EntityRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, wire_entity: u32, entity: Entity, kind: CombatActorKind) -> u32 {
+        let gen_slot = self.next_generation.entry(wire_entity).or_insert(0);
+        *gen_slot = gen_slot.wrapping_add(1);
+        let generation = *gen_slot;
+        self.by_wire.insert(
+            wire_entity,
+            RegisteredEntity {
+                entity,
+                generation,
+                kind,
+            },
+        );
+        generation
+    }
+
+    pub fn remove(&mut self, wire_entity: u32) -> Option<RegisteredEntity> {
+        self.by_wire.remove(&wire_entity)
+    }
+
+    pub fn get(&self, wire_entity: u32) -> Option<RegisteredEntity> {
+        self.by_wire.get(&wire_entity).copied()
+    }
+
+    pub fn contains(&self, wire_entity: u32) -> bool {
+        self.by_wire.contains_key(&wire_entity)
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_wire.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_wire.is_empty()
+    }
+
+    pub fn iter_kind(
+        &self,
+        kind: CombatActorKind,
+    ) -> impl Iterator<Item = (u32, RegisteredEntity)> + '_ {
+        self.by_wire
+            .iter()
+            .filter(move |&(_, entry)| entry.kind == kind)
+            .map(|(&wire, &entry)| (wire, entry))
+    }
+}
 
 /// Unified combat actor family tag across all 4 combat actor types in `RoomSimulation`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Component, Serialize, Deserialize)]
@@ -245,5 +314,38 @@ impl CombatEventQueue {
 
     pub fn drain(&mut self) -> Vec<QueuedCombatEvent> {
         std::mem::take(&mut self.events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_ecs::world::World;
+
+    #[test]
+    fn entity_registry_tracks_generations_and_actor_kinds() {
+        let mut world = World::new();
+        let mut reg = EntityRegistry::new();
+        assert!(reg.is_empty());
+
+        let e1 = world.spawn_empty().id();
+        let e2 = world.spawn_empty().id();
+        let g1 = reg.register(0xa000_0001, e1, CombatActorKind::Player);
+        let g2 = reg.register(0xc008_0001, e2, CombatActorKind::Deployable);
+        assert_eq!(g1, 1);
+        assert_eq!(g2, 1);
+        assert_eq!(reg.len(), 2);
+        assert_eq!(reg.iter_kind(CombatActorKind::Deployable).count(), 1);
+
+        let removed = reg.remove(0xc008_0001).expect("deployable removed");
+        assert_eq!(removed.entity, e2);
+        assert_eq!(removed.generation, 1);
+        assert!(!reg.contains(0xc008_0001));
+
+        // Re-registering the same wire ID bumps generation monotonically.
+        let e3 = world.spawn_empty().id();
+        let g3 = reg.register(0xc008_0001, e3, CombatActorKind::Deployable);
+        assert_eq!(g3, 2);
+        assert_eq!(reg.get(0xc008_0001).map(|r| r.entity), Some(e3));
     }
 }

@@ -15,7 +15,6 @@ use std::{
 mod proximity;
 
 use bevy_ecs::entity::Entity;
-use indexmap::IndexMap;
 use serde_json::Value as Json;
 
 use super::{RoomScriptRequest, RoomScriptRequests, RoomSimulation, RoomSpatialFrame, Stun, Vec3};
@@ -23,12 +22,9 @@ use crate::{
     game_body::yaw_rotation,
     game_projectiles::ImpactSpawn,
     match_scene::{HERO_BIT, team_filter_component},
-    script_expr::{self, EmptyContext, EntityRelation, SpatialCandidate, valid_entity},
+    script_expr::{self, EmptyContext, EntityRelation, valid_entity},
     script_graph::{GraphStore, asset_guid, graph_asset_index},
-    script_init::{
-        Component, MAX_INIT_WORK, PlayScript, ReportedShot, RoomMessage, Root, Site,
-        World as ScriptWorld,
-    },
+    script_init::{Component, MAX_INIT_WORK, PlayScript, ReportedShot, RoomMessage, Root, Site},
     script_wire::{Value, Variables},
     vitals::{Death, Vitals},
     world::{Create, EntityUpdate, GAME_MODE_ENTITY, Movement, Operation},
@@ -95,6 +91,21 @@ pub(crate) fn extract_play_script_stun_ticks(
     Stun::from_seconds(seconds).map(|stun| stun.ticks)
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::game_combat) struct BarrierProbeEntry {
+    pub(super) wire: u32,
+    pub(super) is_pet: bool,
+    pub(super) team: u8,
+    pub(super) solid_wall: bool,
+    pub(super) attached_barrier: bool,
+    pub(super) has_proximity: bool,
+    pub(super) max_health: f64,
+    pub(super) position: Vec3,
+    pub(super) yaw: i32,
+    pub(super) local_offset: Option<Vec3>,
+}
+
+#[derive(bevy_ecs::component::Component)]
 pub(super) struct RoomPet {
     pub(super) owner: u32,
     pub(super) ecs_entity: Entity,
@@ -197,15 +208,16 @@ fn start_entity_vm(
         spatial_frame,
         script_requests: RoomScriptRequests::default(),
     };
-    match Component::start_with_public_schema(
+    let started = Component::start_with_public_schema(
         graphs,
         entity,
         Variables::new(),
         roots,
         tick,
-        &mut world,
+        &mut super::SceneScriptWorld::deployable(&mut world),
         MAX_INIT_WORK,
-    ) {
+    );
+    match started {
         Ok(started) => (Some(started), Some(world)),
         Err(_) => (None, None),
     }
@@ -359,7 +371,7 @@ fn take_entity_health(wire: u32, vitals: &mut Vitals, wire_vitals: bool) -> Opti
     })
 }
 
-pub(super) struct DeployableWorld {
+pub(crate) struct DeployableWorld {
     graphs: Arc<GraphStore>,
     mode: u64,
     entity: u32,
@@ -372,16 +384,32 @@ pub(super) struct DeployableWorld {
     script_requests: RoomScriptRequests,
 }
 
-impl ScriptWorld for DeployableWorld {
-    fn admits_generic_player_runtime(&self, site: Site) -> bool {
+impl DeployableWorld {
+    pub(in crate::game_combat) fn graphs_ref(&self) -> &GraphStore {
+        &self.graphs
+    }
+
+    pub(in crate::game_combat) fn mode_guid(&self) -> u64 {
+        self.mode
+    }
+
+    pub(in crate::game_combat) fn spatial_frame_ref(&self) -> Option<&RoomSpatialFrame> {
+        self.spatial_frame.as_deref()
+    }
+
+    pub(in crate::game_combat) fn admits_generic_player_runtime(&self, site: Site) -> bool {
         site.entity == self.entity
     }
 
-    fn accepts_client_self_message(&self, site: Site, topic: u64) -> bool {
+    pub(in crate::game_combat) fn accepts_client_self_message(
+        &self,
+        site: Site,
+        topic: u64,
+    ) -> bool {
         site.entity == self.entity && !self.graphs.has_server_message_receiver(topic)
     }
 
-    fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
+    pub(in crate::game_combat) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
         if entity == GAME_MODE_ENTITY {
             return self
                 .graphs
@@ -391,11 +419,11 @@ impl ScriptWorld for DeployableWorld {
         None
     }
 
-    fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
         (entity == self.entity).then_some(self.position)
     }
 
-    fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.position);
         }
@@ -405,7 +433,12 @@ impl ScriptWorld for DeployableWorld {
             .map(|(pos, _)| pos)
     }
 
-    fn body_bone_point(&mut self, entity: u32, bone: u64, local: Vec3) -> Option<Vec3> {
+    pub(in crate::game_combat) fn body_bone_point(
+        &self,
+        entity: u32,
+        bone: u64,
+        local: Vec3,
+    ) -> Option<Vec3> {
         if let Some(frame) = self.spatial_frame.as_ref() {
             if frame.is_retired(entity) {
                 return None;
@@ -427,7 +460,7 @@ impl ScriptWorld for DeployableWorld {
         crate::script_expr::body_space_point(self.position, None, point)
     }
 
-    fn entity_exists(&self, entity: u32) -> Option<bool> {
+    pub(in crate::game_combat) fn entity_exists(&self, entity: u32) -> Option<bool> {
         if entity == self.entity {
             return Some(true);
         }
@@ -445,7 +478,7 @@ impl ScriptWorld for DeployableWorld {
         None
     }
 
-    fn entity_alive(&self, site: Site, entity: u32) -> bool {
+    pub(in crate::game_combat) fn entity_alive(&self, site: Site, entity: u32) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -456,7 +489,7 @@ impl ScriptWorld for DeployableWorld {
                 .is_some_and(|frame| frame.candidates().iter().any(|c| c.entity == entity))
     }
 
-    fn entity_team(&self, site: Site, entity: u32) -> Option<i8> {
+    pub(in crate::game_combat) fn entity_team(&self, site: Site, entity: u32) -> Option<i8> {
         if site.entity != self.entity {
             return None;
         }
@@ -472,11 +505,16 @@ impl ScriptWorld for DeployableWorld {
             .and_then(|team| i8::try_from(team).ok())
     }
 
-    fn entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
+    pub(in crate::game_combat) fn entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
         (site.entity == self.entity && entity == self.entity).then_some(self.definition)
     }
 
-    fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
+    pub(in crate::game_combat) fn related_entity(
+        &self,
+        site: Site,
+        relation: EntityRelation,
+        entity: u32,
+    ) -> Option<u32> {
         if site.entity != self.entity || entity != self.entity {
             return None;
         }
@@ -486,46 +524,19 @@ impl ScriptWorld for DeployableWorld {
         }
     }
 
-    fn spatial_candidates(&self) -> Option<&[SpatialCandidate]> {
-        self.spatial_frame
-            .as_deref()
-            .map(RoomSpatialFrame::candidates)
-    }
-
-    fn spatial_line_clear(&self, origin: [f64; 3], target: [f64; 3]) -> Option<bool> {
-        self.spatial_frame.as_deref()?.line_clear(origin, target)
-    }
-
-    fn scene_filter_policy(
+    pub(in crate::game_combat) fn scene_filter_policy(
         &self,
         site: Site,
         filter: &Json,
     ) -> Option<crate::script_expr::SceneFilterPolicy> {
-        use crate::script_expr::{FilterPredicate, FilterRelation, SceneFilterPolicy};
         if site.entity != self.entity || self.spatial_frame.is_none() {
             return None;
         }
-        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
-        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
-        let relation = match (team_mode, hostile_flag) {
-            (1, 0) => Some(FilterRelation::Friendly),
-            (2, _) | (_, 1) => Some(FilterRelation::Hostile),
-            (0, 0) => Some(FilterRelation::Any),
-            _ => None,
-        }?;
-        let predicate = if filter.get("m_condition").is_none_or(Json::is_null) {
-            FilterPredicate::None
-        } else {
-            FilterPredicate::Target
-        };
-        Some(SceneFilterPolicy {
-            relation,
-            predicate,
-        })
+        crate::entity_script_host::EntityScriptHost::decode_scene_filter_policy(filter, true)
     }
 
-    fn tracked_targets(
-        &mut self,
+    pub(in crate::game_combat) fn tracked_targets(
+        &self,
         site: Site,
         origin: u32,
         offset: [f64; 3],
@@ -586,11 +597,20 @@ impl ScriptWorld for DeployableWorld {
         Some(hits)
     }
 
-    fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
+    pub(in crate::game_combat) fn queue_health_change(
+        &mut self,
+        site: Site,
+        target: u32,
+        delta: f64,
+    ) -> bool {
         self.queue_modify_health(site, target, delta, None)
     }
 
-    fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
+    pub(in crate::game_combat) fn queue_health_changes(
+        &mut self,
+        site: Site,
+        changes: &[(u32, f64)],
+    ) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -601,7 +621,7 @@ impl ScriptWorld for DeployableWorld {
         any
     }
 
-    fn queue_modify_health(
+    pub(in crate::game_combat) fn queue_modify_health(
         &mut self,
         site: Site,
         target: u32,
@@ -618,7 +638,7 @@ impl ScriptWorld for DeployableWorld {
         )
     }
 
-    fn queue_modify_health_with_meta(
+    pub(in crate::game_combat) fn queue_modify_health_with_meta(
         &mut self,
         site: Site,
         target: u32,
@@ -649,7 +669,12 @@ impl ScriptWorld for DeployableWorld {
         }
     }
 
-    fn queue_room_message(&mut self, site: Site, target: u32, message: RoomMessage) -> bool {
+    pub(in crate::game_combat) fn queue_room_message(
+        &mut self,
+        site: Site,
+        target: u32,
+        message: RoomMessage,
+    ) -> bool {
         site.entity == self.entity
             && self
                 .spatial_frame
@@ -657,7 +682,12 @@ impl ScriptWorld for DeployableWorld {
                 .is_some_and(|frame| self.script_requests.queue_message(frame, target, message))
     }
 
-    fn play_script(&mut self, site: Site, target: u32, request: PlayScript) -> bool {
+    pub(in crate::game_combat) fn play_script(
+        &mut self,
+        site: Site,
+        target: u32,
+        request: PlayScript,
+    ) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -672,7 +702,7 @@ impl ScriptWorld for DeployableWorld {
             || self.graphs.graph(request.graph).is_some()
     }
 
-    fn forward(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             if let Some(frame) = self.spatial_frame.as_deref() {
                 if let Some(target) = frame.candidates().iter().find(|c| {
@@ -690,23 +720,17 @@ impl ScriptWorld for DeployableWorld {
             return Some([0.0, 0.0, 1.0]);
         }
         let (_, [yaw, _]) = self.spatial_frame.as_deref()?.actor_pose(entity)?;
-        let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
-        let (sin, cos) = rad.sin_cos();
-        Some([sin, 0.0, cos])
+        Some(crate::entity_script_host::EntityScriptHost::packed_yaw_forward(yaw))
     }
 
-    fn authored_forward(&self, entity: u32) -> Option<[f64; 3]> {
-        self.forward(entity)
-    }
-
-    fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(in crate::game_combat) fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some([self.position[0], self.position[1] + 0.8, self.position[2]]);
         }
         self.spatial_frame.as_deref()?.actor_eye_position(entity)
     }
 
-    fn body_health(
+    pub(in crate::game_combat) fn body_health(
         &self,
         site: Site,
         pool: Option<crate::vitals::PoolKind>,
@@ -717,20 +741,8 @@ impl ScriptWorld for DeployableWorld {
             .actor_health(site.entity, pool, maximum)
     }
 
-    fn spatial_ray_cast(
-        &self,
-        site: Site,
-        frame: u32,
-        origin: [f64; 3],
-        direction: [f64; 3],
-        max_distance: f64,
-    ) -> Option<Option<crate::script_expr::SpatialRayHit>> {
-        self.spatial_frame
-            .as_deref()?
-            .ray_cast(site, frame, origin, direction, max_distance)
-    }
-
-    fn cone_targets(
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn cone_targets(
         &self,
         site: Site,
         origin_entity: u32,
@@ -800,7 +812,7 @@ impl ScriptWorld for DeployableWorld {
         Some(hits.into_iter().map(|(_, e)| e).collect())
     }
 
-    fn generic_beam_contact(
+    pub(in crate::game_combat) fn generic_beam_contact(
         &self,
         site: Site,
         origin: Option<[f64; 3]>,
@@ -867,7 +879,7 @@ impl ScriptWorld for DeployableWorld {
         }
     }
 
-    fn native(&mut self, site: Site, config: &Json) -> Option<Value> {
+    pub(in crate::game_combat) fn native(&self, site: Site, config: &Json) -> Option<Value> {
         if site.entity != self.entity {
             return None;
         }
@@ -883,6 +895,7 @@ impl ScriptWorld for DeployableWorld {
     }
 }
 
+#[derive(bevy_ecs::component::Component)]
 pub(super) struct RoomDeployable {
     pub(super) owner: u32,
     pub(super) ecs_entity: Entity,
@@ -958,7 +971,15 @@ fn queue_deployable_volley_hits(
             .and_then(|v| v.get("m_modifyHealth"))
             .and_then(|v| v.get("m_amount"))
             .or_else(|| node.field("m_modifyHealth").and_then(|v| v.get("m_amount")))
-            .and_then(|expr| component.evaluate_shot_config(&shot, expr, world).ok())
+            .and_then(|expr| {
+                component
+                    .evaluate_shot_config(
+                        &shot,
+                        expr,
+                        &mut super::SceneScriptWorld::deployable(world),
+                    )
+                    .ok()
+            })
             .and_then(|v| match v {
                 Value::Float(n) if n.is_finite() => Some(n),
                 Value::Integer(n) => Some(n as f64),
@@ -971,7 +992,15 @@ fn queue_deployable_volley_hits(
         let max_range = node
             .field("m_range")
             .or_else(|| node.field("m_244723D6"))
-            .and_then(|expr| component.evaluate_shot_config(&shot, expr, world).ok())
+            .and_then(|expr| {
+                component
+                    .evaluate_shot_config(
+                        &shot,
+                        expr,
+                        &mut super::SceneScriptWorld::deployable(world),
+                    )
+                    .ok()
+            })
             .and_then(|v| match v {
                 Value::Float(n) if n.is_finite() && n > 0.0 => Some(n),
                 Value::Integer(n) if n > 0 => Some(n as f64),

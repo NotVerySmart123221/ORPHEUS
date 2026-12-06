@@ -725,14 +725,14 @@ fn build_registration(
         Variables::new(),
         vec![Root::new(1, gate.graph)],
         0,
-        &mut GateWorld {
+        &mut super::SceneScriptWorld::gate(GateWorld {
             graphs: &graphs,
             mode: FIXTURE_MODE,
             entity: gate.entity,
             state: &mut gate_state,
             bodies: room,
             mode_variables: &mode_variables,
-        },
+        }),
         script_init::MAX_INIT_WORK,
     )
     .unwrap();
@@ -745,7 +745,7 @@ fn build_registration(
     let mut result_action = None;
     let mut screens_complete = false;
     let script = {
-        let mut startup = EncounterWorld {
+        let mut startup = super::SceneScriptWorld::encounter(EncounterWorld {
             graphs: &graphs,
             mode: FIXTURE_MODE,
             gate: &gate,
@@ -757,7 +757,7 @@ fn build_registration(
             screens_complete: &mut screens_complete,
             team: 0,
             difficulty: 0,
-        };
+        });
         script_init::Component::start(
             Arc::clone(&graphs),
             GAME_MODE_ENTITY,
@@ -834,18 +834,21 @@ fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
         node: None,
     };
     for (mode, expected) in [(0xa1, false), (0xa4, true)] {
-        let gate_world = GateWorld {
+        let mut gate_state = GateState::default();
+        let gate_world = super::SceneScriptWorld::gate(GateWorld {
             graphs: &graphs,
             mode,
             entity: gate.entity,
-            state: &mut GateState::default(),
+            state: &mut gate_state,
             bodies: &room,
             mode_variables: &variables,
-        };
+        });
         let expected = EngineSetting::Present(Value::Bool(expected));
         assert_eq!(gate_world.engine_setting(gate_site, 101), expected);
 
-        let encounter = EncounterWorld {
+        let mut result_action = None;
+        let mut screens_complete = false;
+        let encounter = super::SceneScriptWorld::encounter(EncounterWorld {
             graphs: &graphs,
             mode,
             gate: &gate,
@@ -853,11 +856,11 @@ fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
             gate_variables: &variables,
             bodies: &mut room,
             creator: None,
-            result_action: &mut None,
-            screens_complete: &mut false,
+            result_action: &mut result_action,
+            screens_complete: &mut screens_complete,
             team: 0,
             difficulty: 0,
-        };
+        });
         assert_eq!(encounter.engine_setting(mode_site, 101), expected);
     }
 }

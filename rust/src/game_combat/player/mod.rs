@@ -501,6 +501,8 @@ impl RoomSimulation {
         let entity = self.world.spawn(state).id();
         let handle = PlayerBodyHandle { entity, id };
         self.players_by_wire.insert(id.entity, entity);
+        self.entity_registry
+            .register(id.entity, entity, crate::sim_ecs::CombatActorKind::Player);
         self.players_by_owner.insert(owner, handle);
         self.player_targets_active = true;
         self.scoreboard.register_player(

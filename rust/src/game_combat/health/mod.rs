@@ -323,8 +323,8 @@ impl RoomSimulation {
             // Also resolve live room pets and deployables (barriers, turrets, Ice Wall,
             // Immortality Field) so beams, melee, and AoE `ModifyHealth` can damage them.
             if let HealthEffect::Damage(amount) = effect {
-                let is_pet = self.room_pets.contains_key(&wire);
-                let is_dep = !is_pet && self.room_deployables.contains_key(&wire);
+                let is_pet = self.pet_entities.contains_key(&wire);
+                let is_dep = !is_pet && self.deployable_entities.contains_key(&wire);
                 if is_pet || is_dep {
                     let dealt = self.damage_barrier_or_deployable(
                         wire,
@@ -335,13 +335,11 @@ impl RoomSimulation {
                         now,
                     );
                     let killed = if is_pet {
-                        self.room_pets
-                            .get(&wire)
+                        self.pet(wire)
                             .and_then(|p| p.vitals.as_ref())
                             .is_some_and(|v| v.death().is_some())
                     } else {
-                        self.room_deployables
-                            .get(&wire)
+                        self.deployable(wire)
                             .and_then(|d| d.vitals.as_ref())
                             .is_some_and(|v| v.death().is_some())
                     };

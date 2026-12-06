@@ -153,6 +153,11 @@ impl RoomSimulation {
         // All fallible preparation precedes the identity and wire publication boundary.
         let entity = self.world.spawn(state).id();
         self.by_wire.insert(body, entity);
+        self.entity_registry.register(
+            body,
+            entity,
+            crate::sim_ecs::CombatActorKind::EncounterEnemy,
+        );
         self.next_bot = control + 1;
         self.created.push(created);
         self.combat_active = true;
@@ -217,8 +222,8 @@ impl RoomSimulation {
 
     pub(crate) fn tracks_scene_entity(&self, entity: u32) -> bool {
         self.by_wire.contains_key(&entity)
-            || self.room_pets.contains_key(&entity)
-            || self.room_deployables.contains_key(&entity)
+            || self.pet_entities.contains_key(&entity)
+            || self.deployable_entities.contains_key(&entity)
     }
 
     pub(crate) fn load_bot_target_tags(&mut self, graphs: &crate::script_graph::GraphStore) {
@@ -375,6 +380,11 @@ impl RoomSimulation {
             };
             let entity = self.world.spawn(state).id();
             self.by_wire.insert(new_wire, entity);
+            self.entity_registry.register(
+                new_wire,
+                entity,
+                crate::sim_ecs::CombatActorKind::StockBot,
+            );
             self.created.push(update);
             return true;
         }
@@ -623,6 +633,7 @@ impl RoomSimulation {
         crate::sim_pipeline::CommandFramePipeline::init_world_resources(&mut world);
         let mut next_bot = BOT_ENTITY;
         let mut by_wire = IndexMap::with_capacity(bots.len());
+        let mut entity_registry = crate::sim_ecs::EntityRegistry::new();
         for bot in bots {
             if by_wire.contains_key(&bot.entity) {
                 return Err(CombatError::BotIdInUse(bot.entity));
@@ -632,7 +643,10 @@ impl RoomSimulation {
                     .checked_add(1)
                     .ok_or(CombatError::BotIdsExhausted)?,
             );
-            by_wire.insert(bot.entity, world.spawn(BotState::new(bot, None)).id());
+            let wire = bot.entity;
+            let entity = world.spawn(BotState::new(bot, None)).id();
+            by_wire.insert(wire, entity);
+            entity_registry.register(wire, entity, crate::sim_ecs::CombatActorKind::StockBot);
         }
         Ok(Self {
             world,
@@ -689,8 +703,9 @@ impl RoomSimulation {
             projectile_reports: Default::default(),
             mines: Default::default(),
             witch_staff_links: IndexMap::new(),
-            room_pets: IndexMap::new(),
-            room_deployables: IndexMap::new(),
+            entity_registry,
+            pet_entities: IndexMap::new(),
+            deployable_entities: IndexMap::new(),
             actor_statuses: HashMap::new(),
             status_scripts: IndexMap::new(),
             aura_status_scripts: IndexMap::new(),
@@ -831,8 +846,8 @@ impl RoomSimulation {
         let mut button_edges = Vec::new();
         let has_props = !self.interactive_props.props.is_empty()
             || !self.interactive_props.buttons.is_empty()
-            || !self.room_pets.is_empty()
-            || !self.room_deployables.is_empty();
+            || !self.pet_entities.is_empty()
+            || !self.deployable_entities.is_empty();
         #[cfg(feature = "lua-mods")]
         let has_mods = self.mod_host.is_some();
         #[cfg(not(feature = "lua-mods"))]
@@ -981,7 +996,10 @@ impl RoomSimulation {
             }
             // High-HP autonomous companions (e.g. Ashe's B.O.B. >= 800 HP) contest and
             // capture PvP objectives just like retail Overwatch.
-            for (&wire, pet) in &self.room_pets {
+            for (&wire, &entity) in &self.pet_entities {
+                let Some(pet) = self.world.get::<deployables::RoomPet>(entity) else {
+                    continue;
+                };
                 if pet.attach.is_none()
                     && pet
                         .vitals

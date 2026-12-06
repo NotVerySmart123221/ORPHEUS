@@ -12,7 +12,7 @@ use crate::{
     scene_assets::{JunkensteinGate, SpawnAnchors},
     script_codecs::CodecTable,
     script_graph::GraphStore,
-    script_init::{self, Site, World},
+    script_init::{self, Site},
     script_wire::{Value, Variables},
     world::GAME_MODE_ENTITY,
 };
@@ -216,19 +216,19 @@ pub(crate) struct GateWorld<'a> {
     pub(crate) mode_variables: &'a Variables,
 }
 
-impl World for GateWorld<'_> {
-    fn engine_setting(&self, _site: Site, key: u32) -> crate::script_expr::EngineSetting {
-        crate::body_ruleset::engine_setting(self.graphs, self.mode, key)
-    }
-
-    fn native(&mut self, _site: Site, config: &serde_json::Value) -> Option<Value> {
+impl GateWorld<'_> {
+    pub(in crate::game_combat) fn native(
+        &self,
+        _site: Site,
+        config: &serde_json::Value,
+    ) -> Option<Value> {
         crate::entity_script_host::EntityScriptHost::resolve_mode_entity_native(
             config,
             GAME_MODE_ENTITY,
         )
     }
 
-    fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
+    pub(in crate::game_combat) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
         crate::entity_script_host::EntityScriptHost::resolve_mode_entity_variable(
             entity,
             GAME_MODE_ENTITY,
@@ -237,11 +237,7 @@ impl World for GateWorld<'_> {
         )
     }
 
-    fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
-        None
-    }
-
-    fn send_message(
+    pub(in crate::game_combat) fn send_message(
         &mut self,
         _site: Site,
         target: u32,
@@ -259,7 +255,12 @@ impl World for GateWorld<'_> {
         true
     }
 
-    fn assign_team(&mut self, site: Site, entity: u32, team: i8) -> bool {
+    pub(in crate::game_combat) fn assign_team(
+        &mut self,
+        site: Site,
+        entity: u32,
+        team: i8,
+    ) -> bool {
         if site.entity != self.entity || entity != self.entity {
             return false;
         }
@@ -267,11 +268,19 @@ impl World for GateWorld<'_> {
         true
     }
 
-    fn gate_voice_cue(&self, node: &crate::script_graph::Node) -> Option<u64> {
+    pub(in crate::game_combat) fn gate_voice_cue(
+        &self,
+        node: &crate::script_graph::Node,
+    ) -> Option<u64> {
         crate::pve_encounter::voice::gate_cue(node)
     }
 
-    fn play_gate_voice(&mut self, site: Site, stimulus: u64, attacker: Option<u32>) -> Option<u64> {
+    pub(in crate::game_combat) fn play_gate_voice(
+        &mut self,
+        site: Site,
+        stimulus: u64,
+        attacker: Option<u32>,
+    ) -> Option<u64> {
         use crate::pve_encounter::voice::{VoiceRequest, gate_lines, select_line};
 
         if site.entity != self.entity

@@ -16,7 +16,7 @@ struct StubWorld {
     velocity_ops: Vec<(u32, Vec<VelocityOp>)>,
 }
 
-impl ScriptWorld for StubWorld {
+impl crate::script_init::World for StubWorld {
     fn admits_generic_player_runtime(&self, site: Site) -> bool {
         site.entity == self.owner
     }
@@ -345,12 +345,16 @@ fn late_observers_receive_live_deployables_and_their_retirement() {
     assert_eq!(created[0].entity, pet);
     let deployable = created[1].entity;
     let wires = [pet, deployable];
-    let room_pet = sim.room_pets.get_mut(&pet).unwrap();
-    room_pet.position = case.observed_positions[0];
-    room_pet.yaw = case.observed_yaws[0];
-    let room_deployable = sim.room_deployables.get_mut(&deployable).unwrap();
-    room_deployable.position = case.observed_positions[1];
-    room_deployable.yaw = case.observed_yaws[1];
+    {
+        let mut room_pet = sim.pet_mut(pet).unwrap();
+        room_pet.position = case.observed_positions[0];
+        room_pet.yaw = case.observed_yaws[0];
+    }
+    {
+        let mut room_deployable = sim.deployable_mut(deployable).unwrap();
+        room_deployable.position = case.observed_positions[1];
+        room_deployable.yaw = case.observed_yaws[1];
+    }
     for (index, wire) in wires.into_iter().enumerate() {
         let damage = case.damage_before_join[index];
         assert_eq!(
@@ -688,8 +692,8 @@ fn wrecking_ball_minefield_spawns_fifteen_shootable_mines_and_detonates_after_ar
         };
         sim.spawn_impact_deployable(owner, 0, spawn, pos, 0, 10);
     }
-    assert_eq!(sim.room_deployables.len(), 15);
-    let (&first_mine, first_dep) = sim.room_deployables.iter().next().unwrap();
+    assert_eq!(sim.active_room_deployables(), 15);
+    let (first_mine, first_dep) = sim.iter_deployables().next().unwrap();
     assert_eq!(first_dep.vitals.as_ref().map(Vitals::maximum), Some(50.0));
 
     // Wrecking Ball shooting near his own 50 HP mine must NOT trigger Ashe Dynamite detonation.
@@ -706,10 +710,10 @@ fn wrecking_ball_minefield_spawns_fifteen_shootable_mines_and_detonates_after_ar
         )
         .is_none()
     );
-    assert_eq!(sim.room_deployables.len(), 15);
+    assert_eq!(sim.active_room_deployables(), 15);
 
     // Enemy shots hit the mine hitbox and destroy a 50 HP mine cleanly.
-    let (&shootable_wire, shootable_dep) = sim.room_deployables.iter().nth(1).unwrap();
+    let (shootable_wire, shootable_dep) = sim.iter_deployables().nth(1).unwrap();
     let target_pos = shootable_dep.position;
     let probe = sim.probe_barrier_ray(
         Some(1),
@@ -731,18 +735,18 @@ fn wrecking_ball_minefield_spawns_fifteen_shootable_mines_and_detonates_after_ar
         Duration::from_secs(1),
     );
     sim.advance_deployables(26);
-    assert!(!sim.room_deployables.contains_key(&shootable_wire));
-    assert_eq!(sim.room_deployables.len(), 14);
+    assert!(sim.deployable(shootable_wire).is_none());
+    assert_eq!(sim.active_room_deployables(), 14);
 
     // Before the 1.5s arming delay (`MINE_ARM_TICKS = 94`), enemy at 0.5m does NOT detonate mine 0.
     sim.prepare_spatial_frame(10 + 60).unwrap();
     sim.advance_deployables(10 + 60);
-    assert!(sim.room_deployables.contains_key(&first_mine));
+    assert!(sim.deployable(first_mine).is_some());
 
     // After 1.5s arming (`tick >= 10 + 94`), mine 0 arms and detonates for 130 damage (killing 100 HP bot).
     sim.prepare_spatial_frame(10 + MINE_ARM_TICKS).unwrap();
     sim.advance_deployables(10 + MINE_ARM_TICKS);
-    assert!(!sim.room_deployables.contains_key(&first_mine));
+    assert!(sim.deployable(first_mine).is_none());
     let enemy_entity = sim.by_wire[&enemy_wire];
     let enemy_state = sim
         .world

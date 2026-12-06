@@ -977,7 +977,7 @@ impl RoomSimulation {
             ];
             let step_dist = crate::static_ray::norm(step_delta);
             let barrier_hit = if step_dist > 1e-5
-                && (!self.room_pets.is_empty() || !self.room_deployables.is_empty())
+                && (!self.pet_entities.is_empty() || !self.deployable_entities.is_empty())
             {
                 let dir = step_delta.map(|v| v / step_dist);
                 self.intercept_barrier_ray(

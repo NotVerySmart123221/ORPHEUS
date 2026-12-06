@@ -4,7 +4,7 @@ impl RoomSimulation {
     pub(in crate::game_combat) fn initial_deployable_creates(
         &self,
     ) -> impl Iterator<Item = EntityUpdate> + '_ {
-        let pets = self.room_pets.iter().filter_map(|(&wire, pet)| {
+        let pets = self.iter_pets().filter_map(|(wire, pet)| {
             if pet
                 .vitals
                 .as_ref()
@@ -25,40 +25,36 @@ impl RoomSimulation {
                 pet.create_components,
             )
         });
-        let deployables = self
-            .room_deployables
-            .iter()
-            .filter_map(|(&wire, deployable)| {
-                if deployable
-                    .vitals
-                    .as_ref()
-                    .is_some_and(|vitals| vitals.death().is_some())
-                {
-                    return None;
-                }
-                entity_create_update_ext(
-                    wire,
-                    deployable.team,
-                    0,
-                    deployable.definition,
-                    None,
-                    deployable.position,
-                    deployable.yaw,
-                    None,
-                    deployable.vitals.as_ref(),
-                    deployable.create_components,
-                    deployable.has_pet_owner.then_some(deployable.owner),
-                    deployable.has_projectile_visual,
-                )
-            });
+        let deployables = self.iter_deployables().filter_map(|(wire, deployable)| {
+            if deployable
+                .vitals
+                .as_ref()
+                .is_some_and(|vitals| vitals.death().is_some())
+            {
+                return None;
+            }
+            entity_create_update_ext(
+                wire,
+                deployable.team,
+                0,
+                deployable.definition,
+                None,
+                deployable.position,
+                deployable.yaw,
+                None,
+                deployable.vitals.as_ref(),
+                deployable.create_components,
+                deployable.has_pet_owner.then_some(deployable.owner),
+                deployable.has_projectile_visual,
+            )
+        });
         pets.chain(deployables)
     }
 
     pub(crate) fn published_pet_movements(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
-        self.room_pets
-            .iter()
+        self.iter_pets()
             .filter(|(_, pet)| pet.published_movement && pet.attach.is_none())
-            .map(|(&entity, pet)| EntityUpdate {
+            .map(|(entity, pet)| EntityUpdate {
                 entity,
                 movement: Some(Movement {
                     position: pet.position,
@@ -71,9 +67,8 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub(crate) fn proximity_readout(&self) -> Vec<Json> {
-        self.room_deployables
-            .values()
-            .filter_map(|dep| {
+        self.iter_deployables()
+            .filter_map(|(_, dep)| {
                 let p = dep.proximity.as_ref()?;
                 Some(serde_json::json!({"arm":p.arm_ticks,"health":p.health,
                 "trigger":p.trigger_radius,"damage_radius":p.damage_radius,
@@ -86,7 +81,7 @@ impl RoomSimulation {
     /// A new observer needs the current health and transform even after the spawn tick.
     #[cfg(test)]
     pub(crate) fn deployable_creates(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
-        self.room_deployables.iter().filter_map(|(&entity, dep)| {
+        self.iter_deployables().filter_map(|(entity, dep)| {
             entity_create_update_ext(
                 entity,
                 dep.team,
@@ -107,9 +102,8 @@ impl RoomSimulation {
     pub(crate) fn deployable_baselines(
         &self,
     ) -> impl Iterator<Item = &crate::script_snapshot_wire::StaticSceneBaseline> {
-        self.room_deployables
-            .values()
-            .filter_map(|dep| dep.observer_baseline.as_ref())
+        self.iter_deployables()
+            .filter_map(|(_, dep)| dep.observer_baseline.as_ref())
     }
 
     pub(in crate::game_combat) fn deployable_graphs(&self) -> Option<(Arc<GraphStore>, u64)> {
@@ -137,7 +131,7 @@ impl RoomSimulation {
         local_offset: Option<Vec3>,
         tick: u32,
     ) {
-        if self.room_pets.contains_key(&pet_id) {
+        if self.pet_entities.contains_key(&pet_id) {
             return;
         }
         let graphs_and_mode = self.deployable_graphs();
@@ -199,7 +193,7 @@ impl RoomSimulation {
         } else {
             0
         };
-        self.room_pets.insert(
+        self.insert_pet_entity(
             pet_id,
             RoomPet {
                 owner,
@@ -250,7 +244,7 @@ impl RoomSimulation {
                     pillar_components,
                 ) {
                     let pillar_ecs = self.world.spawn_empty().id();
-                    self.room_pets.insert(
+                    self.insert_pet_entity(
                         pillar_id,
                         RoomPet {
                             owner,
@@ -315,7 +309,7 @@ impl RoomSimulation {
                 None,
                 tick,
             );
-            if let Some(pet) = self.room_pets.get_mut(&id) {
+            if let Some(mut pet) = self.pet_mut(id) {
                 pet.solid_wall = true;
             }
             ids.push(id);
@@ -328,12 +322,11 @@ impl RoomSimulation {
     pub(in crate::game_combat) fn solid_wall_capsules(
         &self,
     ) -> Vec<(u32, crate::contact_cache::CapsulePose)> {
-        self.room_pets
-            .iter()
+        self.iter_pets()
             .filter(|(_, pet)| {
                 pet.solid_wall && pet.vitals.as_ref().is_none_or(|v| v.death().is_none())
             })
-            .map(|(&wire, pet)| {
+            .map(|(wire, pet)| {
                 (
                     wire,
                     crate::contact_cache::CapsulePose {
@@ -347,21 +340,18 @@ impl RoomSimulation {
     }
 
     pub(in crate::game_combat) fn despawn_room_pet(&mut self, pet_id: u32) {
-        if let Some(pet) = self.room_pets.shift_remove(&pet_id) {
-            let _ = self.world.despawn(pet.ecs_entity);
+        if self.remove_pet_entity(pet_id).is_some() {
             Arc::make_mut(&mut self.retired_entity_ids).insert(pet_id);
             self.retired_enemies.push(pet_id);
         }
         // Clean up any flanking sub-pillars linked to this parent pet (e.g. Mei Ice Wall).
         let children: Vec<u32> = self
-            .room_pets
-            .iter()
+            .iter_pets()
             .filter(|(_, p)| p.parent_pet == Some(pet_id))
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id)
             .collect();
         for child_id in children {
-            if let Some(child) = self.room_pets.shift_remove(&child_id) {
-                let _ = self.world.despawn(child.ecs_entity);
+            if self.remove_pet_entity(child_id).is_some() {
                 Arc::make_mut(&mut self.retired_entity_ids).insert(child_id);
                 self.retired_enemies.push(child_id);
             }
@@ -370,23 +360,20 @@ impl RoomSimulation {
 
     pub(in crate::game_combat) fn retire_owner_pets_and_deployables(&mut self, owner: u32) {
         let dead_pets: Vec<u32> = self
-            .room_pets
-            .iter()
+            .iter_pets()
             .filter(|(_, pet)| pet.owner == owner)
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id)
             .collect();
         for pet_id in dead_pets {
             self.despawn_room_pet(pet_id);
         }
         let dead_deployables: Vec<u32> = self
-            .room_deployables
-            .iter()
+            .iter_deployables()
             .filter(|(_, d)| d.owner == owner)
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id)
             .collect();
         for id in dead_deployables {
-            if let Some(dep) = self.room_deployables.shift_remove(&id) {
-                let _ = self.world.despawn(dep.ecs_entity);
+            if self.remove_deployable_entity(id).is_some() {
                 Arc::make_mut(&mut self.retired_entity_ids).insert(id);
                 self.retired_enemies.push(id);
             }
@@ -404,15 +391,13 @@ impl RoomSimulation {
     ) {
         // Bound active deployables per owner by retiring the oldest if needed.
         let owner_ids: Vec<u32> = self
-            .room_deployables
-            .iter()
+            .iter_deployables()
             .filter(|(_, d)| d.owner == owner)
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id)
             .collect();
         if owner_ids.len() >= MAX_DEPLOYABLES_PER_OWNER {
             if let Some(&oldest) = owner_ids.first() {
-                if let Some(dep) = self.room_deployables.shift_remove(&oldest) {
-                    let _ = self.world.despawn(dep.ecs_entity);
+                if self.remove_deployable_entity(oldest).is_some() {
                     self.retired_enemies.push(oldest);
                 }
             }
@@ -504,7 +489,7 @@ impl RoomSimulation {
             SCRIPTLESS_DEPLOYABLE_TICKS
         };
         let ecs_entity = self.world.spawn_empty().id();
-        self.room_deployables.insert(
+        self.insert_deployable_entity(
             entity,
             RoomDeployable {
                 owner,
@@ -534,25 +519,76 @@ impl RoomSimulation {
         old_owner: u32,
         new_owner: u32,
     ) {
-        for pet in self.room_pets.values_mut() {
-            if pet.owner == old_owner {
-                pet.owner = new_owner;
-                if let Some(world) = pet.world.as_mut() {
-                    world.owner = new_owner;
+        let pet_ids: Vec<Entity> = self.pet_entities.values().copied().collect();
+        for entity in pet_ids {
+            if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
+                if pet.owner == old_owner {
+                    pet.owner = new_owner;
+                    if let Some(world) = pet.world.as_mut() {
+                        world.owner = new_owner;
+                    }
                 }
-            }
-            if pet.attach == Some(old_owner) {
-                pet.attach = Some(new_owner);
-            }
-        }
-        for dep in self.room_deployables.values_mut() {
-            if dep.owner == old_owner {
-                dep.owner = new_owner;
-                if let Some(world) = dep.world.as_mut() {
-                    world.owner = new_owner;
+                if pet.attach == Some(old_owner) {
+                    pet.attach = Some(new_owner);
                 }
             }
         }
+        let dep_ids: Vec<Entity> = self.deployable_entities.values().copied().collect();
+        for entity in dep_ids {
+            if let Some(mut dep) = self.world.get_mut::<RoomDeployable>(entity) {
+                if dep.owner == old_owner {
+                    dep.owner = new_owner;
+                    if let Some(world) = dep.world.as_mut() {
+                        world.owner = new_owner;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn barrier_probe_entries(&self) -> Vec<BarrierProbeEntry> {
+        let mut out = Vec::with_capacity(self.pet_entities.len() + self.deployable_entities.len());
+        for (wire, pet) in self.iter_pets() {
+            let Some(vitals) = pet.vitals.as_ref() else {
+                continue;
+            };
+            if vitals.death().is_some() {
+                continue;
+            }
+            out.push(BarrierProbeEntry {
+                wire,
+                is_pet: true,
+                team: pet.team,
+                solid_wall: pet.solid_wall,
+                attached_barrier: pet.attach.is_some() && vitals.maximum() >= 200.0,
+                has_proximity: false,
+                max_health: vitals.maximum(),
+                position: pet.position,
+                yaw: pet.yaw,
+                local_offset: pet.local_offset,
+            });
+        }
+        for (wire, dep) in self.iter_deployables() {
+            let Some(vitals) = dep.vitals.as_ref() else {
+                continue;
+            };
+            if vitals.death().is_some() {
+                continue;
+            }
+            out.push(BarrierProbeEntry {
+                wire,
+                is_pet: false,
+                team: dep.team,
+                solid_wall: false,
+                attached_barrier: false,
+                has_proximity: dep.proximity.is_some(),
+                max_health: vitals.maximum(),
+                position: dep.position,
+                yaw: dep.yaw,
+                local_offset: None,
+            });
+        }
+        out
     }
 
     pub(in crate::game_combat) fn probe_barrier_ray(
@@ -563,20 +599,12 @@ impl RoomSimulation {
         direction: Vec3,
         max_dist: f64,
     ) -> Option<(u32, bool, f64, Vec3)> {
-        Self::probe_barrier_ray_in(
-            &self.room_pets,
-            &self.room_deployables,
-            attacker_team,
-            ffa,
-            origin,
-            direction,
-            max_dist,
-        )
+        let entries = self.barrier_probe_entries();
+        Self::probe_barrier_ray_entries(&entries, attacker_team, ffa, origin, direction, max_dist)
     }
 
-    pub(in crate::game_combat) fn probe_barrier_ray_in(
-        room_pets: &IndexMap<u32, RoomPet>,
-        room_deployables: &IndexMap<u32, RoomDeployable>,
+    pub(in crate::game_combat) fn probe_barrier_ray_entries(
+        entries: &[BarrierProbeEntry],
         attacker_team: Option<u8>,
         ffa: bool,
         origin: Vec3,
@@ -587,30 +615,24 @@ impl RoomSimulation {
             return None;
         }
         let mut best: Option<(u32, bool, f64, Vec3)> = None;
-        for (&wire, pet) in room_pets {
-            let Some(vitals) = pet.vitals.as_ref() else {
-                continue;
-            };
-            if vitals.death().is_some() {
+        for entry in entries {
+            if !entry.solid_wall && !ffa && attacker_team == Some(entry.team) {
                 continue;
             }
-            if !pet.solid_wall && !ffa && attacker_team == Some(pet.team) {
-                continue;
-            }
-            let hit = if pet.attach.is_some() && vitals.maximum() >= 200.0 {
+            let hit = if entry.is_pet && entry.attached_barrier {
                 // Oriented barrier panel in front of the owner (e.g. Reinhardt / Brigitte shields).
-                let yaw = f64::from(pet.yaw) * std::f64::consts::TAU / 65_536.0;
+                let yaw = f64::from(entry.yaw) * std::f64::consts::TAU / 65_536.0;
                 let (sin_y, cos_y) = yaw.sin_cos();
                 let fwd = [sin_y, 0.0, cos_y];
                 let right = [cos_y, 0.0, -sin_y];
-                let offset = pet.local_offset.unwrap_or([0.0, 1.15, 1.1]);
+                let offset = entry.local_offset.unwrap_or([0.0, 1.15, 1.1]);
                 let fwd_dist = offset[2].max(0.85);
                 let center = [
-                    pet.position[0] + right[0] * offset[0] + fwd[0] * fwd_dist,
-                    pet.position[1] + offset[1],
-                    pet.position[2] + right[2] * offset[0] + fwd[2] * fwd_dist,
+                    entry.position[0] + right[0] * offset[0] + fwd[0] * fwd_dist,
+                    entry.position[1] + offset[1],
+                    entry.position[2] + right[2] * offset[0] + fwd[2] * fwd_dist,
                 ];
-                let (half_w, half_h) = if vitals.maximum() >= 800.0 {
+                let (half_w, half_h) = if entry.max_health >= 800.0 {
                     (2.8, 1.65)
                 } else {
                     (0.95, 1.15)
@@ -645,63 +667,64 @@ impl RoomSimulation {
                 } else {
                     None
                 }
-            } else {
-                let (radius, height): (f64, f64) = if vitals.maximum() >= 250.0 {
+            } else if entry.is_pet {
+                let (radius, height): (f64, f64) = if entry.max_health >= 250.0 {
                     (1.9, 2.5)
                 } else {
                     (0.65, 1.4)
                 };
                 let bottom = [
-                    pet.position[0],
-                    pet.position[1] + radius.min(0.6),
-                    pet.position[2],
+                    entry.position[0],
+                    entry.position[1] + radius.min(0.6),
+                    entry.position[2],
                 ];
-                let top = [pet.position[0], pet.position[1] + height, pet.position[2]];
+                let top = [
+                    entry.position[0],
+                    entry.position[1] + height,
+                    entry.position[2],
+                ];
                 crate::static_ray::capsule_entry_distance(
                     origin, direction, max_dist, bottom, top, radius,
                 )
                 .map(|dist| {
                     let hit_pt = crate::static_ray::along(origin, direction, dist);
-                    let nx = hit_pt[0] - pet.position[0];
-                    let nz = hit_pt[2] - pet.position[2];
+                    let nx = hit_pt[0] - entry.position[0];
+                    let nz = hit_pt[2] - entry.position[2];
+                    let nlen = nx.hypot(nz).max(1e-5);
+                    (dist, [nx / nlen, 0.0, nz / nlen])
+                })
+            } else {
+                let (radius, bottom_y, height) = if entry.has_proximity {
+                    (0.28, 0.0, 0.35)
+                } else if entry.max_health >= 250.0 {
+                    (1.6, 0.3, 2.3)
+                } else {
+                    (0.55, 0.3, 1.1)
+                };
+                let bottom = [
+                    entry.position[0],
+                    entry.position[1] + bottom_y,
+                    entry.position[2],
+                ];
+                let top = [
+                    entry.position[0],
+                    entry.position[1] + height,
+                    entry.position[2],
+                ];
+                crate::static_ray::capsule_entry_distance(
+                    origin, direction, max_dist, bottom, top, radius,
+                )
+                .map(|dist| {
+                    let hit_pt = crate::static_ray::along(origin, direction, dist);
+                    let nx = hit_pt[0] - entry.position[0];
+                    let nz = hit_pt[2] - entry.position[2];
                     let nlen = nx.hypot(nz).max(1e-5);
                     (dist, [nx / nlen, 0.0, nz / nlen])
                 })
             };
             if let Some((dist, normal)) = hit {
                 if best.is_none_or(|(_, _, prev, _)| dist < prev) {
-                    best = Some((wire, true, dist, normal));
-                }
-            }
-        }
-        for (&wire, dep) in room_deployables {
-            let Some(vitals) = dep.vitals.as_ref() else {
-                continue;
-            };
-            if vitals.death().is_some() {
-                continue;
-            }
-            if !ffa && attacker_team == Some(dep.team) {
-                continue;
-            }
-            let (radius, bottom_y, height) = if dep.proximity.is_some() {
-                (0.28, 0.0, 0.35)
-            } else if vitals.maximum() >= 250.0 {
-                (1.6, 0.3, 2.3)
-            } else {
-                (0.55, 0.3, 1.1)
-            };
-            let bottom = [dep.position[0], dep.position[1] + bottom_y, dep.position[2]];
-            let top = [dep.position[0], dep.position[1] + height, dep.position[2]];
-            if let Some(dist) = crate::static_ray::capsule_entry_distance(
-                origin, direction, max_dist, bottom, top, radius,
-            ) {
-                if best.is_none_or(|(_, _, prev, _)| dist < prev) {
-                    let hit_pt = crate::static_ray::along(origin, direction, dist);
-                    let nx = hit_pt[0] - dep.position[0];
-                    let nz = hit_pt[2] - dep.position[2];
-                    let nlen = nx.hypot(nz).max(1e-5);
-                    best = Some((wire, false, dist, [nx / nlen, 0.0, nz / nlen]));
+                    best = Some((entry.wire, entry.is_pet, dist, normal));
                 }
             }
         }
@@ -725,8 +748,8 @@ impl RoomSimulation {
             frame: tick,
             killer: source,
         };
-        let health = if is_pet {
-            self.room_pets.get_mut(&wire).and_then(|pet| {
+        let applied = if is_pet {
+            self.pet_mut(wire).and_then(|mut pet| {
                 let owner = pet.owner;
                 let is_barrier = pet.attach.is_some()
                     || pet.solid_wall
@@ -734,34 +757,42 @@ impl RoomSimulation {
                         .vitals
                         .as_ref()
                         .is_some_and(|v| v.maximum() >= 450.0 && pet.ai_fire_cooldown == 0);
-                pet.vitals
-                    .as_mut()
-                    .map(|vitals| (vitals, pet.create_components.1, owner, is_barrier))
+                let wire_vitals = pet.create_components.1;
+                let vitals = pet.vitals.as_mut()?;
+                if vitals.death().is_some() {
+                    return None;
+                }
+                let max_hp = vitals.maximum();
+                let outcome = vitals.damage(damage, death);
+                let health_update = (outcome.dealt > 0.0 || outcome.killed)
+                    .then(|| take_entity_health(wire, vitals, wire_vitals))
+                    .flatten();
+                Some((outcome, max_hp, owner, is_barrier, health_update))
             })
         } else {
-            self.room_deployables.get_mut(&wire).and_then(|dep| {
+            self.deployable_mut(wire).and_then(|mut dep| {
                 let owner = dep.owner;
                 let is_barrier = dep
                     .vitals
                     .as_ref()
                     .is_some_and(|v| v.maximum() >= 450.0 && dep.proximity.is_none());
-                dep.vitals
-                    .as_mut()
-                    .map(|vitals| (vitals, dep.create_components.1, owner, is_barrier))
+                let wire_vitals = dep.create_components.1;
+                let vitals = dep.vitals.as_mut()?;
+                if vitals.death().is_some() {
+                    return None;
+                }
+                let max_hp = vitals.maximum();
+                let outcome = vitals.damage(damage, death);
+                let health_update = (outcome.dealt > 0.0 || outcome.killed)
+                    .then(|| take_entity_health(wire, vitals, wire_vitals))
+                    .flatten();
+                Some((outcome, max_hp, owner, is_barrier, health_update))
             })
         };
-        let Some((vitals, wire_vitals, prop_owner, is_barrier)) = health else {
+        let Some((outcome, max_hp, prop_owner, is_barrier, health_update)) = applied else {
             return 0.0;
         };
-        if vitals.death().is_some() {
-            return 0.0;
-        }
-        let max_hp = vitals.maximum();
-        let outcome = vitals.damage(damage, death);
-        if outcome.dealt > 0.0 || outcome.killed {
-            self.scripted_health
-                .extend(take_entity_health(wire, vitals, wire_vitals));
-        }
+        self.scripted_health.extend(health_update);
         if outcome.dealt > 0.0 && is_barrier && source != prop_owner {
             let now_secs = Self::sim_now_secs(tick);
             if let Some((blocker_owner, _)) = self.resolve_player_owner(prop_owner) {
@@ -819,11 +850,11 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) -> Option<f64> {
-        if self.room_deployables.is_empty() || max_dist <= 0.0 {
+        if self.deployable_entities.is_empty() || max_dist <= 0.0 {
             return None;
         }
         let mut hit: Option<(u32, f64, Vec3)> = None;
-        for (&wire, dep) in &self.room_deployables {
+        for (wire, dep) in self.iter_deployables() {
             // Only owner-shootable unarmored/low-HP throwables (not turrets/lamps with >= 100 HP,
             // and never Wrecking Ball's own Proximity Mines).
             if dep.owner != shooter
@@ -842,8 +873,7 @@ impl RoomSimulation {
             }
         }
         let (wire, dist, center) = hit?;
-        if let Some(dep) = self.room_deployables.shift_remove(&wire) {
-            let _ = self.world.despawn(dep.ecs_entity);
+        if self.remove_deployable_entity(wire).is_some() {
             Arc::make_mut(&mut self.retired_entity_ids).insert(wire);
             self.retired_enemies.push(wire);
         }
@@ -925,14 +955,14 @@ impl RoomSimulation {
             let dz = dep_pos[2] - position[2];
             dx.hypot(dz) <= 6.5 && dy.abs() <= 4.0
         };
-        self.room_deployables.values().any(|dep| {
+        self.iter_deployables().any(|(_, dep)| {
             dep.team == team
                 && dep
                     .vitals
                     .as_ref()
                     .is_some_and(|v| v.death().is_none() && (120.0..=260.0).contains(&v.maximum()))
                 && near(dep.position)
-        }) || self.room_pets.values().any(|pet| {
+        }) || self.iter_pets().any(|(_, pet)| {
             pet.team == team
                 && pet.attach.is_none()
                 && pet
@@ -952,15 +982,13 @@ impl RoomSimulation {
         team: u8,
     ) -> Option<(Vec3, u32)> {
         let pads: Vec<(u32, u64, Vec3, u32)> = self
-            .room_pets
-            .iter()
+            .iter_pets()
             .filter(|(_, p)| p.team == team && p.attach.is_none())
-            .map(|(&w, p)| (w, p.definition, p.position, p.owner))
+            .map(|(w, p)| (w, p.definition, p.position, p.owner))
             .chain(
-                self.room_deployables
-                    .iter()
+                self.iter_deployables()
                     .filter(|(_, d)| d.team == team)
-                    .map(|(&w, d)| (w, d.definition, d.position, d.owner)),
+                    .map(|(w, d)| (w, d.definition, d.position, d.owner)),
             )
             .collect();
         for &(wire, def, pos, owner) in &pads {
@@ -994,30 +1022,42 @@ impl RoomSimulation {
         let frame = self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f));
 
         // Step active room pets (barriers, turrets, walls, teleporters).
-        if !self.room_pets.is_empty() {
+        if !self.pet_entities.is_empty() {
             let mut dead_pets = Vec::new();
             let attached_poses: Vec<(u32, Vec3, i32)> = self
-                .room_pets
-                .iter()
-                .filter_map(|(&id, pet)| {
+                .iter_pets()
+                .filter_map(|(id, pet)| {
                     let parent = pet.attach?;
                     let (pos, angles) = frame.as_deref()?.actor_pose(parent)?;
                     Some((id, pos, angles[0]))
                 })
                 .collect();
             for (id, pos, yaw) in attached_poses {
-                if let Some(pet) = self.room_pets.get_mut(&id) {
+                if let Some(mut pet) = self.pet_mut(id) {
                     pet.position = pos;
                     pet.yaw = yaw;
                 }
             }
-            for (&id, pet) in &mut self.room_pets {
+            let pet_pairs: Vec<(u32, Entity)> =
+                self.pet_entities.iter().map(|(&w, &e)| (w, e)).collect();
+            for (id, entity) in pet_pairs {
+                let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) else {
+                    continue;
+                };
+                let pet = &mut *pet;
                 if let (Some(component), Some(world)) = (pet.component.as_mut(), pet.world.as_mut())
                 {
                     world.tick = tick;
                     world.position = pet.position;
                     world.spatial_frame = frame.clone();
-                    if component.advance_unposed(tick, false, world).is_err() {
+                    if component
+                        .advance_unposed(
+                            tick,
+                            false,
+                            &mut super::super::SceneScriptWorld::deployable(world),
+                        )
+                        .is_err()
+                    {
                         pet.component = None;
                     } else if let Some(shots) = component.take_reported_shots() {
                         if !shots.is_empty() {
@@ -1025,13 +1065,12 @@ impl RoomSimulation {
                         }
                     }
                 }
+                let wire_vitals = pet.create_components.1;
                 if let Some(vitals) = pet.vitals.as_mut() {
-                    self.scripted_health.extend(take_entity_health(
-                        id,
-                        vitals,
-                        pet.create_components.1,
-                    ));
-                    if vitals.death().is_some() {
+                    let health_update = take_entity_health(id, vitals, wire_vitals);
+                    let died = vitals.death().is_some();
+                    self.scripted_health.extend(health_update);
+                    if died {
                         dead_pets.push(id);
                     }
                 }
@@ -1041,30 +1080,46 @@ impl RoomSimulation {
             }
         }
 
-        if self.room_deployables.is_empty() {
+        if self.deployable_entities.is_empty() {
             return;
         }
-        let encoder = self
+        let graphs_and_codecs = self
             .script_graphs
             .as_ref()
-            .map(|(g, _)| g.as_ref())
-            .zip(self.script_codecs.as_deref())
+            .map(|(g, _)| Arc::clone(g))
+            .zip(self.script_codecs.as_ref().map(Arc::clone))
             .or_else(|| {
                 self.stock_bots
                     .as_ref()
-                    .map(|c| (c.graphs.as_ref(), c.codecs.as_ref()))
-            })
-            .map(|(graphs, codecs)| {
-                crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs)
+                    .map(|c| (Arc::clone(&c.graphs), Arc::clone(&c.codecs)))
             });
+        let encoder = graphs_and_codecs.as_ref().map(|(graphs, codecs)| {
+            crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs)
+        });
         let mut expired = Vec::new();
-        for (&id, deployable) in &mut self.room_deployables {
+        let dep_pairs: Vec<(u32, Entity)> = self
+            .deployable_entities
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (id, entity) in dep_pairs {
+            let Some(mut deployable) = self.world.get_mut::<RoomDeployable>(entity) else {
+                continue;
+            };
+            let deployable = &mut *deployable;
             if let (Some(component), Some(world)) =
                 (deployable.component.as_mut(), deployable.world.as_mut())
             {
                 world.tick = tick;
                 world.spatial_frame = frame.clone();
-                if component.advance_unposed(tick, false, world).is_err() {
+                if component
+                    .advance_unposed(
+                        tick,
+                        false,
+                        &mut super::super::SceneScriptWorld::deployable(world),
+                    )
+                    .is_err()
+                {
                     deployable.component = None;
                 } else if let Some(shots) = component.take_reported_shots() {
                     if !shots.is_empty() {
@@ -1087,20 +1142,19 @@ impl RoomSimulation {
                     }
                 }
             }
-            if let Some(vitals) = deployable.vitals.as_mut() {
-                self.scripted_health.extend(take_entity_health(
-                    id,
-                    vitals,
-                    deployable.create_components.1,
-                ));
-            }
-            if deployable.is_expired(tick) {
+            let wire_vitals = deployable.create_components.1;
+            let health_update = deployable
+                .vitals
+                .as_mut()
+                .and_then(|vitals| take_entity_health(id, vitals, wire_vitals));
+            let is_expired = deployable.is_expired(tick);
+            self.scripted_health.extend(health_update);
+            if is_expired {
                 expired.push(id);
             }
         }
         for id in expired {
-            if let Some(dep) = self.room_deployables.shift_remove(&id) {
-                let _ = self.world.despawn(dep.ecs_entity);
+            if self.remove_deployable_entity(id).is_some() {
                 Arc::make_mut(&mut self.retired_entity_ids).insert(id);
                 self.retired_enemies.push(id);
             }

@@ -127,7 +127,7 @@ fn autonomous_pet_movement_remains_separate_from_reliable_health() {
     let pose_tick = spawn_tick + 2;
     room.prepare_spatial_frame(pose_tick).unwrap();
     room.advance_deployables(pose_tick);
-    let position = room.room_pets[&pet].position;
+    let position = room.pet(pet).unwrap().position;
     assert!(position[2] > spawn_position[2], "{position:?}");
     assert!(room.take_scripted_health().is_empty());
     assert_eq!(
@@ -142,7 +142,7 @@ fn autonomous_pet_movement_remains_separate_from_reliable_health() {
         damage
     );
     let [health]: [EntityUpdate; 1] = room.take_scripted_health().try_into().unwrap();
-    let vitals = room.room_pets[&pet].vitals.as_ref().unwrap();
+    let vitals = room.pet(pet).unwrap().vitals.as_ref().unwrap();
     assert_eq!(vitals.total(), max_health - damage);
     assert_eq!(health.entity, pet);
     assert_eq!(
@@ -5354,10 +5354,10 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
         0,
         10,
     );
-    let dep = *room
-        .room_deployables
-        .keys()
-        .find(|&&id| room.room_deployables[&id].owner == old_body)
+    let dep = room
+        .iter_deployables()
+        .find(|(_, d)| d.owner == old_body)
+        .map(|(id, _)| id)
         .unwrap();
 
     let creator_query = json!({
@@ -5368,14 +5368,21 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
     let eval_world = |comp: &mut crate::script_init::Component,
                       world: &mut super::deployables::DeployableWorld| {
         let instance = *comp.snapshot().unwrap().instances.keys().next().unwrap();
-        comp.evaluate_state_config(instance, 0, &creator_query, world)
+        comp.evaluate_state_config(
+            instance,
+            0,
+            &creator_query,
+            &mut super::SceneScriptWorld::deployable(world),
+        )
     };
     let eval_pet = |room: &mut RoomSimulation, id: u32| {
-        let p = room.room_pets.get_mut(&id).unwrap();
+        let mut p = room.pet_mut(id).unwrap();
+        let p = &mut *p;
         eval_world(p.component.as_mut().unwrap(), p.world.as_mut().unwrap())
     };
     let eval_dep = |room: &mut RoomSimulation, id: u32| {
-        let d = room.room_deployables.get_mut(&id).unwrap();
+        let mut d = room.deployable_mut(id).unwrap();
+        let d = &mut *d;
         eval_world(d.component.as_mut().unwrap(), d.world.as_mut().unwrap())
     };
 
@@ -5387,18 +5394,18 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
         room.swap_player_body(make_body(new_body, controller, 1))
             .is_err()
     );
-    assert_eq!(room.room_pets[&pet].owner, old_body);
+    assert_eq!(room.pet(pet).unwrap().owner, old_body);
     assert_eq!(eval_pet(room, pet), Ok(Value::Entity(before_swap_creator)));
 
     room.swap_player_body(make_body(new_body, controller, 2))
         .unwrap();
-    assert_eq!(room.room_pets[&pet].owner, new_body);
-    assert_eq!(room.room_pets[&pet].attach, Some(new_body));
+    assert_eq!(room.pet(pet).unwrap().owner, new_body);
+    assert_eq!(room.pet(pet).unwrap().attach, Some(new_body));
     assert_eq!(eval_pet(room, pet), Ok(Value::Entity(after_swap_creator)));
-    assert_eq!(room.room_deployables[&dep].owner, new_body);
+    assert_eq!(room.deployable(dep).unwrap().owner, new_body);
     assert_eq!(eval_dep(room, dep), Ok(Value::Entity(after_swap_creator)));
 
-    assert_eq!(room.room_pets[&other_pet].owner, other_body);
+    assert_eq!(room.pet(other_pet).unwrap().owner, other_body);
     assert_eq!(eval_pet(room, other_pet), Ok(Value::Entity(other_creator)));
 
     assert_eq!(
@@ -5409,10 +5416,10 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
         })
     );
     assert_eq!(
-        !room.room_pets.contains_key(&pet) && !room.room_deployables.contains_key(&dep),
+        !room.pet_entities.contains_key(&pet) && !room.deployable_entities.contains_key(&dep),
         retired_after_owner_retire
     );
-    assert!(room.room_pets.contains_key(&other_pet));
+    assert!(room.pet_entities.contains_key(&other_pet));
 }
 
 #[test]

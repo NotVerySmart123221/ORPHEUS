@@ -285,7 +285,7 @@ impl RoomSimulation {
             return Ok(None);
         }
         let barrier_probe = if policy.affects_enemies
-            && (!self.room_pets.is_empty() || !self.room_deployables.is_empty())
+            && (!self.pet_entities.is_empty() || !self.deployable_entities.is_empty())
         {
             self.probe_barrier_ray(
                 Some(context.team),
@@ -763,7 +763,12 @@ impl RoomSimulation {
             let check_barriers = !piercing
                 && !mine_handoff
                 && policy.affects_enemies
-                && (!self.room_pets.is_empty() || !self.room_deployables.is_empty());
+                && (!self.pet_entities.is_empty() || !self.deployable_entities.is_empty());
+            let barrier_entries = if check_barriers {
+                self.barrier_probe_entries()
+            } else {
+                Vec::new()
+            };
             let mut hit_barrier: Option<(u32, bool, f64)> = None;
             let (
                 token,
@@ -780,13 +785,10 @@ impl RoomSimulation {
                 piercing_impacts,
                 result,
             ) = {
-                let room_pets = &self.room_pets;
-                let room_deployables = &self.room_deployables;
                 let barrier_probe_fn = |origin: Vec3, direction: Vec3, reach: f64| {
                     if check_barriers {
-                        Self::probe_barrier_ray_in(
-                            room_pets,
-                            room_deployables,
+                        Self::probe_barrier_ray_entries(
+                            &barrier_entries,
                             Some(context.team),
                             ffa,
                             origin,

@@ -29,19 +29,23 @@ fn junkenstein_participant_queries_use_live_room_bodies_and_reject_unknown_filte
     };
     let graphs =
         GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#).unwrap();
-    let world = EncounterWorld {
+    let anchors = SpawnAnchors::default();
+    let gate_variables = Variables::new();
+    let mut result_action = None;
+    let mut screens_complete = false;
+    let world = crate::game_combat::SceneScriptWorld::encounter(EncounterWorld {
         graphs: &graphs,
         mode: crate::game_content::JUNKENSTEIN_REVENGE,
         gate: &gate,
-        anchors: &SpawnAnchors::default(),
-        gate_variables: &Variables::new(),
+        anchors: &anchors,
+        gate_variables: &gate_variables,
         bodies: &mut bodies,
         creator: None,
-        result_action: &mut None,
-        screens_complete: &mut false,
+        result_action: &mut result_action,
+        screens_complete: &mut screens_complete,
         team: 0,
         difficulty: 0,
-    };
+    });
     let site = Site {
         entity: GAME_MODE_ENTITY,
         instance: 1,

@@ -22,20 +22,25 @@ impl RoomSimulation {
         self.skin_resolver = resolver;
     }
 
-    /// Synchronize all 4 combat actor families (`Player`, `StockBot`, `EncounterEnemy`,
-    /// `Deployable`) into unified `bevy_ecs` `CombatActorSummary` components in `self.world`
-    /// and return them via a single ECS query.
+    /// Query all 4 combat actor families (`Player`, `StockBot`, `EncounterEnemy`,
+    /// `Deployable`) directly from their authoritative `bevy_ecs::Component`
+    /// storage in `self.world` with zero temporary mirror entity churn.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn query_ecs_combat_actors(&mut self) -> Vec<crate::sim_ecs::CombatActorSummary> {
+    pub(crate) fn query_ecs_combat_actors(&self) -> Vec<crate::sim_ecs::CombatActorSummary> {
         use crate::sim_ecs::{CombatActorKind, CombatActorSummary};
 
-        let mut snapshots = Vec::new();
+        let mut summaries = Vec::with_capacity(
+            self.players_by_wire.len()
+                + self.by_wire.len()
+                + self.deployable_entities.len()
+                + self.pet_entities.len(),
+        );
         for (&wire, &entity) in &self.players_by_wire {
             if let Some(player) = self.world.get::<PlayerBodyState>(entity) {
                 let (alive, health, max_health) = player.vitals().map_or((true, 0.0, 0.0), |v| {
                     (v.death().is_none(), v.total(), v.maximum())
                 });
-                snapshots.push(CombatActorSummary {
+                summaries.push(CombatActorSummary {
                     wire_entity: wire,
                     kind: CombatActorKind::Player,
                     team: player.team,
@@ -53,7 +58,7 @@ impl RoomSimulation {
                 } else {
                     CombatActorKind::StockBot
                 };
-                snapshots.push(CombatActorSummary {
+                summaries.push(CombatActorSummary {
                     wire_entity: wire,
                     kind,
                     team: state.bot.spawn.team,
@@ -64,11 +69,11 @@ impl RoomSimulation {
                 });
             }
         }
-        for (&wire, dep) in &self.room_deployables {
+        for (wire, dep) in self.iter_deployables() {
             let (alive, health, max_health) = dep.vitals.as_ref().map_or((true, 0.0, 0.0), |v| {
                 (v.death().is_none(), v.total(), v.maximum())
             });
-            snapshots.push(CombatActorSummary {
+            summaries.push(CombatActorSummary {
                 wire_entity: wire,
                 kind: CombatActorKind::Deployable,
                 team: dep.team,
@@ -78,11 +83,11 @@ impl RoomSimulation {
                 max_health,
             });
         }
-        for (&wire, pet) in &self.room_pets {
+        for (wire, pet) in self.iter_pets() {
             let (alive, health, max_health) = pet.vitals.as_ref().map_or((true, 0.0, 0.0), |v| {
                 (v.death().is_none(), v.total(), v.maximum())
             });
-            snapshots.push(CombatActorSummary {
+            summaries.push(CombatActorSummary {
                 wire_entity: wire,
                 kind: CombatActorKind::Deployable,
                 team: pet.team,
@@ -92,22 +97,92 @@ impl RoomSimulation {
                 max_health,
             });
         }
+        summaries
+    }
 
-        // Refresh unified ECS summary entities and read back through a single bevy_ecs Query.
-        let stale: Vec<Entity> = {
-            let mut q = self
-                .world
-                .query_filtered::<Entity, bevy_ecs::query::With<CombatActorSummary>>();
-            q.iter(&self.world).collect()
-        };
-        for entity in stale {
-            let _ = self.world.despawn(entity);
-        }
-        for summary in snapshots {
-            self.world.spawn(summary);
-        }
-        let mut query = self.world.query::<&CombatActorSummary>();
-        query.iter(&self.world).copied().collect()
+    pub(super) fn pet(&self, wire: u32) -> Option<&deployables::RoomPet> {
+        let &entity = self.pet_entities.get(&wire)?;
+        self.world.get::<deployables::RoomPet>(entity)
+    }
+
+    pub(super) fn pet_mut(
+        &mut self,
+        wire: u32,
+    ) -> Option<bevy_ecs::world::Mut<'_, deployables::RoomPet>> {
+        let &entity = self.pet_entities.get(&wire)?;
+        self.world.get_mut::<deployables::RoomPet>(entity)
+    }
+
+    pub(super) fn iter_pets(&self) -> impl Iterator<Item = (u32, &deployables::RoomPet)> + '_ {
+        self.pet_entities.iter().filter_map(|(&wire, &entity)| {
+            Some((wire, self.world.get::<deployables::RoomPet>(entity)?))
+        })
+    }
+
+    pub(super) fn insert_pet_entity(&mut self, wire: u32, pet: deployables::RoomPet) {
+        let entity = pet.ecs_entity;
+        self.world.entity_mut(entity).insert(pet);
+        self.pet_entities.insert(wire, entity);
+        self.entity_registry
+            .register(wire, entity, crate::sim_ecs::CombatActorKind::Deployable);
+    }
+
+    pub(super) fn remove_pet_entity(&mut self, wire: u32) -> Option<deployables::RoomPet> {
+        let entity = self.pet_entities.shift_remove(&wire)?;
+        self.entity_registry.remove(wire);
+        let pet = self
+            .world
+            .get_entity_mut(entity)
+            .ok()
+            .and_then(|mut e| e.take::<deployables::RoomPet>());
+        let _ = self.world.despawn(entity);
+        pet
+    }
+
+    pub(super) fn deployable(&self, wire: u32) -> Option<&deployables::RoomDeployable> {
+        let &entity = self.deployable_entities.get(&wire)?;
+        self.world.get::<deployables::RoomDeployable>(entity)
+    }
+
+    pub(super) fn deployable_mut(
+        &mut self,
+        wire: u32,
+    ) -> Option<bevy_ecs::world::Mut<'_, deployables::RoomDeployable>> {
+        let &entity = self.deployable_entities.get(&wire)?;
+        self.world.get_mut::<deployables::RoomDeployable>(entity)
+    }
+
+    pub(super) fn iter_deployables(
+        &self,
+    ) -> impl Iterator<Item = (u32, &deployables::RoomDeployable)> + '_ {
+        self.deployable_entities
+            .iter()
+            .filter_map(|(&wire, &entity)| {
+                Some((wire, self.world.get::<deployables::RoomDeployable>(entity)?))
+            })
+    }
+
+    pub(super) fn insert_deployable_entity(&mut self, wire: u32, dep: deployables::RoomDeployable) {
+        let entity = dep.ecs_entity;
+        self.world.entity_mut(entity).insert(dep);
+        self.deployable_entities.insert(wire, entity);
+        self.entity_registry
+            .register(wire, entity, crate::sim_ecs::CombatActorKind::Deployable);
+    }
+
+    pub(super) fn remove_deployable_entity(
+        &mut self,
+        wire: u32,
+    ) -> Option<deployables::RoomDeployable> {
+        let entity = self.deployable_entities.shift_remove(&wire)?;
+        self.entity_registry.remove(wire);
+        let dep = self
+            .world
+            .get_entity_mut(entity)
+            .ok()
+            .and_then(|mut e| e.take::<deployables::RoomDeployable>());
+        let _ = self.world.despawn(entity);
+        dep
     }
 
     #[cfg(test)]
@@ -167,10 +242,10 @@ impl RoomSimulation {
     pub(super) fn resolve_player_owner(&self, wire: u32) -> Option<(u32, u32)> {
         let body_wire = if self.players_by_wire.contains_key(&wire) {
             wire
-        } else if let Some(pet) = self.room_pets.get(&wire) {
+        } else if let Some(pet) = self.pet(wire) {
             pet.owner
         } else {
-            self.room_deployables.get(&wire)?.owner
+            self.deployable(wire)?.owner
         };
         let id = self.player_handle_for_wire(body_wire)?;
         let player = self.player_body(id)?;
@@ -732,7 +807,7 @@ impl RoomSimulation {
                 });
             }
         }
-        for (&wire, pet) in &self.room_pets {
+        for (wire, pet) in self.iter_pets() {
             if pet.vitals.as_ref().is_none_or(|v| v.death().is_none()) {
                 script_targets.insert(
                     wire,
@@ -757,7 +832,7 @@ impl RoomSimulation {
                 );
             }
         }
-        for (&wire, dep) in &self.room_deployables {
+        for (wire, dep) in self.iter_deployables() {
             if dep.vitals.as_ref().is_none_or(|v| v.death().is_none()) {
                 script_targets.insert(
                     wire,
