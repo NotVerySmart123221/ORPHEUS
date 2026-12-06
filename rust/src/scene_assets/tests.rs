@@ -255,29 +255,33 @@ fn practice_only_omits_owner_runtime_when_all_owner_content_is_absent() {
         let bundle = json!({"version": 1, "graphs": [], "bodies": bodies, "missing": []});
         let assets = SceneAssets {
             junkenstein_validation: None,
-            environment: EnvironmentCatalog::default(),
-            ability_rules: crate::hero_ability_rules::HeroAbilityRules::default_shared(),
             collision: PathBuf::new(),
-            junkenstein_map_world: PathBuf::new(),
-            last_collision: Mutex::default(),
             trace_contacts: false,
-            mode_props: BTreeMap::new(),
-            graphs: Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap()),
-            codecs: case
-                .codecs
-                .then(|| Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap())),
-            owner_body_factories: Mutex::default(),
-            bots: BotCatalog::default(),
-            movers: Arc::new(MoverCatalog::default()),
-            hurt_volumes: Arc::new(HurtVolumeCatalog::default()),
-            actor_voice: None,
-            anim_timing: None,
-            stats: Arc::new(StatsCatalog::default()),
-            heroes: Arc::clone(&heroes),
-            pools: Arc::new(PoolCatalog::default()),
-            combat_voice: Arc::new(CombatVoiceCatalog::default()),
-            game_params: Arc::default(),
-            skin_resolver: Arc::default(),
+            shared: Arc::new(SharedSceneAssets {
+                environment: EnvironmentCatalog::default(),
+                ability_rules: crate::hero_ability_rules::HeroAbilityRules::default_shared(),
+                junkenstein_map_world: PathBuf::new(),
+                collisions: Mutex::default(),
+                mode_props: BTreeMap::new(),
+                graphs: Arc::new(
+                    GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap(),
+                ),
+                codecs: case
+                    .codecs
+                    .then(|| Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap())),
+                owner_body_factories: Mutex::default(),
+                bots: BotCatalog::default(),
+                movers: Arc::new(MoverCatalog::default()),
+                hurt_volumes: Arc::new(HurtVolumeCatalog::default()),
+                actor_voice: None,
+                anim_timing: None,
+                stats: Arc::new(StatsCatalog::default()),
+                heroes: Arc::clone(&heroes),
+                pools: Arc::new(PoolCatalog::default()),
+                combat_voice: Arc::new(CombatVoiceCatalog::default()),
+                game_params: Arc::default(),
+                skin_resolver: Arc::default(),
+            }),
         };
         let mut scene = PreparedScene::fixture_for_bots(Vec::new());
         scene.initial_board.index = crate::game_stats::GMP_STATS;

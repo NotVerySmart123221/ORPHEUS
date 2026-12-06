@@ -605,8 +605,19 @@ pub(super) fn room_spatial_requirements(value: &Value) -> RoomSpatialRequirement
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct GraphStore(pub(super) Arc<GraphStoreInner>);
+
+impl std::ops::Deref for GraphStore {
+    type Target = GraphStoreInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 #[derive(Debug)]
-pub struct GraphStore {
+pub struct GraphStoreInner {
     pub(super) graphs: BTreeMap<u32, Graph>,
     pub(super) asset_categories: Option<BTreeMap<u64, BTreeSet<(u64, u64)>>>,
     pub(super) asset_textures: Option<BTreeMap<u64, u64>>,

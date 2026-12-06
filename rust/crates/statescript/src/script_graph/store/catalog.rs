@@ -1,9 +1,58 @@
+use std::{
+    path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
+};
+
 use super::*;
+
+#[derive(Clone, Eq, PartialEq)]
+struct GraphStoreCacheKey {
+    canonical: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+const MAX_CACHED_GRAPH_STORES: usize = 4;
+
+fn graph_store_cache() -> &'static Mutex<Vec<(GraphStoreCacheKey, GraphStore)>> {
+    static CACHE: OnceLock<Mutex<Vec<(GraphStoreCacheKey, GraphStore)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 impl GraphStore {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        let cache_key = std::fs::canonicalize(path).ok().and_then(|canonical| {
+            let meta = std::fs::metadata(&canonical).ok()?;
+            Some(GraphStoreCacheKey {
+                canonical,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        });
+        if let Some(key) = &cache_key {
+            let guard = graph_store_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some((_, store)) = guard.iter().find(|(k, _)| k == key) {
+                return Ok(store.clone());
+            }
+        }
         let input = BufReader::new(File::open(path)?);
-        Self::from_gzip(input)
+        let store = Self::from_gzip(input)?;
+        if let Some(key) = cache_key {
+            let mut guard = graph_store_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if !guard.iter().any(|(k, _)| k == &key) {
+                if guard.len() >= MAX_CACHED_GRAPH_STORES {
+                    guard.remove(0);
+                }
+                guard.push((key, store.clone()));
+            }
+        }
+        Ok(store)
     }
 
     pub fn from_gzip(input: impl io::BufRead) -> io::Result<Self> {
@@ -335,7 +384,7 @@ impl GraphStore {
                 },
             );
         }
-        Ok(Self {
+        Ok(Self(Arc::new(GraphStoreInner {
             graphs,
             asset_categories,
             asset_textures,
@@ -366,7 +415,7 @@ impl GraphStore {
             static_ray_profiles,
             enemies: bundle.junkenstein.validate()?,
             missing: bundle.missing,
-        })
+        })))
     }
 
     /// Authored category pairs are keyed by the complete asset and identifier IDs.

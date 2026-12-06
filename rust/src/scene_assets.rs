@@ -5,7 +5,8 @@ use std::{
     fs::{self, File},
     io::{self, BufReader},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
 };
 
 use serde::Deserialize;
@@ -205,19 +206,87 @@ struct MapCollision {
     contacts: Option<Arc<ContactWorld>>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Eq, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(FileStamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct CollisionKey {
     map: u64,
     mode: u64,
     contacts: bool,
 }
 
-pub struct SceneAssets {
-    junkenstein_validation: Option<crate::pve_encounter::validation::JunkensteinValidation>,
-    collision: PathBuf,
+#[derive(Clone, Eq, PartialEq)]
+struct CollisionCacheEntryKey {
+    path: PathBuf,
+    key: CollisionKey,
+    movement: Option<FileStamp>,
+    rays: Option<FileStamp>,
+    keys: Option<FileStamp>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct SceneCacheKey {
+    canonical: PathBuf,
+    stamps: Vec<(&'static str, Option<FileStamp>)>,
+}
+
+const MAX_CACHED_SCENES: usize = 4;
+const MAX_CACHED_COLLISIONS: usize = 16;
+
+type SceneCacheEntries = Vec<(SceneCacheKey, Arc<SharedSceneAssets>)>;
+
+fn scene_assets_cache() -> &'static Mutex<SceneCacheEntries> {
+    static CACHE: OnceLock<Mutex<SceneCacheEntries>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn scene_cache_key(runtime: &Path) -> Option<SceneCacheKey> {
+    const WATCHED: &[&str] = &[
+        "data/game_graphs_174.json.gz",
+        "data/statescript_codecs_174.json",
+        COMBAT_VOICE_CATALOG,
+        "data/game_movers_174.json",
+        "data/collision_props_174.json",
+        MAP_ENVIRONMENT,
+        "data/hero_ability_rules_174.json",
+        crate::runtime::STATUS_SCRIPTS,
+        "data/ai_spawners_174.json",
+        COMBAT_HURT_VOLUMES,
+        ACTOR_VOICE_CATALOG,
+        "data/emote_durations_174.json",
+        "data/emote_aliases_174.json",
+        "data/emote_blend_trees_174.json",
+        "data/emote_scalar_tracks_174.json",
+        "data/greeting_durations_174.json",
+        "data/game_stats_174.json",
+        "data/game_heroes_174.json",
+        "data/game_params_174.json",
+        "data/extracted_items.json",
+    ];
+    let canonical = fs::canonicalize(runtime).ok()?;
+    let stamps = WATCHED
+        .iter()
+        .map(|&rel| (rel, file_stamp(&canonical.join(rel))))
+        .collect();
+    Some(SceneCacheKey { canonical, stamps })
+}
+
+#[doc(hidden)]
+pub struct SharedSceneAssets {
     junkenstein_map_world: PathBuf,
-    last_collision: Mutex<Option<(CollisionKey, MapCollision)>>,
-    trace_contacts: bool,
+    collisions: Mutex<Vec<(CollisionCacheEntryKey, MapCollision)>>,
     mode_props: BTreeMap<u64, BTreeSet<u64>>,
     environment: EnvironmentCatalog,
     ability_rules: Arc<crate::hero_ability_rules::HeroAbilityRules>,
@@ -235,6 +304,21 @@ pub struct SceneAssets {
     pools: Arc<PoolCatalog>,
     game_params: Arc<crate::game_params::GameParamsCatalog>,
     skin_resolver: Arc<crate::skin_resolver::SkinResolver>,
+}
+
+pub struct SceneAssets {
+    junkenstein_validation: Option<crate::pve_encounter::validation::JunkensteinValidation>,
+    collision: PathBuf,
+    trace_contacts: bool,
+    shared: Arc<SharedSceneAssets>,
+}
+
+impl std::ops::Deref for SceneAssets {
+    type Target = SharedSceneAssets;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
 }
 
 mod encounter;
@@ -259,6 +343,20 @@ impl SceneAssets {
 
     pub fn load(runtime: impl AsRef<Path>) -> io::Result<Self> {
         let runtime = runtime.as_ref();
+        let cache_key = scene_cache_key(runtime);
+        if let Some(key) = &cache_key {
+            let guard = scene_assets_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some((_, shared)) = guard.iter().find(|(k, _)| k == key) {
+                return Ok(Self {
+                    junkenstein_validation: None,
+                    collision: runtime.join("collision"),
+                    trace_contacts: false,
+                    shared: Arc::clone(shared),
+                });
+            }
+        }
         let data = runtime.join("data");
         let graphs = Arc::new(GraphStore::load(data.join("game_graphs_174.json.gz"))?);
         let codecs = Some(Arc::new(CodecTable::load(
@@ -269,12 +367,9 @@ impl SceneAssets {
         combat_voice.bind_multikill_exclusions(&graphs);
         let mut movers = MoverCatalog::load(data.join("game_movers_174.json"))?;
         movers.bind_model_eye_heights(&graphs);
-        Ok(Self {
-            collision: runtime.join("collision"),
+        let shared = Arc::new(SharedSceneAssets {
             junkenstein_map_world: runtime.join(JUNKENSTEIN_MAP_WORLD),
-            last_collision: Mutex::new(None),
-            trace_contacts: false,
-            junkenstein_validation: None,
+            collisions: Mutex::new(Vec::new()),
             mode_props: read_mode_props(&data.join("collision_props_174.json"))?,
             environment: EnvironmentCatalog::load(runtime.join(MAP_ENVIRONMENT))?,
             ability_rules: crate::hero_ability_rules::HeroAbilityRules::load_with_status_scripts(
@@ -299,6 +394,23 @@ impl SceneAssets {
             skin_resolver: Arc::new(
                 crate::skin_resolver::SkinResolver::load(&data).unwrap_or_default(),
             ),
+        });
+        if let Some(key) = cache_key {
+            let mut guard = scene_assets_cache()
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if !guard.iter().any(|(k, _)| k == &key) {
+                if guard.len() >= MAX_CACHED_SCENES {
+                    guard.remove(0);
+                }
+                guard.push((key, Arc::clone(&shared)));
+            }
+        }
+        Ok(Self {
+            junkenstein_validation: None,
+            collision: runtime.join("collision"),
+            trace_contacts: false,
+            shared,
         })
     }
 
@@ -760,23 +872,33 @@ impl SceneAssets {
     }
 
     fn map_collision(&self, map: &GameMap, mover_contacts: bool) -> io::Result<MapCollision> {
-        let key = CollisionKey {
-            map: map.map_guid,
-            mode: map.mode_guid,
-            contacts: mover_contacts,
+        let movement_cache = format!("{:04X}.col", map.map_guid as u32);
+        let path = self.collision.join(&movement_cache);
+        let keys_path = path
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("data/collision_keys_174.json"));
+        let entry_key = CollisionCacheEntryKey {
+            path: path.clone(),
+            key: CollisionKey {
+                map: map.map_guid,
+                mode: map.mode_guid,
+                contacts: mover_contacts,
+            },
+            movement: file_stamp(&path),
+            rays: file_stamp(&path.with_extension("rays.col")),
+            keys: keys_path.as_deref().and_then(file_stamp),
         };
-        let mut last = self
-            .last_collision
-            .lock()
-            .map_err(|_| io::Error::other("movement scene cache lock poisoned"))?;
-        if let Some((cached, collision)) = last.as_ref() {
-            if cached == &key {
+        if entry_key.movement.is_some() {
+            let guard = self
+                .collisions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some((_, collision)) = guard.iter().find(|(k, _)| k == &entry_key) {
                 return Ok(collision.clone());
             }
         }
 
-        let movement_cache = format!("{:04X}.col", map.map_guid as u32);
-        let path = self.collision.join(&movement_cache);
         let cache = read_movement_cache(BufReader::new(File::open(&path)?)).map_err(invalid)?;
         for (field, expected) in [("map", map.map_guid), ("chunk", chunk_guid(map.map_guid))] {
             if let Some(value) = cache.header.source.get(field) {
@@ -815,8 +937,18 @@ impl SceneAssets {
             combat_sweeps,
             contacts,
         };
-        // Retain one prepared key. Active rooms hold their own immutable handles.
-        *last = Some((key, collision.clone()));
+        if entry_key.movement.is_some() {
+            let mut guard = self
+                .collisions
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if !guard.iter().any(|(k, _)| k == &entry_key) {
+                if guard.len() >= MAX_CACHED_COLLISIONS {
+                    guard.remove(0);
+                }
+                guard.push((entry_key, collision.clone()));
+            }
+        }
         Ok(collision)
     }
 
