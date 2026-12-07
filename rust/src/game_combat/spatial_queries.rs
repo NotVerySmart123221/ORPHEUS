@@ -20,11 +20,16 @@ impl RoomSimulation {
                 continue;
             };
             let body = &mut enemy.scripts.body;
+            let graphs = body.graph_store();
             if body.snapshot().is_some_and(|snapshot| {
-                snapshot
-                    .instances
-                    .values()
-                    .any(|instance| instance.graph == 0x0cbc)
+                snapshot.instances.values().any(|instance| {
+                    graphs.graph(instance.graph).is_some_and(|g| {
+                        g.entries.iter().filter_map(|&pos| g.node(pos?)).any(|n| {
+                            n.game_message_id()
+                                == Some(crate::pve_encounter::messages::ENCOUNTER_RESULT)
+                        })
+                    })
+                })
             }) {
                 if let Err(error) = body.queue_entity_message_from(
                     crate::world::GAME_MODE_ENTITY,
@@ -157,7 +162,6 @@ impl RoomSimulation {
         damage: f64,
         geometry: Option<crate::game_hitscan::ImpactGeometry>,
     ) -> bool {
-        const ANA_BODY: u64 = 0x0400_0000_0000_1424;
         if damage < 50.0
             || matches!(
                 geometry,
@@ -169,7 +173,7 @@ impl RoomSimulation {
         self.players_by_wire
             .get(&source_wire)
             .and_then(|&e| self.world.get::<PlayerBodyState>(e))
-            .is_some_and(|p| p.body_template == ANA_BODY)
+            .is_some_and(|p| crate::game_heroes::hero_slug(p.hero) == Some("ana"))
     }
 
     pub(super) fn actor_team(&self, wire: u32) -> Option<u8> {

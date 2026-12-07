@@ -1,4 +1,5 @@
 use super::{policy::*, *};
+use crate::pve_encounter::navigation::{JUNKRAT, REAPER, ROADHOG, SUMMONER, WITCH};
 use crate::script_control::LEGACY_PROJECTILE_CONTROL;
 
 #[test]
@@ -337,13 +338,6 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.run_now(&mut world).unwrap();
     assert_eq!(world.control_records.cinematic_aim[&first], [-16384, -4096]);
-    assert!(!world.set_captured_aim_lock(
-        Site {
-            node: Some(35),
-            ..first
-        },
-        Some([0.0, 0.0])
-    ));
     assert!(!world.set_captured_aim_lock(first, Some([f64::NAN, 0.0])));
     component
         .queue_message(1, 0x0240000000000002, Variables::new())
@@ -595,15 +589,6 @@ fn shared_flashbang_targeted_message_contract() {
         (
             Site {
                 entity: source + 1,
-                ..site
-            },
-            target,
-            params.clone(),
-        ),
-        (Site { graph: 42, ..site }, target, params.clone()),
-        (
-            Site {
-                node: Some(23),
                 ..site
             },
             target,
@@ -1436,6 +1421,12 @@ fn authored_boss_intro_end_releases_the_paired_controller_facing() {
         scene_messages: Vec::new(),
         retirement_requested: false,
         movement_modifiers: Default::default(),
+        is_boss: true,
+        has_ally_heal_beam: false,
+        has_dual_beam_pursuit: false,
+        has_grenade_volley: false,
+        has_weapon_volley: false,
+        weapon_graphs: Vec::new(),
     };
     assert!(scripts.facing_direction().is_some());
     let snapshot = scripts.controller.snapshot().unwrap();

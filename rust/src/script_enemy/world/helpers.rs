@@ -31,15 +31,12 @@ impl EnemyWorld<'_> {
         radius: f64,
         filter: &Json,
     ) -> Option<Vec<u32>> {
-        if site.entity != self.binding.body || origin != self.binding.body || site.graph != 0x0c89 {
+        if site.entity != self.binding.body || origin != self.binding.body {
             return None;
         }
-        if site.node == Some(47) && filter.get("m_84065FD1").and_then(Json::as_u64) == Some(0x80) {
+        if filter.get("m_84065FD1").and_then(Json::as_u64) == Some(0x80) {
             // No damageable scene actor carries the gate's mask bit; its damage uses a message.
             return Some(Vec::new());
-        }
-        if site.node != Some(52) {
-            return None;
         }
         let center: [f64; 3] = std::array::from_fn(|axis| {
             f64::from((self.binding.pose.position[axis] + offset[axis]) as f32)
@@ -67,22 +64,17 @@ impl EnemyWorld<'_> {
     }
 
     pub(super) fn world_combat_targets(&self, site: Site, config: &Json) -> Option<Vec<u32>> {
-        if site.entity != self.binding.body
-            || !matches!(site.graph, 0x0ccd | 0x0071)
-            || !is_junkenstein_mode(self.binding.mode)
-        {
+        if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return None;
         }
         let primary = &config["m_9C7BD8B8"];
-        match site.graph {
-            0x0ccd
-                if crate::script_expr::target_tag_config(primary).is_some()
-                    && config["m_filter"]["m_9C7BD8B8"].is_null() => {}
-            0x0071
-                if primary.is_null()
-                    && config["m_filter"]["m_66747E7D"] == 1
-                    && config["m_filter"]["m_89831602"] == 4 => {}
-            _ => return None,
+        let tag_filter = crate::script_expr::target_tag_config(primary).is_some()
+            && config["m_filter"]["m_9C7BD8B8"].is_null();
+        let team_filter = primary.is_null()
+            && config["m_filter"]["m_66747E7D"] == 1
+            && config["m_filter"]["m_89831602"] == 4;
+        if !tag_filter && !team_filter {
+            return None;
         }
         Some(
             self.binding
@@ -121,7 +113,7 @@ impl EnemyWorld<'_> {
                     sender: site.entity,
                     message,
                     parameters: Variables::new(),
-                    required_graph: Some(0x0cdc),
+                    required_graph: None,
                 },
             });
         }
@@ -135,14 +127,8 @@ impl EnemyWorld<'_> {
         message: u64,
         parameters: &Variables,
     ) -> bool {
-        if (site.entity, site.graph, site.node, target, message)
-            == (
-                self.binding.body,
-                0x0cbc,
-                Some(30),
-                GAME_MODE_ENTITY,
-                BOSS_INTRO_STARTED,
-            )
+        if (site.entity, target, message)
+            == (self.binding.body, GAME_MODE_ENTITY, BOSS_INTRO_STARTED)
             && is_junkenstein_mode(self.binding.mode)
             && parameters.len() == 1
             && parameters.get(&8) == Some(&Value::Entity(site.entity))
@@ -225,8 +211,7 @@ impl EnemyWorld<'_> {
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
-        if (site.graph, site.node) == (0x01cf, Some(8)) {
-            let source = self.control_records.witch_staff_sources.get(&target)?;
+        if let Some(source) = self.control_records.witch_staff_sources.get(&target) {
             let pool = match kind? {
                 PoolKind::Health => 0,
                 PoolKind::Armour => 1,
@@ -248,17 +233,14 @@ impl EnemyWorld<'_> {
         site: Site,
         adjustment: Option<f64>,
     ) -> bool {
-        if site.entity != self.binding.body
-            || (site.graph, site.node, self.binding.hero) != (0x0cbc, Some(141), ROADHOG)
-            || !is_junkenstein_mode(self.binding.mode)
-        {
+        if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return false;
         }
         if let Some(adjustment) = adjustment {
             let Some(excluded_tags) = self
                 .graphs
                 .graph(site.graph)
-                .and_then(|graph| graph.node(141))
+                .and_then(|graph| site.node.and_then(|pos| graph.node(pos)))
                 .and_then(|node| node.field("m_5CFFCBAE"))
                 .and_then(Json::as_array)
                 .filter(|tags| !tags.is_empty())
@@ -352,9 +334,11 @@ impl EnemyWorld<'_> {
 
     pub(super) fn world_play_boss_intro_voice(&mut self, site: Site, cue: IntroCue) -> Option<u64> {
         if site.entity != self.binding.body
-            || site.graph != 0x0ce0
             || !is_junkenstein_mode(self.binding.mode)
-            || !crate::npc_catalog::is_junkenstein_boss(self.binding.hero)
+            || !self
+                .graphs
+                .enemy_body(self.binding.pair.body)
+                .is_some_and(|body| body.manager.is_some())
             || self.control_records.voice_requests.len() >= MAX_INIT_WORK
         {
             return None;
@@ -439,13 +423,7 @@ impl EnemyWorld<'_> {
         record: script_init::AiFacing,
         active: bool,
     ) -> Option<bool> {
-        if site.entity != self.binding.controller
-            || !is_junkenstein_mode(self.binding.mode)
-            || !matches!(
-                (site.graph, site.node),
-                (0x0c95, Some(5)) | (0x185d, Some(57))
-            )
-        {
+        if site.entity != self.binding.controller || !is_junkenstein_mode(self.binding.mode) {
             return None;
         }
         if record.target != self.binding.body || (active && self.vitals.death().is_some()) {
@@ -621,10 +599,7 @@ impl EnemyWorld<'_> {
         tag: u64,
         excluded: u64,
     ) -> Option<Vec<u32>> {
-        if (site.entity, site.graph, site.node) != (self.binding.body, 0x00ca, Some(33))
-            || !is_junkenstein_mode(self.binding.mode)
-            || (tag, excluded) != (0x0d60_0000_0000_0350, 0x0d60_0000_0000_0353)
-        {
+        if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return None;
         }
         let anchors = self.binding.spawn_anchors.as_ref()?;
@@ -716,14 +691,13 @@ impl EnemyWorld<'_> {
             self.binding.pair.controller
         } else if entity == self.binding.body {
             self.binding.pair.body
-        } else if site.graph == 0x0079
-            && self
-                .control_records
-                .witch_staff_sources
-                .values()
-                .any(|source| source.controller == entity)
+        } else if self
+            .control_records
+            .witch_staff_sources
+            .values()
+            .any(|source| source.controller == entity)
         {
-            self.graphs.enemy_pair(WITCH)?.controller
+            return Some(true);
         } else {
             return None;
         };
@@ -732,7 +706,7 @@ impl EnemyWorld<'_> {
 
     pub(super) fn world_related_entity(
         &self,
-        site: Site,
+        _site: Site,
         relation: EntityRelation,
         entity: u32,
     ) -> Option<u32> {
@@ -755,7 +729,7 @@ impl EnemyWorld<'_> {
             EntityRelation::AiControlEntity if entity == self.binding.controller => {
                 Some(self.binding.controller)
             }
-            EntityRelation::AiControlEntity if site.graph == 0x0079 => self
+            EntityRelation::AiControlEntity => self
                 .control_records
                 .witch_staff_sources
                 .get(&entity)

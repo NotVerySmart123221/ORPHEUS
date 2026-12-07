@@ -8,17 +8,6 @@ use std::{
     path::Path,
 };
 
-pub(crate) fn is_junkenstein_boss(hero: u64) -> bool {
-    matches!(
-        hero,
-        0x02e0_0000_0000_0002
-            | 0x02e0_0000_0000_0004
-            | 0x02e0_0000_0000_0016
-            | 0x02e0_0000_0000_0040
-            | 0x02e0_0000_0000_0065
-    )
-}
-
 /// Use the encounter body rather than a playable hero's cached pool values.
 pub(crate) fn encounter_definition(
     catalog: Option<&NpcCatalog>,
@@ -40,9 +29,6 @@ pub(crate) fn encounter_definition(
             return Err(invalid("NPC definition differs from authored enemy body"));
         }
         return Ok(definition.clone());
-    }
-    if !is_junkenstein_boss(hero) {
-        return Err(invalid("missing prepared NPC definition"));
     }
     let hero_data = heroes
         .get(hero)
@@ -153,6 +139,10 @@ impl NpcCatalog {
 
     pub fn get(&self, hero: u64) -> Option<&NpcDefinition> {
         self.definitions.get(&hero)
+    }
+
+    pub fn heroes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.definitions.keys().copied()
     }
 }
 

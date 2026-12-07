@@ -1025,10 +1025,10 @@ impl RoomSimulation {
             .checked_states()?
             .into_iter()
             .filter_map(|state| {
-                if !crate::npc_catalog::is_junkenstein_boss(state.bot.spawn.hero) {
-                    return None;
-                }
-                let enemy = state.enemy.as_ref().filter(|enemy| enemy.fault.is_none())?;
+                let enemy = state
+                    .enemy
+                    .as_ref()
+                    .filter(|enemy| enemy.fault.is_none() && enemy.scripts.is_boss())?;
                 let forward = crate::game_hitscan::aim_direction(&Command {
                     yaw: enemy.binding.pose.yaw,
                     pitch: 0,

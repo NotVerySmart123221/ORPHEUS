@@ -418,6 +418,29 @@ impl<'a> SnapshotEncoder<'a> {
         Ok(links)
     }
 
+    pub(crate) fn is_mission_notification_graph(graph: &Graph) -> bool {
+        graph
+            .nodes
+            .iter()
+            .any(|n| n.class == "STUStatescriptStateUXPresenter")
+            && [6751, 8439]
+                .into_iter()
+                .all(|v| graph.sync_vars.iter().any(|s| s.0 == Some(v) && s.1 == 1))
+    }
+
+    pub(crate) fn is_post_match_screen_manager(graph: &Graph) -> bool {
+        graph.nodes.iter().any(|n| n.class == "STU_1470EF32")
+            && graph.nodes.iter().any(|n| n.class == "STU_CBE8BDAA")
+    }
+
+    fn seeds_post_match_winner(graph: &Graph) -> bool {
+        graph.nodes.iter().any(|n| {
+            n.client_only
+                && n.class == "STUStatescriptStateGameMessageEntry"
+                && n.game_message_id() == Some(crate::pve_encounter::messages::POST_MATCH_PHASE)
+        })
+    }
+
     /// Project the already-mounted mission notification graph without pulling
     /// server spawners or unrelated entity variables into its observer stream.
     /// Its authored entity sync slots supply difficulty, gate and timer inputs
@@ -428,8 +451,11 @@ impl<'a> SnapshotEncoder<'a> {
     ) -> Result<Option<ProjectedSnapshot>, SnapshotError> {
         let Some((&id, _)) = snapshot.instances.iter().find(|(_, instance)| {
             !instance.is_server_only()
-                && instance.graph == 0x1188
-                && instance.parent == Some((2, 68))
+                && instance.parent.is_some()
+                && self
+                    .graphs
+                    .graph(instance.graph)
+                    .is_some_and(Self::is_mission_notification_graph)
         }) else {
             return Ok(None);
         };
@@ -443,10 +469,11 @@ impl<'a> SnapshotEncoder<'a> {
     ) -> Result<Option<ProjectedSnapshot>, SnapshotError> {
         let Some((&manager, screen_manager)) = snapshot.instances.iter().find(|(_, instance)| {
             !instance.is_server_only()
-                && instance.graph == 0x180a
-                && instance.parent.is_some_and(|(parent, raw)| {
-                    raw == 45 && snapshot.instances[&parent].graph == 0x0cbb
-                })
+                && instance.parent.is_some()
+                && self
+                    .graphs
+                    .graph(instance.graph)
+                    .is_some_and(Self::is_post_match_screen_manager)
         }) else {
             return Ok(None);
         };
@@ -539,7 +566,7 @@ impl<'a> SnapshotEncoder<'a> {
                     variables.values.insert(key, value.clone());
                 }
             }
-            if graph.index == 0x027f {
+            if Self::seeds_post_match_winner(graph) {
                 if let Some(winner) = screen_manager.variables.get(&7525) {
                     // The banner starts its client-only 0695 listener after the
                     // phase handoff. Seed the same resolved parameter at creation.

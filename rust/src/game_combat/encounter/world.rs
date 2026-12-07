@@ -50,7 +50,7 @@ impl EncounterWorld<'_> {
     ) -> Option<u64> {
         use crate::pve_encounter::voice::{VICTORY_CUE, VoiceRequest, victory_line};
 
-        if (site.entity, site.graph, site.node) != (GAME_MODE_ENTITY, 0x0c8c, Some(221)) {
+        if site.entity != GAME_MODE_ENTITY {
             return None;
         }
         let hero = match *actor {
@@ -69,9 +69,7 @@ impl EncounterWorld<'_> {
     }
 
     pub(in crate::game_combat) fn queue_mode_action(&mut self, site: Site) -> bool {
-        if (site.entity, site.instance, site.graph)
-            != (GAME_MODE_ENTITY, ENCOUNTER_INSTANCE, 0x0c8c)
-        {
+        if (site.entity, site.instance) != (GAME_MODE_ENTITY, ENCOUNTER_INSTANCE) {
             return false;
         }
         self.result_action.get_or_insert(site);
@@ -109,17 +107,14 @@ impl EncounterWorld<'_> {
             return self.bodies.queue_defender_message(request);
         }
 
-        if (site.entity, site.graph, site.node, message)
-            == (GAME_MODE_ENTITY, 0x180a, Some(28), POST_MATCH_COMPLETE)
+        if (site.entity, message) == (GAME_MODE_ENTITY, POST_MATCH_COMPLETE)
             && parameters.is_empty()
         {
             *self.screens_complete = true;
             return true;
         }
 
-        if (site.entity, site.graph, site.node, message)
-            == (GAME_MODE_ENTITY, 0x0c8c, Some(84), ENCOUNTER_RESULT)
-        {
+        if (site.entity, message) == (GAME_MODE_ENTITY, ENCOUNTER_RESULT) {
             if parameters.len() != 4
                 || ![0x3ae, 0x3ad, 0x3b4, 0x3b5]
                     .into_iter()
@@ -172,14 +167,7 @@ impl EncounterWorld<'_> {
         relation: EntityRelation,
         entity: u32,
     ) -> Option<u32> {
-        if (site.entity, site.graph, site.node, relation)
-            != (
-                GAME_MODE_ENTITY,
-                0x0cba,
-                Some(9),
-                EntityRelation::CurrentPossessor,
-            )
-        {
+        if (site.entity, relation) != (GAME_MODE_ENTITY, EntityRelation::CurrentPossessor) {
             return None;
         }
         self.bodies.encounter_possessor(entity)
@@ -281,15 +269,7 @@ impl EncounterWorld<'_> {
         entity: u32,
         tag: u64,
     ) -> Option<bool> {
-        if site.entity != GAME_MODE_ENTITY
-            || !matches!(
-                (site.graph, site.node, tag),
-                (0x0c8c, Some(59), 0x0d60_0000_0000_011e)
-                    | (0x0c8c, Some(61), 0x0d60_0000_0000_00f6)
-                    | (0x0c8c, Some(58), 0x0d60_0000_0000_0120)
-                    | (0x0c8c, Some(57), 0x0d60_0000_0000_00fa)
-            )
-        {
+        if site.entity != GAME_MODE_ENTITY {
             return None;
         }
         self.bodies.encounter_body_has_target_tag(entity, tag)
@@ -301,8 +281,11 @@ impl EncounterWorld<'_> {
         filter: &serde_json::Value,
     ) -> Option<Vec<u32>> {
         let filter = filter.as_object()?;
-        let player_query = (site.graph, site.node) == (0x0c8c, Some(231));
-        let enemy_query = (site.graph, site.node) == (0x0cba, Some(56));
+        let player_query = filter.get("m_84065FD1").and_then(serde_json::Value::as_u64)
+            == Some(0x40000)
+            && filter.get("m_1E14CCA8").and_then(serde_json::Value::as_u64) == Some(0x800000);
+        let enemy_query = filter.get("m_84065FD1").and_then(serde_json::Value::as_u64) == Some(1)
+            && filter.get("m_1E14CCA8").and_then(serde_json::Value::as_u64) == Some(0x1000000);
         let masks = [
             ("m_84065FD1", if player_query { 0x40000 } else { 1 }),
             (
@@ -366,14 +349,10 @@ impl EncounterWorld<'_> {
         if native_shape(config, "STU_A3DEF368", None) {
             return Some(Value::Entity(GAME_MODE_ENTITY));
         }
-        if site.entity == GAME_MODE_ENTITY
-            && site.graph == 0x180a
-            && native_shape(config, "STU_DAAE1875", None)
-        {
+        if site.entity == GAME_MODE_ENTITY && native_shape(config, "STU_DAAE1875", None) {
             return Some(Value::Entity(0));
         }
         if site.entity == GAME_MODE_ENTITY
-            && site.graph == 0x0cc0
             && config["$"] == "STU_B3E67A36"
             && crate::script_expr::native_fields(
                 config,
@@ -384,29 +363,19 @@ impl EncounterWorld<'_> {
                 .all(|key| config[key].is_null())
         {
             let tag = crate::script_expr::target_tag_config(&config["m_B486603E"])?;
-            if matches!(
-                tag,
-                0x0d60_0000_0000_00fa
-                    | 0x0d60_0000_0000_00ff
-                    | 0x0d60_0000_0000_011e
-                    | 0x0d60_0000_0000_0120
-            ) {
-                let entity = self.anchors.targets(tag)?.first().copied().or_else(|| {
-                    self.bodies
-                        .bodies()
-                        .ok()?
-                        .map(|bot| bot.entity)
-                        .find(|&body| {
-                            self.bodies.encounter_body_has_target_tag(body, tag) == Some(true)
-                        })
-                });
-                return Some(Value::Entity(entity.unwrap_or(0)));
-            }
+            let entity = self.anchors.targets(tag)?.first().copied().or_else(|| {
+                self.bodies
+                    .bodies()
+                    .ok()?
+                    .map(|bot| bot.entity)
+                    .find(|&body| {
+                        self.bodies.encounter_body_has_target_tag(body, tag) == Some(true)
+                    })
+            });
+            return Some(Value::Entity(entity.unwrap_or(0)));
         }
         // Bind the queue input at the original difficulty assignment.
         (site.entity == GAME_MODE_ENTITY
-            && site.graph == 0x0c8c
-            && site.node == Some(263)
             && native_shape(config, "STU_7BD2CA19", Some("m_resourceKey"))
             && config
                 .get("m_resourceKey")

@@ -785,7 +785,6 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             return Vec::new();
         };
         let [x, y, z] = mover.pose().position;
-        let hero = self.world.hero;
         let origin = [
             x,
             y + mover.eye_height() + f64::from(mover.spring_offset()),
@@ -796,7 +795,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         let mut pose = |report: ReportedShot| -> Option<()> {
             let shot = report.event;
             let node = self.component.shot_node(&shot)?;
-            let flashbang = LEGACY_PROJECTILE_CONTROL.matches_shot(hero, shot.graph, node.pos);
+            let flashbang =
+                LEGACY_PROJECTILE_CONTROL.matches_shot(&self.world.graphs, shot.graph, node.pos);
             let stun_duration = flashbang
                 .then(|| {
                     LEGACY_PROJECTILE_CONTROL

@@ -25,12 +25,6 @@ use crate::{
     static_ray::{along, capsule_entry_distance, norm},
 };
 
-pub(crate) const REAPER: u64 = 0x02e0_0000_0000_0002;
-pub(crate) const WITCH: u64 = 0x02e0_0000_0000_0004;
-pub(crate) const SUMMONER: u64 = 0x02e0_0000_0000_0016;
-pub(crate) const ROADHOG: u64 = 0x02e0_0000_0000_0040;
-pub(crate) const JUNKRAT: u64 = 0x02e0_0000_0000_0065;
-
 #[derive(Deserialize)]
 struct RawBalconyExit {
     hero: String,
@@ -96,7 +90,7 @@ fn npc_profiles() -> &'static NpcCombatProfiles {
                 ))
             })
             .expect("valid npc_combat_profiles_174.json");
-        let balcony_hero = parse_guid(&raw.balcony_exit.hero).unwrap_or(REAPER);
+        let balcony_hero = parse_guid(&raw.balcony_exit.hero).unwrap_or(0);
         let profiles = raw
             .profiles
             .into_iter()
@@ -114,18 +108,23 @@ fn npc_profiles() -> &'static NpcCombatProfiles {
     })
 }
 
-#[cfg(test)]
-pub(crate) fn balcony_anchor_position() -> [f64; 3] {
-    npc_profiles().balcony_exit.position
-}
-
 fn npc_nav_profile(hero: u64) -> Option<NpcNavProfile> {
     npc_profiles().profiles.get(&hero).copied()
 }
 
+pub(crate) fn is_pursuit_boss(hero: u64) -> bool {
+    npc_nav_profile(hero).is_some_and(|p| p.firing_range.is_some() || p.uses_grenade_arc)
+}
+
+pub(crate) fn uses_grenade_arc(hero: u64) -> bool {
+    npc_nav_profile(hero).is_some_and(|p| p.uses_grenade_arc)
+}
+
+pub(crate) fn is_contact_detonator(hero: u64) -> bool {
+    npc_nav_profile(hero).is_some_and(|p| p.gate_reach.is_some_and(|r| r >= 5.0))
+}
+
 const REPLAN_TICKS: u32 = 30;
-pub(crate) const SHOCK_TIRE: u64 = 0x02e0_0000_0000_0176;
-pub(crate) const ZOMBARDIER: u64 = 0x02e0_0000_0000_0177;
 const SEARCH_POP_BUDGET: usize = 16;
 const MAX_VISITED: usize = 2048;
 const GRID_LIMIT: i32 = 32;
@@ -408,13 +407,14 @@ pub(crate) struct GrenadeArc {
 impl GrenadeArc {
     pub(crate) fn aim(
         self,
+        hero: u64,
         from: Point,
         target: TargetPose,
         clear: &impl Fn(Point, Point, f64) -> bool,
     ) -> Option<Point> {
         let origin = [
             from[0],
-            from[1] + crate::game_combat::eye_height(JUNKRAT, false),
+            from[1] + crate::game_combat::eye_height(hero, false),
             from[2],
         ];
         let [bottom, top] = target.segment();
@@ -545,8 +545,9 @@ impl BossPursuit {
                     .filter(|&direction| clear(eye, direction, reach))
             })
         };
+        let hero = bot.spawn.hero;
         let firing_solution = |from, target: TargetPose| match arc {
-            Some(arc) => arc.aim(from, target, &clear),
+            Some(arc) => arc.aim(hero, from, target, &clear),
             None => visible(from, target.feet),
         };
         for &(range, enemy) in enemies
@@ -757,4 +758,24 @@ impl GateApproach {
         }
         false
     }
+}
+
+#[cfg(test)]
+pub(crate) const REAPER: u64 = 0x02e0_0000_0000_0002;
+#[cfg(test)]
+pub(crate) const WITCH: u64 = 0x02e0_0000_0000_0004;
+#[cfg(test)]
+pub(crate) const SUMMONER: u64 = 0x02e0_0000_0000_0016;
+#[cfg(test)]
+pub(crate) const ROADHOG: u64 = 0x02e0_0000_0000_0040;
+#[cfg(test)]
+pub(crate) const JUNKRAT: u64 = 0x02e0_0000_0000_0065;
+#[cfg(test)]
+pub(crate) const SHOCK_TIRE: u64 = 0x02e0_0000_0000_0176;
+#[cfg(test)]
+pub(crate) const ZOMBARDIER: u64 = 0x02e0_0000_0000_0177;
+
+#[cfg(test)]
+pub(crate) fn balcony_anchor_position() -> [f64; 3] {
+    npc_profiles().balcony_exit.position
 }

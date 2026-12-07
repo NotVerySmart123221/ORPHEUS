@@ -9,10 +9,7 @@ use crate::{
     game_bots::Bot,
     game_hitscan::TargetHistory,
     mover::VelocityChange,
-    pve_encounter::navigation::{
-        BossPursuit, BossTarget, GateApproach, JUNKRAT, REAPER, ROADHOG, ReaperExit, SUMMONER,
-        WITCH,
-    },
+    pve_encounter::navigation::{BossPursuit, BossTarget, GateApproach, ReaperExit},
     scene_assets::BotQueries,
     static_ray::norm,
     vitals::Vitals,
@@ -103,8 +100,10 @@ impl EnemyState {
             .filter(|&(distance, _, reach)| distance <= reach)
             .and_then(|(distance, target, _)| {
                 let [x, y, z] = bot.position;
-                let direction =
-                    queries.visible_aim([x, y + eye_height(WITCH, false), z], target.pose)?;
+                let direction = queries.visible_aim(
+                    [x, y + eye_height(self.binding.hero, false), z],
+                    target.pose,
+                )?;
                 Some((distance, direction))
             });
         if let Some(pursuit) = self.boss_pursuit.as_mut() {
@@ -171,7 +170,12 @@ impl EnemyState {
             };
             let [x, y, z] = bot.position;
             let aim = (distance <= reach)
-                .then(|| queries.visible_aim([x, y + eye_height(SUMMONER, false), z], target.pose))
+                .then(|| {
+                    queries.visible_aim(
+                        [x, y + eye_height(self.binding.hero, false), z],
+                        target.pose,
+                    )
+                })
                 .flatten();
             if let Some(aim) = aim {
                 pursuit.stop(bot, tick);
@@ -189,7 +193,7 @@ impl EnemyState {
                             ..Command::default()
                         });
                         beam_rays = queries.summoner_beam_contacts(
-                            [x, y + eye_height(SUMMONER, false), z],
+                            [x, y + eye_height(self.binding.hero, false), z],
                             forward,
                             reach,
                             targets,
@@ -238,12 +242,16 @@ impl EnemyState {
                         .then_with(|| first.entity.cmp(&second.entity))
                 });
                 enemies.into_iter().find_map(|(_, target)| {
-                    let direction =
-                        arc.aim(bot.position, target.pose, &|origin, direction, length| {
+                    let direction = arc.aim(
+                        self.binding.hero,
+                        bot.position,
+                        target.pose,
+                        &|origin, direction, length| {
                             queries
                                 .hitscan_wall(origin, direction, length)
                                 .is_ok_and(|wall| wall.is_none())
-                        })?;
+                        },
+                    )?;
                     bot.apply_objective_aim(direction, tick);
                     Some(BossTarget {
                         entity: target.entity,
@@ -290,7 +298,7 @@ impl EnemyState {
         paused: bool,
         defenders: &[crate::script_enemy::EnemyTarget],
     ) -> io::Result<()> {
-        if !matches!(self.binding.hero, REAPER | ROADHOG | JUNKRAT) {
+        if !crate::pve_encounter::navigation::is_pursuit_boss(self.binding.hero) {
             return Ok(());
         }
         let Some(pursuit) = self.boss_pursuit.as_mut() else {

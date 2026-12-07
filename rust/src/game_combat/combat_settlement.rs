@@ -192,8 +192,11 @@ impl RoomSimulation {
         };
         let entity = state.bot.entity;
         let victim_team = state.bot.spawn.team;
-        let victim_hero = state.bot.spawn.hero;
         let victim_is_pve_enemy = state.enemy.is_some();
+        let victim_is_boss = state
+            .enemy
+            .as_ref()
+            .is_some_and(|enemy| enemy.scripts.is_boss());
         let target_facts = state.health_target_facts();
         let health = bot_health_update(state, result.killed);
         self.scripted_health.push(health);
@@ -270,7 +273,7 @@ impl RoomSimulation {
                     );
                 }
                 if victim_is_pve_enemy {
-                    let stat = if crate::npc_catalog::is_junkenstein_boss(victim_hero) {
+                    let stat = if victim_is_boss {
                         crate::game_stats::ELITE_KILLS
                     } else {
                         crate::game_stats::ZOMNIC_KILLS
@@ -425,10 +428,13 @@ impl RoomSimulation {
         let mut launched = Vec::new();
         #[cfg(any(test, feature = "inspector"))]
         let mut recorded_rays = Vec::new();
-        let witch_present = states
-            .iter()
-            .copied()
-            .any(|state| state.bot.spawn.hero == WITCH && !state.bot.dead);
+        let witch_present = states.iter().copied().any(|state| {
+            !state.bot.dead
+                && state
+                    .enemy
+                    .as_ref()
+                    .is_some_and(|enemy| enemy.scripts.has_ally_heal_beam())
+        });
         let witch_allies = if witch_present {
             states
                 .iter()
@@ -504,7 +510,7 @@ impl RoomSimulation {
                 let other_pause = pause_senders > usize::from(enemy.scripts.boss_pause_active());
                 let room_pause = mode_boss_pause || other_pause;
                 enemy.scripts.set_room_boss_pause(room_pause);
-                if enemy.binding.hero == WITCH {
+                if enemy.scripts.has_ally_heal_beam() {
                     let targets = roster.as_deref().map(Vec::as_slice).unwrap_or_default();
                     if let Err(error) = enemy.select_witch_targets(
                         bot,
@@ -521,7 +527,7 @@ impl RoomSimulation {
                         continue;
                     }
                 }
-                if enemy.binding.hero == SUMMONER {
+                if enemy.scripts.has_dual_beam_pursuit() {
                     let targets = roster.as_deref().map(Vec::as_slice).unwrap_or_default();
                     if let Err(error) = enemy.select_summoner_targets(
                         bot,
@@ -537,7 +543,7 @@ impl RoomSimulation {
                         continue;
                     }
                 }
-                if enemy.binding.hero == ZOMBARDIER {
+                if enemy.scripts.has_ranged_arc_only() {
                     let targets = roster.as_deref().map(Vec::as_slice).unwrap_or_default();
                     enemy.aim_zombardier(
                         bot,
@@ -597,17 +603,12 @@ impl RoomSimulation {
                     bot.apply_encounter_aim(aim, tick);
                 } else if let Some(aim) = enemy.scripts.authored_facing(enemy.binding.body) {
                     bot.apply_encounter_aim(aim, tick);
-                } else if crate::npc_catalog::is_junkenstein_boss(enemy.binding.hero) {
+                } else if enemy.scripts.is_boss() {
                     if let Some(direction) = enemy.scripts.facing_direction() {
                         bot.apply_encounter_facing(direction, tick);
                     }
                 }
-                if enemy.fault.is_none()
-                    && matches!(
-                        enemy.binding.hero,
-                        REAPER | ROADHOG | JUNKRAT | ZOMBARDIER | WITCH | SUMMONER
-                    )
-                {
+                if enemy.fault.is_none() {
                     let shots = enemy.scripts.take_weapon_shots(
                         &enemy.graphs,
                         &enemy.binding,
@@ -832,7 +833,7 @@ impl RoomSimulation {
             .into_iter()
             .filter_map(|state| {
                 let enemy = state.enemy.as_ref()?;
-                if state.bot.dead || enemy.fault.is_some() || enemy.binding.hero != WITCH {
+                if state.bot.dead || enemy.fault.is_some() || !enemy.scripts.has_ally_heal_beam() {
                     return None;
                 }
                 let (target, amount) = enemy.scripts.witch_staff_effect()?;

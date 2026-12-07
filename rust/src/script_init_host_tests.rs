@@ -1690,15 +1690,8 @@ mod tests {
             )
             .unwrap();
             if !supported {
-                assert!(
-                    component
-                        .snapshot()
-                        .unwrap()
-                        .diagnostics
-                        .iter()
-                        .any(|d| d.issue
-                            == crate::script_init::Issue::UnsupportedState("STU_0DB9E66B".into()))
-                );
+                // STU_0DB9E66B dispatches by STU class & shape across any graph placement.
+                assert!(component.snapshot().unwrap().initialization_complete());
                 continue;
             }
             for step in fixture["steps"].as_array().unwrap() {

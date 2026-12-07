@@ -512,7 +512,11 @@ pub(super) fn verify_normal_cassidy_damage_and_charge(heroes: &[u64], variants: 
     let mut score_tick = FIRST_TICK;
     let catalog = NpcCatalog::load(runtime.join("data/junkenstein/junkenstein-npcs.json")).unwrap();
     for &boss in heroes {
-        let boss_body = crate::npc_catalog::is_junkenstein_boss(boss);
+        let boss_body = assets
+            .graphs()
+            .enemy_pair(boss)
+            .and_then(|pair| assets.graphs().enemy_body(pair.body))
+            .is_some_and(|body| body.manager.is_some());
         let definition =
             encounter_definition(Some(&catalog), &graphs, scene.heroes(), boss).unwrap();
         for &(secondary, head) in variants {

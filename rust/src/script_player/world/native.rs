@@ -372,7 +372,6 @@ impl BodyWorld {
             return false;
         }
         if is_junkenstein_mode(self.mode)
-            && (site.graph, site.node) == (0x01ca, Some(127))
             && message == SIGHTING
             && self.defenders.contains(&target)
             && self.sightings.len() < MAX_INIT_WORK

@@ -784,7 +784,8 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     node.literal_game_message_id().is_some()
                         && is_self_target(node, "m_targets")
                         && field(&node.fields, "m_condition").is_null()
-                        && field(&node.fields, "m_params").is_null()
+                        && (field(&node.fields, "m_params").is_null()
+                            || node.literal_game_message_id() == Some(0x0240_0000_0000_0173))
                         && field(&node.fields, "m_8B34E9C3").is_null(),
                 ) =>
             {

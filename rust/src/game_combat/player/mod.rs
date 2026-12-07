@@ -300,13 +300,17 @@ impl PlayerBodyState {
         let runtime = self.runtime.as_ref()?;
         let vitals = runtime.vitals()?;
         let snapshot = runtime.snapshot()?;
+        let encoder = runtime.encoder();
         (self.team == 0
             && vitals.death().is_none()
             && snapshot.initialization_complete()
-            && snapshot
-                .instances
-                .values()
-                .any(|instance| instance.graph == 0x0ca5))
+            && snapshot.instances.values().any(|instance| {
+                encoder.graphs.graph(instance.graph).is_some_and(|g| {
+                    g.entries.iter().filter_map(|&pos| g.node(pos?)).any(|n| {
+                        n.game_message_id() == Some(crate::pve_encounter::messages::SIGHTING)
+                    })
+                })
+            }))
         .then_some(self.id.entity)
     }
 

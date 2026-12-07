@@ -560,12 +560,14 @@ fn movement_mod_handles_forced_velocity_and_inline_mover_component() {
 
 #[test]
 fn play_script_stun_extracts_authored_duration_from_shared_control_graph() {
-    let graphs =
-        GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#).unwrap();
+    let graphs = GraphStore::from_json(
+        br#"{"version":1,"graphs":[{"index":8782,"header":{"m_nodesBitCount":1,"m_statesBitCount":1,"m_remoteSyncNodesBitCount":1,"m_syncVarsBitCount":1},"fields":{"m_publicSchema":{"m_entries":[{"m_0D09D2D9":"0x0D800000000000D7","m_value":{"$":"STUConfigVarFloat","m_value":0.5}}]}},"items":0,"nodes":[],"states":[],"entries":[],"remote":[],"sync_vars":[],"containers":{},"unknown_nodes":[]}],"bodies":{},"missing":[]}"#,
+    )
+    .unwrap();
     let req = PlayScript {
         policy: 0,
         overrides: vec![(STUN_DURATION_VAR, Value::Float(0.8))],
-        graph: SHARED_STUN_GRAPH,
+        graph: 0x224e,
         source: 0xa000_0101,
         parameters: vec![],
         auto_retire: false,

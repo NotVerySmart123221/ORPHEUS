@@ -30,9 +30,7 @@ use crate::{
     mover::Mover,
     projectile_flight::{ProjectileBallistics, ProjectileFlight},
     pve_encounter::messages::DefenderMessage,
-    pve_encounter::navigation::{
-        GateApproach, JUNKRAT, REAPER, ROADHOG, ReaperExit, SUMMONER, WITCH, ZOMBARDIER,
-    },
+    pve_encounter::navigation::{GateApproach, ReaperExit},
     scene_assets::BotQueries,
     script_expr::{RoomEntityFacts, SpatialCandidate},
     script_graph::RoomSpatialNeeds,

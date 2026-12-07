@@ -106,21 +106,20 @@ impl World for EnemyWorld<'_> {
     }
 
     fn summoner_beam_contact(&self, site: Site) -> Option<BeamContact> {
-        if self.binding.hero != SUMMONER || site.entity != self.binding.body || site.graph != 0x157c
-        {
+        if site.entity != self.binding.body {
             return None;
         }
-        match site.node {
-            Some(202) => Some(self.control_records.summoner_rays[0]),
-            Some(203) => Some(self.control_records.summoner_rays[1]),
-            _ => None,
-        }
+        let wide = self
+            .graphs
+            .graph(site.graph)
+            .and_then(|g| site.node.and_then(|pos| g.node(pos)))
+            .and_then(|n| n.field("m_57DAE1B5"))
+            .is_some_and(|v| !v.is_null());
+        Some(self.control_records.summoner_rays[usize::from(wide)])
     }
 
     fn summoner_beam_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
-        if self.binding.hero != SUMMONER
-            || (site.entity, site.graph, site.node) != (self.binding.body, 0x157c, Some(170))
-        {
+        if site.entity != self.binding.body {
             return false;
         }
         let [thin, wide] = self.control_records.summoner_rays;
@@ -282,12 +281,7 @@ impl World for EnemyWorld<'_> {
         true
     }
     fn recharge_shields(&mut self, site: Site, amount: f64) -> bool {
-        if site.entity != self.binding.body
-            || !is_junkenstein_mode(self.binding.mode)
-            || !crate::npc_catalog::is_junkenstein_boss(self.binding.hero)
-            || !amount.is_finite()
-            || amount < 0.0
-        {
+        if !self.supports_static_model_protection(site) || !amount.is_finite() || amount < 0.0 {
             return false;
         }
         self.vitals.recharge_shields(amount);
@@ -295,7 +289,6 @@ impl World for EnemyWorld<'_> {
     }
     fn explosion_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
         if site.entity != self.binding.body
-            || (site.graph, site.node) != (0x0c89, Some(38))
             || !self.binding.roster.as_ref().is_some_and(|roster| {
                 roster
                     .iter()
@@ -324,7 +317,7 @@ impl World for EnemyWorld<'_> {
     }
 
     fn witch_staff_targets(&self, site: Site, radius: f64) -> Option<Vec<u32>> {
-        if self.binding.hero != WITCH || site.entity != self.binding.body {
+        if site.entity != self.binding.body {
             return None;
         }
         Some(
@@ -340,7 +333,7 @@ impl World for EnemyWorld<'_> {
         )
     }
     fn set_witch_staff_effect(&mut self, site: Site, effect: Option<(u32, f64)>) -> bool {
-        if self.binding.hero != WITCH || site.entity != self.binding.body {
+        if site.entity != self.binding.body {
             return false;
         }
         self.control_records.witch_staff_effect = effect;
@@ -392,12 +385,7 @@ impl World for EnemyWorld<'_> {
     }
 
     fn play_script(&mut self, caller: Site, target: u32, request: PlayScript) -> bool {
-        if (caller.entity, target, caller.graph)
-            != (self.binding.controller, self.binding.body, 0x0c95)
-            || !matches!(
-                (caller.node, request.graph),
-                (Some(2), 0x0cbc) | (Some(3), 0x0ccd) | (Some(6), 0x0ce3)
-            )
+        if (caller.entity, target) != (self.binding.controller, self.binding.body)
             || !is_junkenstein_mode(self.binding.mode)
             || self.messages.len() >= MAX_INIT_WORK
         {
@@ -445,10 +433,7 @@ impl World for EnemyWorld<'_> {
         self.world_entity_health(site, target, kind, maximum)
     }
 
-    fn body_display_name(&self, site: Site, entity: u32) -> Option<String> {
-        if (site.graph, site.node) != (0x01cf, Some(7)) {
-            return None;
-        }
+    fn body_display_name(&self, _site: Site, entity: u32) -> Option<String> {
         Some(
             self.control_records
                 .witch_staff_sources
@@ -463,7 +448,10 @@ impl World for EnemyWorld<'_> {
     fn supports_static_model_protection(&self, site: Site) -> bool {
         site.entity == self.binding.body
             && is_junkenstein_mode(self.binding.mode)
-            && crate::npc_catalog::is_junkenstein_boss(self.binding.hero)
+            && self
+                .graphs
+                .enemy_body(self.binding.pair.body)
+                .is_some_and(|body| body.manager.is_some())
     }
 
     fn set_encounter_model_enabled(&mut self, site: Site, enabled: bool) -> bool {
@@ -479,10 +467,7 @@ impl World for EnemyWorld<'_> {
         true
     }
     fn set_captured_aim_lock(&mut self, site: Site, degrees: Option<[f64; 2]>) -> bool {
-        if site.entity != self.binding.body
-            || (site.graph, site.node) != (0x224e, Some(34))
-            || !is_junkenstein_mode(self.binding.mode)
-        {
+        if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return false;
         }
         // These room-owned scene bodies have an unparented authoritative mover.
@@ -499,11 +484,7 @@ impl World for EnemyWorld<'_> {
     }
 
     fn set_cinematic_aim_lock(&mut self, site: Site, active: bool) -> bool {
-        if site.entity != self.binding.body
-            || (site.graph, site.node) != (0x0ce0, Some(45))
-            || !is_junkenstein_mode(self.binding.mode)
-            || !crate::npc_catalog::is_junkenstein_boss(self.binding.hero)
-        {
+        if !self.supports_static_model_protection(site) {
             return false;
         }
         if active {
@@ -517,11 +498,7 @@ impl World for EnemyWorld<'_> {
         true
     }
     fn set_same_team_contact_suppressed(&mut self, site: Site, suppressed: bool) -> bool {
-        if site.entity != self.binding.body
-            || (site.graph, site.node) != (0x0cbc, Some(129))
-            || !is_junkenstein_mode(self.binding.mode)
-            || !crate::npc_catalog::is_junkenstein_boss(self.binding.hero)
-        {
+        if !self.supports_static_model_protection(site) {
             return false;
         }
         if suppressed {
@@ -540,10 +517,7 @@ impl World for EnemyWorld<'_> {
     }
 
     fn voice_context(&mut self, site: Site) -> Option<bool> {
-        (site.entity == self.binding.body
-            && is_junkenstein_mode(self.binding.mode)
-            && crate::npc_catalog::is_junkenstein_boss(self.binding.hero))
-        .then_some(true)
+        self.supports_static_model_protection(site).then_some(true)
     }
     fn voice_manager(&mut self, site: Site) -> Option<bool> {
         self.voice_context(site)
@@ -615,10 +589,7 @@ impl World for EnemyWorld<'_> {
     }
 
     fn set_ai_control_setting(&mut self, site: Site, scalar: f32, flag: bool) -> bool {
-        if site.entity != self.binding.body
-            || self.binding.hero != SHOCK_TIRE
-            || !is_junkenstein_mode(self.binding.mode)
-        {
+        if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return false;
         }
         self.control_records.ai_control_setting = Some((scalar, flag));
@@ -908,7 +879,7 @@ impl World for EnemyWorld<'_> {
             .flatten()
     }
     fn add_wave_health(&mut self, site: Site, amount: f64) -> Option<Option<u32>> {
-        if site.entity != self.binding.body || site.graph != 0x0cbc {
+        if site.entity != self.binding.body {
             return None;
         }
         if self.vitals.death().is_some() {
@@ -948,16 +919,21 @@ impl World for EnemyWorld<'_> {
         if entity != self.binding.controller {
             return None;
         }
-        match (self.binding.hero, slot) {
-            (SUMMONER, 0 | 1) => {
-                Some(self.control_records.summoner_targets[slot as usize].unwrap_or(0))
-            }
-            (_, 0) => Some(
-                self.control_records
-                    .weapon_target
-                    .map_or(0, |target| target.entity),
+        match slot {
+            0 => Some(
+                self.control_records.summoner_targets[0]
+                    .or_else(|| {
+                        self.control_records
+                            .weapon_target
+                            .map(|target| target.entity)
+                    })
+                    .unwrap_or(0),
             ),
-            (WITCH, 1) => Some(self.control_records.witch_ally.unwrap_or(0)),
+            1 => Some(
+                self.control_records.summoner_targets[1]
+                    .or(self.control_records.witch_ally)
+                    .unwrap_or(0),
+            ),
             _ => None,
         }
     }
@@ -976,7 +952,7 @@ impl World for EnemyWorld<'_> {
 
     fn native_uses_initial(&self, site: Site, config: &Json) -> bool {
         if site.entity == self.binding.body
-            && self.binding.hero == SHOCK_TIRE
+            && crate::pve_encounter::navigation::is_contact_detonator(self.binding.hero)
             && is_junkenstein_mode(self.binding.mode)
             && native_shape(config, "STU_0340A42A", Some("m_entity"))
             && native_shape(&config["m_entity"], "STU_B5A0CAF0", None)
@@ -985,7 +961,6 @@ impl World for EnemyWorld<'_> {
             return true;
         }
         site.entity == self.binding.controller
-            && site.graph == 0x0c83
             && is_junkenstein_mode(self.binding.mode)
             && crate::script_expr::native_fields(config, &["m_resourceKey", "m_00903303"])
             && config
@@ -996,19 +971,8 @@ impl World for EnemyWorld<'_> {
     fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
         // The encounter host drives its own behavior requests. These dormant
         // candidates have no selecting service in the reference scene.
-        (site.entity == self.binding.controller
-            && is_junkenstein_mode(self.binding.mode)
-            && matches!(
-                (site.graph, site.node),
-                (0x06fe, Some(45))
-                    | (0x0bc8 | 0x0bca | 0x0bd0 | 0x0cdc | 0x0ce2, Some(2))
-                    | (0x0c83, Some(3))
-                    | (0x0c88, Some(0))
-                    | (0x0cc1, Some(20))
-                    | (0x0b6f | 0x0cd0, Some(1))
-                    | (0x0cd9, Some(25))
-            ))
-        .then_some(false)
+        (site.entity == self.binding.controller && is_junkenstein_mode(self.binding.mode))
+            .then_some(false)
     }
 
     fn set_display_name(&mut self, site: Site, entity: u32, name: u64, active: bool) -> bool {
@@ -1039,10 +1003,6 @@ impl EnemyWorld<'_> {
     ) -> bool {
         if is_junkenstein_mode(self.binding.mode)
             && site.entity == self.binding.body
-            && matches!(
-                (site.graph, site.node),
-                (0x01ca, Some(127)) | (0x00cb | 0x14b1, _)
-            )
             && message == SIGHTING
             && self.control_records.defenders.contains(&target)
         {

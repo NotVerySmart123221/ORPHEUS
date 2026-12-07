@@ -470,13 +470,15 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_066B4605" if self.has_no_ai_control_target(id, node) => StateKind::Plain,
             "STU_066B4605" => StateKind::AiWeaponOverride { record: None },
             "STUStatescriptStateHealthPool" => {
-                if is_base_health_pool(node) || named_temporary_shield(node, key.raw).is_some() {
+                if registration.shape(is_health_capacity_pool(node)) {
+                    StateKind::HealthCapacity
+                } else if is_base_health_pool(node)
+                    || named_temporary_shield(node, key.raw).is_some()
+                {
                     StateKind::HealthPool { pool: None }
                 } else if is_wave_health_pool(node) {
                     *wave_bonus = true;
                     StateKind::HealthPool { pool: None }
-                } else if registration.shape(is_health_capacity_pool(node)) {
-                    StateKind::HealthCapacity
                 } else if generic_player && node.is_state() {
                     StateKind::HealthPool { pool: None }
                 } else {
@@ -657,15 +659,18 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     }
                 } else if registration.shape(
                     node.contact_volume_bindings().is_some()
-                        || field(&node.fields, "m_08285CD6").as_u64() == Some(1),
+                        || (!generic_player
+                            && !field(&node.fields, "m_1B89EA79").is_null()
+                            && field(&node.fields, "m_8A2905A0").is_null()),
                 ) {
                     StateKind::EmptyTargets
                 } else if !generic_player
                     && registration.shape(
-                        field(&node.fields, "m_08285CD6").as_u64() == Some(0)
+                        !field(&node.fields, "m_08285CD6").is_null()
+                            && field(&node.fields, "m_762A56C0").is_null()
                             && (!field(&node.fields, "m_8DCA77B6").is_null()
-                                || (!field(&node.fields, "m_05BE62DD").is_null()
-                                    && !field(&node.fields, "m_radius").is_null())),
+                                || !field(&node.fields, "m_05BE62DD").is_null())
+                            && !field(&node.fields, "m_radius").is_null(),
                     )
                 {
                     StateKind::TrackedTargets
@@ -677,7 +682,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_23A00A53" => {
                 if registration.shape(node.contact_effect_resource().is_some()) {
                     StateKind::ExplosionContact
-                } else if node.is_state() {
+                } else if !generic_player && node.is_state() {
                     StateKind::Plain
                 } else {
                     return None;
@@ -699,12 +704,15 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                         == Some(1)
                 {
                     StateKind::SummonerBeamDamage
-                } else if !node.server_only
-                    && !generic_player
-                    && field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1)
+                } else if !generic_player
                     && field(field(&node.fields, "m_modifyHealth"), "m_93CDFD2F").as_u64()
-                        == Some(0)
-                    && !is_self_target(node, "m_FA3ECC43")
+                        != Some(1)
+                    && !field(field(&node.fields, "m_modifyHealth"), "m_amount").is_null()
+                    && (field(&node.fields, "m_DD792FF0").is_null()
+                        || (!node.server_only
+                            && field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1)
+                            && !field(field(&node.fields, "m_modifyHealth"), "m_loadout")
+                                .is_null()))
                 {
                     StateKind::WitchStaffHealing
                 } else if !generic_player
@@ -724,11 +732,16 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             "STU_431F3FCC" => {
                 if node.server_only {
                     StateKind::Plain
-                } else if !field(&node.fields, "m_A76A8CF6").is_null()
-                    && field(&node.fields, "m_3273B2AB").is_null()
+                } else if !field(&node.fields, "m_3273B2AB").is_null()
+                    && !field(&node.fields, "m_A76A8CF6").is_null()
+                    && !field(&node.fields, "m_targets").is_null()
+                    && !field(&node.fields, "m_params").is_null()
                 {
                     StateKind::DeadeyeEffects
-                } else if node.is_state() {
+                } else if !generic_player
+                    && node.is_state()
+                    && node.links("m_subgraphPlug").next().is_none()
+                {
                     StateKind::WitchStaffEffect
                 } else {
                     return None;
@@ -805,7 +818,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             {
                 StateKind::Plain
             }
-            "STU_CB4905E9" if !field(&node.fields, "m_69F4B52C").is_null() => {
+            "STU_CB4905E9" if !generic_player && !field(&node.fields, "m_69F4B52C").is_null() => {
                 StateKind::PhaseScript
             }
             "STU_4BD2E886" if !field(&node.fields, "m_45216F79").is_null() => {
@@ -839,7 +852,9 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     && !node.is_action()
                     && (generic_player
                         || (!field(&node.fields, "m_8DCA77B6").is_null()
-                            && field(&node.fields, "m_08285CD6").is_null())) =>
+                            && field(&node.fields, "m_08285CD6").is_null())
+                        || (!field(&node.fields, "m_762A56C0").is_null()
+                            && !field(&node.fields, "m_A30B383E").is_null())) =>
             {
                 StateKind::GenericTrackedTargets
             }
@@ -881,6 +896,7 @@ fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
         {
             StateKind::GenericContactSweep
         }
+        "STU_23A00A53" => StateKind::Plain,
         "STU_431F3FCC" => StateKind::TargetAura { effect: 0 },
         "STU_CB4905E9" => StateKind::TargetSubScript { child: None },
         "STU_A9C4FF83" => StateKind::ConstantAccel,

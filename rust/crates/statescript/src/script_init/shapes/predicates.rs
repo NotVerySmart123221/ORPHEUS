@@ -237,7 +237,16 @@ pub(in crate::script_init) fn encounter_base_state_shape(node: &Node) -> bool {
 
 pub(in crate::script_init) fn is_health_capacity_pool(node: &Node) -> bool {
     node.is_networked()
-        && !field(&node.fields, "m_BCFDD2E9").is_null()
+        && field(&node.fields, "m_CEAB19E8").is_null()
+        && field(&node.fields, "m_BCFDD2E9")
+            .get("$")
+            .and_then(Json::as_str)
+            == Some("STUConfigVarDynamic")
+        && field(&node.fields, "m_amount")
+            .get("$")
+            .and_then(Json::as_str)
+            == Some("STUConfigVarDynamic")
+        && field(field(&node.fields, "m_amount"), "m_60DB8F99").as_u64() == Some(1)
         && pool_kind(field(&node.fields, "m_7E8B666C")) == Some(PoolKind::Health)
 }
 

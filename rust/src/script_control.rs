@@ -3,7 +3,6 @@
 use serde_json::Value as Json;
 
 use crate::{
-    game_heroes::CASSIDY,
     script_expr::{self, Context, Scope, Variable},
     script_graph::{GraphStore, asset_guid},
     script_init::{Component, PlayScript, ShotEvent, Site},
@@ -11,7 +10,7 @@ use crate::{
 };
 
 pub(crate) const LEGACY_PROJECTILE_CONTROL: LegacyProjectileControl = LegacyProjectileControl {
-    source_hero: CASSIDY,
+    projectile_entity: 0x0400_0000_0000_037d,
     source_graph: 0x01e9,
     source_node: 7,
     effect_marker: 0x04a0_0000_0000_0079,
@@ -26,7 +25,7 @@ pub(crate) const LEGACY_PROJECTILE_CONTROL: LegacyProjectileControl = LegacyProj
 };
 
 pub(crate) struct LegacyProjectileControl {
-    source_hero: u64,
+    projectile_entity: u64,
     source_graph: u32,
     source_node: u16,
     effect_marker: u64,
@@ -41,8 +40,13 @@ pub(crate) struct LegacyProjectileControl {
 }
 
 impl LegacyProjectileControl {
-    pub(crate) fn matches_shot(&self, hero: u64, graph: u32, node: u16) -> bool {
-        (hero, graph, node) == (self.source_hero, self.source_graph, self.source_node)
+    pub(crate) fn matches_shot(&self, graphs: &GraphStore, graph: u32, node: u16) -> bool {
+        graphs
+            .graph(graph)
+            .and_then(|g| g.node(node))
+            .and_then(|n| n.field("m_projectileEntity.m_entityDef.m_entityDef"))
+            .and_then(asset_guid)
+            == Some(self.projectile_entity)
     }
 
     pub(crate) fn has_effect_marker(&self, value: &Value) -> bool {
@@ -190,7 +194,8 @@ impl LegacyProjectileControl {
 
     pub(crate) fn reaction(&self, mode: u64, caller: Site) -> Option<(PlayScript, u64)> {
         if !self.matches_recipient_mode(mode)
-            || (caller.graph, caller.node) != (self.source_graph, Some(self.source_node))
+            || caller.graph != self.source_graph
+            || caller.node != Some(self.source_node)
         {
             return None;
         }

@@ -325,7 +325,11 @@ impl<'a> SnapshotEncoder<'a> {
             baseline = current.clone();
             baseline.variables = ProjectedVariables::default();
             baseline.instances.retain(|_, instance| {
-                instance.graph == 0x180a && instance.parent.is_some_and(|(_, raw)| raw == 45)
+                instance.parent.is_some()
+                    && self
+                        .graphs
+                        .graph(instance.graph)
+                        .is_some_and(Self::is_post_match_screen_manager)
             });
             for instance in baseline.instances.values_mut() {
                 let inst = std::sync::Arc::make_mut(instance);

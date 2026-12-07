@@ -12,9 +12,7 @@ use crate::{
         BOSS_INTRO_ENDED, BOSS_INTRO_STARTED, DefenderMessage, DefenderSighting, SIGHTING,
         SIGHTING_TAGS, SightingSource,
     },
-    pve_encounter::navigation::{
-        BossTarget, GrenadeArc, JUNKRAT, REAPER, ROADHOG, SHOCK_TIRE, SUMMONER, WITCH, ZOMBARDIER,
-    },
+    pve_encounter::navigation::{BossTarget, GrenadeArc},
     pve_encounter::voice::{IntroCue, VoiceRequest},
     script_expr::{EntityRelation, OnFire, native_shape},
     script_graph::{EnemyPair, GraphStore, asset_guid},
@@ -212,6 +210,12 @@ pub(crate) struct EnemyScripts {
     scene_messages: Vec<SceneMessage>,
     pub(crate) retirement_requested: bool,
     movement_modifiers: crate::mover_modifiers::ModifierTimeline,
+    is_boss: bool,
+    has_ally_heal_beam: bool,
+    has_dual_beam_pursuit: bool,
+    has_grenade_volley: bool,
+    has_weapon_volley: bool,
+    weapon_graphs: Vec<u32>,
 }
 
 pub(crate) struct EnemySpawn<'a> {

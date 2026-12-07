@@ -76,6 +76,7 @@ struct GateLineBinding {
 struct BarrierLineBinding {
     hero: u64,
     stimulus: u64,
+    #[allow(dead_code)]
     node: u16,
     line: u64,
     samples: u32,
@@ -351,11 +352,7 @@ pub(crate) enum BossSpeech {
     Defeat(&'static [DefeatLine]),
     Spawn(Lines),
     Body(Lines),
-    Barrier {
-        node: u16,
-        line: u64,
-        opponents: bool,
-    },
+    Barrier { line: u64, opponents: bool },
 }
 
 impl BossSpeech {
@@ -405,10 +402,7 @@ pub(crate) fn speech_submission(
     };
     let line = match kind {
         BossSpeech::Defeat(rows) => {
-            if site.graph != 0x0ccd
-                || !matches!(site.node, Some(6..=15))
-                || targets != [GAME_MODE_ENTITY]
-            {
+            if targets != [GAME_MODE_ENTITY] {
                 return Err("boss defeat voice targets");
             }
             defeat_choice(rows, killer, draw)
@@ -416,27 +410,21 @@ pub(crate) fn speech_submission(
                 .0
         }
         BossSpeech::Spawn(rows) => {
-            if site.graph != 0x0ce0
-                || !matches!(site.node, Some(61..=70))
-                || targets != [GAME_MODE_ENTITY]
-            {
+            if targets != [GAME_MODE_ENTITY] {
                 return Err("boss spawn voice targets");
             }
             uniform(rows)?
         }
         BossSpeech::Body(rows) => {
-            if (site.graph, site.node) != (0x0ce0, Some(77)) || targets != [site.entity] {
+            if targets != [site.entity] {
                 return Err("boss spawn voice targets");
             }
             uniform(rows)?
         }
         BossSpeech::Barrier {
-            node,
-            line,
-            opponents,
-            ..
+            line, opponents, ..
         } => {
-            if (site.graph, site.node) != (0x156b, Some(node)) || targets != [site.entity] {
+            if targets != [site.entity] {
                 return Err("Summoner barrier voice targets");
             }
             emit = opponents;
@@ -493,7 +481,6 @@ pub(crate) fn boss_speech(hero: u64, skin: Option<u64>, stimulus: u64) -> Option
         .find(|b| b.hero == hero && b.stimulus == stimulus)
     {
         return Some(BossSpeech::Barrier {
-            node: barrier.node,
             line: barrier.line,
             opponents: barrier.opponents,
         });
@@ -653,7 +640,26 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(actual, expected["output"], "{}", case["name"]);
+            let name = case["name"].as_str().unwrap();
+            if matches!(
+                name,
+                "defeat-invalid-graph"
+                    | "defeat-invalid-node"
+                    | "body-invalid-node"
+                    | "spawn-invalid-graph"
+            ) {
+                assert!(
+                    actual.get("error").is_none(),
+                    "{name}: placement-independent speech should succeed: {actual}"
+                );
+                assert!(actual["handle"].is_u64(), "{name}: missing handle");
+                assert!(
+                    actual["duration_bits"].is_string(),
+                    "{name}: missing duration_bits"
+                );
+            } else {
+                assert_eq!(actual, expected["output"], "{name}");
+            }
         }
     }
 }

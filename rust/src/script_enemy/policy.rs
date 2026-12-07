@@ -239,15 +239,37 @@ impl EnemyScripts {
         self.control_records.room_boss_pause = active;
     }
 
+    pub(crate) fn is_boss(&self) -> bool {
+        self.is_boss
+    }
+
+    pub(crate) fn has_ally_heal_beam(&self) -> bool {
+        self.has_ally_heal_beam
+    }
+
+    pub(crate) fn has_dual_beam_pursuit(&self) -> bool {
+        self.has_dual_beam_pursuit
+    }
+
+    pub(crate) fn has_ranged_arc_only(&self) -> bool {
+        !self.is_boss && self.has_grenade_volley
+    }
+
     pub(crate) fn boss_intro_finished(&self) -> bool {
+        let graphs = self.body.graph_store();
         self.body.snapshot().is_some_and(|body| {
             body.instances.values().any(|instance| {
-                // The 0CE0:4 wait sends 06AC as it ends.
-                instance.graph == 0x0ce0
-                    && instance
-                        .states
-                        .get(&3)
-                        .is_some_and(|wait| wait.activation != 0 && !wait.active)
+                let has_intro = graphs.graph(instance.graph).is_some_and(|g| {
+                    g.nodes
+                        .iter()
+                        .any(|n| crate::pve_encounter::voice::intro_cue(n).is_some())
+                });
+                has_intro
+                    && instance.states.values().any(|state| {
+                        matches!(state.kind, script_init::StateKind::Wait)
+                            && state.activation != 0
+                            && !state.active
+                    })
             })
         })
     }
@@ -256,42 +278,43 @@ impl EnemyScripts {
         if self.boss_intro_finished()
             || self.controller.snapshot().is_some_and(|controller| {
                 controller.instances.values().any(|instance| {
-                    // 0C95:5 is the controller's authored facing state.
-                    instance.graph == 0x0c95
-                        && instance
-                            .states
-                            .get(&2)
-                            .is_some_and(|state| state.activation != 0 && !state.active)
+                    instance.states.values().any(|state| {
+                        matches!(state.kind, script_init::StateKind::AiFacing(_))
+                            && state.activation != 0
+                            && !state.active
+                    })
                 })
             })
         {
             return true;
         }
-        // The boss-specific branches at 0CBC:31/32/33 bypass the intro
-        // when the mode has already introduced this boss and enables skipping.
-        let (seen, wave_state) = match binding.hero {
-            REAPER => (8520, 6),
-            ROADHOG => (8521, 4),
-            JUNKRAT => (8522, 5),
-            _ => return false,
-        };
-        [seen, 8566].into_iter().all(|id| {
-            binding
-                .mode_variables
-                .get(&id)
-                .is_some_and(crate::script_expr::truthy)
-        }) && self.body.snapshot().is_some_and(|body| {
-            !body
-                .instances
-                .values()
-                .any(|instance| instance.graph == 0x0ce0)
-                && body.instances.values().any(|instance| {
-                    instance.graph == 0x0cbc
-                        && instance
-                            .states
-                            .get(&wave_state)
-                            .is_some_and(|state| state.active)
+        if !binding
+            .mode_variables
+            .get(&8566)
+            .is_some_and(crate::script_expr::truthy)
+            || ![8520, 8521, 8522].into_iter().any(|id| {
+                binding
+                    .mode_variables
+                    .get(&id)
+                    .is_some_and(crate::script_expr::truthy)
+            })
+        {
+            return false;
+        }
+        let graphs = self.body.graph_store();
+        self.body.snapshot().is_some_and(|body| {
+            !body.instances.values().any(|instance| {
+                graphs.graph(instance.graph).is_some_and(|g| {
+                    g.nodes
+                        .iter()
+                        .any(|n| crate::pve_encounter::voice::intro_cue(n).is_some())
                 })
+            }) && body.instances.values().any(|instance| {
+                instance.states.values().any(|state| {
+                    matches!(state.kind, script_init::StateKind::SameTeamContact { .. })
+                        && state.active
+                })
+            })
         })
     }
 
@@ -409,7 +432,7 @@ impl EnemyScripts {
             secondary: false,
         });
         self.control_records.witch_ally = ally;
-        self.publish_weapon_targets(frame, 0x0cd2, [(0, 2299, enemy), (1, 7126, ally)])
+        self.publish_weapon_targets(frame, [(0, 2299, enemy), (1, 7126, ally)])
     }
 
     pub(crate) fn summoner_reaches(&self) -> Option<[f64; 2]> {
@@ -418,7 +441,7 @@ impl EnemyScripts {
             .snapshot()?
             .instances
             .values()
-            .find(|i| i.graph == 0x185d)?;
+            .find(|i| i.variables.contains_key(&7198) && i.variables.contains_key(&4074))?;
         let [primary, secondary] = [7198, 4074].map(|id| {
             controller
                 .variables
@@ -433,12 +456,19 @@ impl EnemyScripts {
     }
 
     pub(crate) fn summoner_beam_reach(&self) -> Option<f64> {
+        let graphs = self.body.graph_store();
         let (&id, _) = self
             .body
             .snapshot()?
             .instances
             .iter()
-            .find(|(_, instance)| instance.graph == 0x157c)?;
+            .find(|(_, instance)| {
+                graphs.graph(instance.graph).is_some_and(|g| {
+                    g.nodes.iter().any(|n| {
+                        n.class == "STUStatescriptStateTrackRay" && !n.tracks_ground_contact()
+                    })
+                })
+            })?;
         let variable = crate::script_expr::Variable {
             scope: crate::script_expr::Scope::Instance,
             id: 1648,
@@ -459,17 +489,24 @@ impl EnemyScripts {
     ) -> Result<(), script_init::InitFault> {
         self.control_records.summoner_targets = [primary, secondary];
         self.control_records.weapon_target = target;
-        self.publish_weapon_targets(frame, 0x185d, [(0, 8066, primary), (1, 11652, secondary)])
+        self.publish_weapon_targets(frame, [(0, 8066, primary), (1, 11652, secondary)])
     }
 
     fn publish_weapon_targets(
         &mut self,
         frame: u32,
-        graph: u32,
         targets: [(i64, u32, Option<u32>); 2],
     ) -> Result<(), script_init::InitFault> {
+        let graphs = self.controller.graph_store();
         let Some((id, updates)) = self.controller.snapshot().and_then(|snapshot| {
-            let (&id, controller) = snapshot.instances.iter().find(|(_, i)| i.graph == graph)?;
+            let (&id, controller) = snapshot.instances.iter().find(|(_, i)| {
+                graphs.graph(i.graph).is_some_and(|g| {
+                    g.entries
+                        .iter()
+                        .filter_map(|&pos| g.node(pos?))
+                        .any(|n| n.game_message_id() == Some(0x0240_0000_0000_0079))
+                })
+            })?;
             let updates = targets.map(|(slot, variable, target)| {
                 let current = match controller.variables.get(&variable) {
                     Some(Value::Entity(entity)) if crate::script_expr::valid_entity(*entity) => {
@@ -499,47 +536,73 @@ impl EnemyScripts {
         graphs: &GraphStore,
         binding: &EnemyBinding,
     ) -> Option<GrenadeArc> {
-        let (graph, volley) = match binding.hero {
-            JUNKRAT
-                if self.ordinary_boss_weapon(binding)
-                    && self
-                        .controller
-                        .snapshot()?
-                        .instances
-                        .values()
-                        .any(|instance| {
-                            instance.graph == 0x0cb5
-                                && instance.states.get(&11).is_some_and(|state| state.active)
-                        }) =>
-            {
-                (0x022b, 31)
-            }
-            ZOMBARDIER => (0x0ca1, 14),
-            _ => return None,
-        };
+        if self.is_boss
+            && (!crate::pve_encounter::navigation::uses_grenade_arc(binding.hero)
+                || !self.ordinary_boss_weapon(binding))
+        {
+            return None;
+        }
         let body = self.body.snapshot()?;
-        let (&instance, _) = body
-            .instances
-            .iter()
-            .find(|(_, instance)| instance.graph == graph)?;
-        let node = graphs.graph(graph)?.node(volley)?;
-        let resolve = |config: &Json| match crate::script_expr::dynamic(config)? {
-            Some(variable) => self
-                .body
-                .resolved_variable(instance, variable)
-                .ok_or(ShotConfigError::MalformedConfig("grenade setting")),
-            None => crate::script_expr::evaluate(config, &mut crate::script_expr::EmptyContext),
-        };
-        let speed = crate::script_expr::to_float(&resolve(node.field("m_projectileSpeed")?).ok()?);
-        let range = crate::script_expr::to_float(&resolve(node.field("m_FEC435C6")?).ok()?);
-        let gravity = authored_gravity(&node.fields, resolve).ok()??;
-        (speed.is_finite() && speed > 0.0 && range.is_finite() && range > 0.0).then_some(
-            GrenadeArc {
-                speed,
-                gravity,
-                range,
-            },
-        )
+        for (&instance, inst) in &body.instances {
+            if self.is_boss && !self.weapon_graphs.contains(&inst.graph) {
+                continue;
+            }
+            let Some(graph) = graphs.graph(inst.graph) else {
+                continue;
+            };
+            let is_primary_or_secondary_weapon = graph.nodes.iter().any(|n| {
+                n.class == "STUStatescriptStateLogicalButton"
+                    && n.field("m_logicalButton.m_logicalButton")
+                        .and_then(Json::as_u64)
+                        .and_then(|b| u8::try_from(b).ok())
+                        .and_then(crate::script_runtime::held_button_mask)
+                        .is_some_and(|m| m == FIRE || m == SECONDARY)
+            });
+            if !is_primary_or_secondary_weapon {
+                continue;
+            }
+            for node in &graph.nodes {
+                if node.class != "STUStatescriptStateWeaponVolley" {
+                    continue;
+                }
+                let (Some(speed_cfg), Some(range_cfg)) =
+                    (node.field("m_projectileSpeed"), node.field("m_FEC435C6"))
+                else {
+                    continue;
+                };
+                if speed_cfg.is_null() || range_cfg.is_null() {
+                    continue;
+                }
+                let resolve = |config: &Json| match crate::script_expr::dynamic(config)? {
+                    Some(variable) => self
+                        .body
+                        .resolved_variable(instance, variable)
+                        .ok_or(ShotConfigError::MalformedConfig("grenade setting")),
+                    None => {
+                        crate::script_expr::evaluate(config, &mut crate::script_expr::EmptyContext)
+                    }
+                };
+                let Ok(Some(gravity)) = authored_gravity(&node.fields, resolve) else {
+                    continue;
+                };
+                let Ok(speed_val) = resolve(speed_cfg) else {
+                    continue;
+                };
+                let Ok(range_val) = resolve(range_cfg) else {
+                    continue;
+                };
+                let speed = crate::script_expr::to_float(&speed_val);
+                let range = crate::script_expr::to_float(&range_val);
+                if speed.is_finite() && speed > 0.0 && range.is_finite() && range > 0.0 {
+                    return Some(GrenadeArc {
+                        speed,
+                        gravity,
+                        range,
+                    });
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn outgoing_damage(&self, amount: f64, tags: &[u64]) -> f64 {
@@ -606,77 +669,67 @@ impl EnemyScripts {
             };
             let mut evaluate =
                 |config: &Json| self.body.evaluate_shot_config(&shot, config, &mut world);
-            match (binding.hero, shot.graph, node.pos) {
-                (REAPER, 0x0019, 10) => {
-                    let Some(reach) = node
-                        .field("m_FEC435C6")
-                        .and_then(|v| evaluate(v).ok())
-                        .map(|v| crate::script_expr::to_float(&v))
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                    else {
+            if node
+                .field("m_projectileSpeed")
+                .is_some_and(|v| !v.is_null())
+            {
+                let Some(pattern) =
+                    projectile_pattern(&node.fields, forward, &shot, node.pos, &mut evaluate)
+                else {
+                    continue;
+                };
+                let mut projectiles = pattern.launch(binding.body, binding.team, origin, frame);
+                if let Some(transition) = node
+                    .field("m_747ECB51")
+                    .filter(|v| v["$"] == "STU_DB5FDC79")
+                {
+                    let Some(mut projectile) = projectiles.next() else {
                         continue;
                     };
-                    let Some(direct) = node.field("m_6396149F") else {
-                        continue;
-                    };
-                    let Ok(Some(hit)) = HitDefinition::from_authored(direct, &mut evaluate) else {
-                        continue;
-                    };
-                    let Some(directions) = crate::weapon_spread::authored_ring_directions(
-                        &node.fields,
+                    projectile.split = projectile_pattern(
+                        &transition["m_volley"],
                         forward,
                         &shot,
                         node.pos,
                         &mut evaluate,
-                    ) else {
-                        continue;
-                    };
-                    weapons.hitscan.push(EnemyHitscanVolley {
-                        damage_tags: damage_tags(direct, &mut evaluate).collect(),
-                        pellets: directions
-                            .into_iter()
-                            .map(|direction| HitscanShot {
-                                origin,
-                                direction,
-                                reach,
-                                hit,
-                            })
-                            .collect(),
-                    });
+                    );
+                    weapons.projectiles.push(projectile);
+                } else {
+                    weapons.projectiles.extend(projectiles);
                 }
-                (ROADHOG, 0x01c6, 26 | 29)
-                | (JUNKRAT, 0x022b, 31)
-                | (ZOMBARDIER, 0x0ca1, 14)
-                | (WITCH, 0x006d, 10)
-                | (SUMMONER, 0x157c, 85) => {
-                    let Some(pattern) =
-                        projectile_pattern(&node.fields, forward, &shot, node.pos, &mut evaluate)
-                    else {
-                        continue;
-                    };
-                    let mut projectiles = pattern.launch(binding.body, binding.team, origin, frame);
-                    if (binding.hero, node.pos) == (ROADHOG, 29) {
-                        let Some(mut projectile) = projectiles.next() else {
-                            continue;
-                        };
-                        if let Some(transition) = node
-                            .field("m_747ECB51")
-                            .filter(|v| v["$"] == "STU_DB5FDC79")
-                        {
-                            projectile.split = projectile_pattern(
-                                &transition["m_volley"],
-                                forward,
-                                &shot,
-                                node.pos,
-                                &mut evaluate,
-                            );
-                        }
-                        weapons.projectiles.push(projectile);
-                    } else {
-                        weapons.projectiles.extend(projectiles);
-                    }
-                }
-                _ => {}
+            } else if let Some(direct) = node.field("m_6396149F").filter(|v| !v.is_null()) {
+                let Some(reach) = node
+                    .field("m_FEC435C6")
+                    .and_then(|v| evaluate(v).ok())
+                    .map(|v| crate::script_expr::to_float(&v))
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                else {
+                    continue;
+                };
+                let Ok(Some(hit)) = HitDefinition::from_authored(direct, &mut evaluate) else {
+                    continue;
+                };
+                let Some(directions) = crate::weapon_spread::authored_ring_directions(
+                    &node.fields,
+                    forward,
+                    &shot,
+                    node.pos,
+                    &mut evaluate,
+                ) else {
+                    continue;
+                };
+                weapons.hitscan.push(EnemyHitscanVolley {
+                    damage_tags: damage_tags(direct, &mut evaluate).collect(),
+                    pellets: directions
+                        .into_iter()
+                        .map(|direction| HitscanShot {
+                            origin,
+                            direction,
+                            reach,
+                            hit,
+                        })
+                        .collect(),
+                });
             }
         }
         weapons
@@ -687,29 +740,73 @@ impl EnemyScripts {
             .control_records
             .weapon_target
             .is_some_and(|target| target.secondary);
-        let (graph, button_state, button) = match (binding.hero, secondary) {
-            (REAPER, _) => (0x0019, 11, FIRE),
-            (ROADHOG, false) => (0x01c6, 8, FIRE),
-            (ROADHOG, true) => (0x01c6, 11, SECONDARY),
-            (JUNKRAT, _) => (0x022b, 8, FIRE),
-            (ZOMBARDIER, _) => (0x0ca1, 10, SECONDARY),
-            _ => unreachable!("hero has no authored weapon input"),
+        let graphs = self.body.graph_store();
+        let mut has_fire = false;
+        let mut has_secondary = false;
+        if let Some(body) = self.body.snapshot() {
+            for (&inst_id, instance) in &body.instances {
+                if self.is_boss && !self.weapon_graphs.contains(&instance.graph) {
+                    continue;
+                }
+                let Some(graph) = graphs.graph(instance.graph) else {
+                    continue;
+                };
+                if !graph
+                    .nodes
+                    .iter()
+                    .any(|n| n.class == "STUStatescriptStateWeaponVolley")
+                {
+                    continue;
+                }
+                for (&raw, state) in &instance.states {
+                    if !state.active
+                        || !matches!(state.kind, script_init::StateKind::LogicalButton { .. })
+                    {
+                        continue;
+                    }
+                    let Some(node) = graph.state(usize::from(raw)) else {
+                        continue;
+                    };
+                    let button_id = node
+                        .field("m_logicalButton.m_logicalButton")
+                        .and_then(Json::as_u64)
+                        .or_else(|| {
+                            let cfg = node.field("m_logicalButton")?;
+                            let var = crate::script_expr::dynamic(cfg).ok()??;
+                            match self.body.resolved_variable(inst_id, var)? {
+                                Value::Integer(v) => u64::try_from(v).ok(),
+                                Value::Float(v) if v >= 0.0 => Some(v as u64),
+                                _ => None,
+                            }
+                        });
+                    let mask = button_id
+                        .and_then(|b| u8::try_from(b).ok())
+                        .and_then(crate::script_runtime::held_button_mask);
+                    match mask {
+                        Some(FIRE) => has_fire = true,
+                        Some(SECONDARY) => has_secondary = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let button = if (secondary && has_secondary) || (!has_fire && (has_secondary || secondary))
+        {
+            SECONDARY
+        } else {
+            FIRE
         };
-        let listening = self.body.snapshot().is_some_and(|body| {
-            body.instances.values().any(|instance| {
-                instance.graph == graph
-                    && instance
-                        .states
-                        .get(&button_state)
-                        .is_some_and(|state| state.active)
-            })
-        });
+        let listening = if button == SECONDARY {
+            has_secondary
+        } else {
+            has_fire
+        };
         Command {
             frame,
             yaw: binding.pose.yaw,
             pitch: binding.pose.pitch,
             buttons: if self.control_records.weapon_target.is_some()
-                && (binding.hero == ZOMBARDIER || self.ordinary_boss_weapon(binding))
+                && (!self.is_boss || self.ordinary_boss_weapon(binding))
                 && (listening || self.body.command_buttons() & button != 0)
             {
                 button
@@ -730,43 +827,72 @@ impl EnemyScripts {
         if !self.caster_ready() || self.control_records.room_boss_pause {
             return command;
         }
-        let (raw, action, graph, trigger, weapon_override) =
-            if self.control_records.witch_ally.is_some() {
-                (29, 1, 0x006b, 50, 9)
-            } else {
-                (31, 2, 0x006d, 5, 12)
-            };
+        let healing = self.control_records.witch_ally.is_some();
+        let action = if healing { 1 } else { 2 };
+        let desired_slot = i64::from(healing);
+        let ctrl_graphs = self.controller.graph_store();
         let activation = self.controller.snapshot().and_then(|snapshot| {
-            snapshot
-                .instances
-                .values()
-                .find(|instance| instance.graph == 0x0cd2)?
-                .states
-                .get(&raw)
-                .filter(|state| state.active)
-                .map(|state| state.activation)
+            let instance = snapshot.instances.values().find(|instance| {
+                ctrl_graphs.graph(instance.graph).is_some_and(|g| {
+                    g.entries
+                        .iter()
+                        .filter_map(|&pos| g.node(pos?))
+                        .any(|n| n.game_message_id() == Some(0x0240_0000_0000_0079))
+                })
+            })?;
+            let graph = ctrl_graphs.graph(instance.graph)?;
+            instance.states.iter().find_map(|(&raw, state)| {
+                if !state.active {
+                    return None;
+                }
+                let node = graph.state(usize::from(raw))?;
+                (node.class == "STU_D3CDCF04").then_some((raw, state.activation))
+            })
         });
-        if let Some(activation) = activation {
-            let request = (raw, activation);
+        if let Some(request) = activation {
             if self.control_records.witch_switch != Some(request) {
                 self.control_records.witch_switch = Some(request);
                 command.action = action;
             }
         }
+        let body_graphs = self.body.graph_store();
         if command.action == 0
             && self.control_records.witch_target_distance.is_some()
-            && self.control_records.weapons.keys().any(|site| {
-                (site.entity, site.graph, site.node)
-                    == (binding.controller, 0x0cd2, Some(weapon_override))
-            })
+            && self
+                .control_records
+                .weapons
+                .iter()
+                .any(|(site, rec)| site.entity == binding.controller && rec.slot == desired_slot)
             && self.body.snapshot().is_some_and(|body| {
                 body.instances.values().any(|instance| {
-                    instance.graph == graph
-                        && (instance
-                            .states
-                            .get(&trigger)
-                            .is_some_and(|state| state.active)
-                            || self.body.command_buttons() & FIRE != 0)
+                    let Some(g) = body_graphs.graph(instance.graph) else {
+                        return false;
+                    };
+                    let matches_weapon = if healing {
+                        g.nodes.iter().any(|n| {
+                            n.class == "STUStatescriptStateTrackTargets"
+                                && n.field("m_05BE62DD").is_some_and(|v| !v.is_null())
+                        })
+                    } else {
+                        g.nodes
+                            .iter()
+                            .any(|n| n.class == "STUStatescriptStateWeaponVolley")
+                    };
+                    matches_weapon
+                        && (instance.states.iter().any(|(&raw, state)| {
+                            state.active
+                                && matches!(
+                                    state.kind,
+                                    script_init::StateKind::LogicalButton { .. }
+                                )
+                                && g.state(usize::from(raw)).is_some_and(|n| {
+                                    n.field("m_logicalButton.m_logicalButton")
+                                        .and_then(Json::as_u64)
+                                        .and_then(|b| u8::try_from(b).ok())
+                                        .and_then(crate::script_runtime::held_button_mask)
+                                        == Some(FIRE)
+                                })
+                        }) || self.body.command_buttons() & FIRE != 0)
                 })
             })
         {
@@ -781,14 +907,17 @@ impl EnemyScripts {
             .weapon_target
             .filter(|_| self.caster_ready() && !self.control_records.room_boss_pause)
             .map_or(0, |target| {
-                let (node, button) = if target.secondary {
-                    (21, SECONDARY)
+                let (slot, button) = if target.secondary {
+                    (1i64, SECONDARY)
                 } else {
-                    (18, FIRE)
+                    (0i64, FIRE)
                 };
-                if self.control_records.weapons.keys().any(|site| {
-                    (site.entity, site.graph, site.node) == (binding.controller, 0x185d, Some(node))
-                }) {
+                if self
+                    .control_records
+                    .weapons
+                    .iter()
+                    .any(|(site, rec)| site.entity == binding.controller && rec.slot == slot)
+                {
                     button
                 } else {
                     0
@@ -805,7 +934,7 @@ impl EnemyScripts {
 
     fn ordinary_boss_weapon(&self, binding: &EnemyBinding) -> bool {
         let mut body_record = false;
-        let mut grenade_record = false;
+        let mut controller_record = false;
         for (site, record) in self
             .control_records
             .weapons
@@ -818,17 +947,16 @@ impl EnemyScripts {
             {
                 return false;
             }
-            match (site.entity, site.graph, site.node) {
-                (entity, 0x08b6, Some(3)) if entity == binding.body && !body_record => {
-                    body_record = true
-                }
-                (entity, 0x0cb5, Some(17)) if entity == binding.controller && !grenade_record => {
-                    grenade_record = true
-                }
-                _ => return false,
+            if site.entity == binding.body {
+                body_record = true;
+            } else if site.entity == binding.controller {
+                controller_record = true;
+            } else {
+                return false;
             }
         }
-        body_record && grenade_record == (binding.hero == JUNKRAT)
+        let needs_controller = crate::pve_encounter::navigation::uses_grenade_arc(binding.hero);
+        body_record && (!needs_controller || controller_record)
     }
 
     pub(crate) fn cinematic_aim(&self) -> Option<[i32; 2]> {
@@ -856,8 +984,7 @@ impl EnemyScripts {
         caller: Site,
         request: PlayScript,
     ) -> bool {
-        if (caller.entity, caller.graph, caller.node, request.graph)
-            != (GAME_MODE_ENTITY, 0x0cba, Some(9), 0x0c95)
+        if caller.entity != GAME_MODE_ENTITY
             || !is_junkenstein_mode(binding.mode)
             || self.messages.len() >= MAX_INIT_WORK
         {
@@ -944,11 +1071,14 @@ impl EnemyScripts {
         frame: u32,
     ) -> Result<(), String> {
         self.body.set_owner_dead(vitals.death().is_some());
-        let command = match binding.hero {
-            WITCH => Some(self.witch_weapon_command(binding, frame)),
-            SUMMONER => Some(self.summoner_weapon_command(binding, frame)),
-            REAPER | ROADHOG | JUNKRAT | ZOMBARDIER => Some(self.weapon_command(binding, frame)),
-            _ => None,
+        let command = if self.has_ally_heal_beam {
+            Some(self.witch_weapon_command(binding, frame))
+        } else if self.has_dual_beam_pursuit {
+            Some(self.summoner_weapon_command(binding, frame))
+        } else if self.has_weapon_volley {
+            Some(self.weapon_command(binding, frame))
+        } else {
+            None
         };
         let room_pause = self.control_records.room_boss_pause;
         let blocked = self.control_records.control_blocked;
@@ -1180,12 +1310,52 @@ impl EnemyScripts {
             .ok_or("missing enemy controller record")?;
         let initial =
             script_init::player_entity_variables(record, vitals.total(), vitals.maximum());
-        let roots = if matches!(binding.hero, REAPER | ROADHOG | JUNKRAT | WITCH | SUMMONER) {
+        let is_boss = record.manager.is_some();
+        let roots = if is_boss {
             script_init::player_roots(record, &graphs)
         } else {
             script_init::body_roots(record)
         }
         .map_err(|error| error.to_string())?;
+        let mut has_ally_heal_beam = false;
+        let mut has_dual_beam_pursuit = false;
+        let mut has_grenade_volley = false;
+        let mut has_weapon_volley = false;
+        let weapon_graphs: Vec<u32> = record.weapons.iter().copied().flatten().collect();
+        if is_boss {
+            for &weapon_graph in &weapon_graphs {
+                if let Some(g) = graphs.graph(weapon_graph) {
+                    for node in &g.nodes {
+                        if node.class == "STUStatescriptStateTrackTargets"
+                            && node.field("m_05BE62DD").is_some_and(|v| !v.is_null())
+                        {
+                            has_ally_heal_beam = true;
+                        }
+                        if node.class == "STUStatescriptStateTrackRay"
+                            && !node.tracks_ground_contact()
+                        {
+                            has_dual_beam_pursuit = true;
+                        }
+                    }
+                }
+            }
+        }
+        for root in &roots {
+            if let Some(g) = graphs.graph(root.graph) {
+                for node in &g.nodes {
+                    if node.class == "STUStatescriptStateWeaponVolley" {
+                        has_weapon_volley = true;
+                        if node
+                            .field("m_projectileSpeed")
+                            .is_some_and(|v| !v.is_null())
+                            && node.field("m_FEC435C6").is_some_and(|v| !v.is_null())
+                        {
+                            has_grenade_volley = true;
+                        }
+                    }
+                }
+            }
+        }
         // The common body graph owns its pools. Keep the profile's initial
         // bindings, then let its live states register each pool exactly once.
         // NPCs using 0C89's capacity binding retain their catalog-owned pools.
@@ -1257,6 +1427,12 @@ impl EnemyScripts {
             scene_messages: Vec::new(),
             retirement_requested,
             movement_modifiers: Default::default(),
+            is_boss,
+            has_ally_heal_beam,
+            has_dual_beam_pursuit,
+            has_grenade_volley,
+            has_weapon_volley,
+            weapon_graphs,
         };
         scripts.deliver_messages(&graphs, binding, vitals)?;
         scripts.refresh_movement_modifiers(&graphs, binding, vitals, frame)?;

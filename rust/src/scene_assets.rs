@@ -441,11 +441,13 @@ impl SceneAssets {
                 "Junkenstein queue does not match the admitted map and roster",
             ));
         }
-        for hero in [
-            0x02e0_0000_0000_0175,
-            0x02e0_0000_0000_0176,
-            0x02e0_0000_0000_0177,
-        ] {
+        let npcs = Arc::new(crate::npc_catalog::NpcCatalog::load(
+            self.collision
+                .parent()
+                .expect("runtime root")
+                .join(crate::runtime::JUNKENSTEIN_NPCS),
+        )?);
+        for hero in npcs.heroes() {
             let pair = self
                 .graphs
                 .enemy_pair(hero)
@@ -557,12 +559,7 @@ impl SceneAssets {
             .and_then(|node| asset_guid(&node.fields["m_DA4846A5"]["m_C6C61CB0"]))
             .filter(|&guid| guid == crate::pve_encounter::voice::ENCOUNTER_VOICE_SET)
             .ok_or_else(|| invalid("Junkenstein narrator voice-set binding is unavailable"))?;
-        let npcs = Some(Arc::new(crate::npc_catalog::NpcCatalog::load(
-            self.collision
-                .parent()
-                .expect("runtime root")
-                .join(crate::runtime::JUNKENSTEIN_NPCS),
-        )?));
+        let npcs = Some(npcs);
         let mode = scene.map.mode_guid;
         scene
             .simulation_mut()
@@ -635,7 +632,6 @@ impl SceneAssets {
             )
         });
         let practice_target_setup = map.hero_target_spawn.and_then(|spawn| {
-            const TRACER: u64 = 0x02E0_0000_0000_0003;
             let mut heroes: Vec<_> = self
                 .heroes
                 .heroes()
@@ -648,7 +644,7 @@ impl SceneAssets {
                     )
                 })
                 .collect();
-            heroes.sort_by_key(|(guid, ..)| (*guid != TRACER, *guid));
+            heroes.sort_by_key(|(guid, _, name, _)| (name != "Tracer", *guid));
             let (hero, body, name, pools) = heroes.first()?.clone();
             let entity = bots
                 .iter()

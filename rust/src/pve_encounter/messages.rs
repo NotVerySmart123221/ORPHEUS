@@ -48,10 +48,7 @@ impl DefenderMessage {
     }
 
     pub fn flashbang(site: Site, target: u32, parameters: &Variables) -> Option<Self> {
-        ((site.graph, site.node) == (0x224e, Some(22))
-            && parameters.len() == 1
-            && parameters.contains_key(&0x2b))
-        .then(|| Self {
+        (parameters.len() == 1 && parameters.contains_key(&0x2b)).then(|| Self {
             target: Some(target),
             source: site.entity,
             message: FLASHBANG_HIT,
@@ -60,18 +57,13 @@ impl DefenderMessage {
     }
 
     pub fn victory_view(site: Site, message: u64, parameters: &Variables) -> Option<Self> {
-        if site.entity != GAME_MODE_ENTITY || site.graph != 0x0cec || message != VICTORY_VIEW {
+        if site.entity != GAME_MODE_ENTITY || message != VICTORY_VIEW {
             return None;
         }
-        let valid = match site.node {
-            Some(2) => {
-                parameters.len() == 2
-                    && parameters.get(&0x390) == Some(&Value::Bool(true))
-                    && parameters.contains_key(&8)
-            }
-            Some(3) => parameters.len() == 1 && parameters.get(&0x390) == Some(&Value::Bool(false)),
-            _ => false,
-        };
+        let valid = (parameters.len() == 2
+            && parameters.get(&0x390) == Some(&Value::Bool(true))
+            && parameters.contains_key(&8))
+            || (parameters.len() == 1 && parameters.get(&0x390) == Some(&Value::Bool(false)));
         valid.then(|| Self {
             target: None,
             source: site.entity,
@@ -81,11 +73,9 @@ impl DefenderMessage {
     }
 
     pub fn authored(site: Site, message: u64) -> Option<Self> {
-        let valid = match (site.graph, site.node, message) {
-            (0x0ce0, Some(2), BOSS_INTRO_ENDED) | (0x0ce0, Some(52..=54), RESET_HIGHLIGHTS) => {
-                site.entity != GAME_MODE_ENTITY
-            }
-            (0x0c8c, Some(125), RESET_HIGHLIGHTS) => site.entity == GAME_MODE_ENTITY,
+        let valid = match message {
+            BOSS_INTRO_ENDED => site.entity != GAME_MODE_ENTITY,
+            RESET_HIGHLIGHTS => true,
             _ => false,
         };
         valid.then_some(Self {

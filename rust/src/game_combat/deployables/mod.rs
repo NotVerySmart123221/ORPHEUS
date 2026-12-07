@@ -37,7 +37,6 @@ const DEPLOYABLE_WIRE_SPAN: u32 = 0x0008_0000;
 const MAX_DEPLOYABLES_PER_OWNER: usize = 24;
 const SCRIPTLESS_DEPLOYABLE_TICKS: u32 = 62 * 20; // 20s default lifetime when no script expires it
 const SCRIPTED_DEPLOYABLE_MAX_TICKS: u32 = 62 * 600; // 10m safety cap so permanent deployables stay active until destroyed/replaced
-const SHARED_STUN_GRAPH: u32 = 0x224e;
 const STUN_DURATION_VAR: u64 = 0x0d80_0000_0000_00d7;
 
 static NEXT_PET_WIRE: AtomicU32 = AtomicU32::new(0);
@@ -54,14 +53,20 @@ fn next_deployable_wire_id() -> u32 {
 }
 
 /// Extract an authored stun duration in simulation ticks from a `PlayScript`
-/// invocation targeting the retail shared stun control graph (`0x224E`).
+/// invocation targeting a stun control graph declaring `STUN_DURATION_VAR`.
 pub(crate) fn extract_play_script_stun_ticks(
     graphs: &GraphStore,
     request: &PlayScript,
 ) -> Option<u32> {
-    if request.graph != SHARED_STUN_GRAPH {
-        return None;
-    }
+    let entries = graphs
+        .graph(request.graph)?
+        .fields
+        .get("m_publicSchema")?
+        .get("m_entries")?
+        .as_array()?;
+    let schema_row = entries
+        .iter()
+        .find(|row| row.get("m_0D09D2D9").and_then(asset_guid) == Some(STUN_DURATION_VAR))?;
     let override_seconds = request
         .overrides
         .iter()
@@ -72,16 +77,7 @@ pub(crate) fn extract_play_script_stun_ticks(
             _ => None,
         });
     let seconds = override_seconds.or_else(|| {
-        let entries = graphs
-            .graph(SHARED_STUN_GRAPH)?
-            .fields
-            .get("m_publicSchema")?
-            .get("m_entries")?
-            .as_array()?;
-        let row = entries
-            .iter()
-            .find(|row| row.get("m_0D09D2D9").and_then(asset_guid) == Some(STUN_DURATION_VAR))?;
-        let val = script_expr::evaluate(row.get("m_value")?, &mut EmptyContext).ok()?;
+        let val = script_expr::evaluate(schema_row.get("m_value")?, &mut EmptyContext).ok()?;
         match val {
             Value::Float(v) => Some(v),
             Value::Integer(v) => Some(v as f64),

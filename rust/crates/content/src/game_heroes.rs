@@ -53,6 +53,13 @@ const RETAIL_ENGLISH_HEROES: &[(u64, &str)] = &[
 pub const WRECKING_BALL: u64 = 0x02e0_0000_0000_01ca;
 pub const TRACER: u64 = 0x02e0_0000_0000_0003;
 
+/// Return the canonical normalized English slug for a retail Overwatch 1.74 hero GUID.
+pub fn hero_slug(guid: u64) -> Option<&'static str> {
+    RETAIL_ENGLISH_HEROES
+        .iter()
+        .find_map(|&(id, slug)| (id == guid).then_some(slug))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hero {
     pub guid: u64,

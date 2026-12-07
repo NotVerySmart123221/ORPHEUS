@@ -34,8 +34,10 @@ impl RoomSimulation {
         let pair = graphs
             .enemy_pair(*hero)
             .ok_or("missing authored enemy pair")?;
-        if ((crate::npc_catalog::is_junkenstein_boss(*hero) || controller.is_some())
-            && *controller != Some(pair.controller))
+        let is_boss = graphs
+            .enemy_body(pair.body)
+            .is_some_and(|body| body.manager.is_some());
+        if ((is_boss || controller.is_some()) && *controller != Some(pair.controller))
             || definition.body != pair.body
             || definition.hero != *hero
             || *team > 1
@@ -128,6 +130,7 @@ impl RoomSimulation {
             definition.skin.guid = *skin;
         }
         let reaper_exit = ReaperExit::at_spawn(&bot);
+        let boss_pursuit = scripts.is_boss().then(Box::default);
         let state = BotState {
             bot,
             vitals,
@@ -145,8 +148,7 @@ impl RoomSimulation {
                 gate_approach: gate.and_then(|gate| GateApproach::new(*hero, gate.position)),
                 objective_mover_attached: false,
                 reaper_exit,
-                boss_pursuit: matches!(*hero, REAPER | ROADHOG | JUNKRAT | WITCH | SUMMONER)
-                    .then(Box::default),
+                boss_pursuit,
                 boss_handoff_complete: false,
             }),
         };

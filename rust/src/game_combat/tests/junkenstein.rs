@@ -1,4 +1,5 @@
 use super::*;
+use crate::pve_encounter::navigation::{JUNKRAT, REAPER, ROADHOG, SUMMONER, WITCH, ZOMBARDIER};
 
 pub(super) fn normal_common_enemy_death_updates_authored_team_score() {
     use crate::{
@@ -330,7 +331,13 @@ pub(super) fn normal_encounter_first_reaper_finishes_intro_and_pursues_live_defe
         let common: Vec<_> = room
             .states()
             .map(Result::unwrap)
-            .filter(|s| !s.bot.dead && !crate::npc_catalog::is_junkenstein_boss(s.bot.spawn.hero))
+            .filter(|s| {
+                !s.bot.dead
+                    && !s
+                        .enemy
+                        .as_ref()
+                        .is_some_and(|enemy| enemy.scripts.is_boss())
+            })
             .map(|s| s.bot.entity)
             .collect();
         for entity in common {

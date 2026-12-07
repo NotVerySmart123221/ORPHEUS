@@ -219,7 +219,7 @@ impl Node {
             .filter(|&guid| guid >> 48 == 0x0120 && guid & 0x0000_ffff_ffff_ffff != 0)
     }
 
-    pub(crate) fn tracks_ground_contact(&self) -> bool {
+    pub fn tracks_ground_contact(&self) -> bool {
         let f = &self.fields;
         let segment = &f["m_F5732403"];
         let filter = &f["m_filter"];
@@ -460,7 +460,7 @@ impl Node {
         matches!(self.action_behavior, Some(ActionBehavior::RadialHealth))
     }
 
-    pub(crate) fn game_message_id(&self) -> Option<u64> {
+    pub fn game_message_id(&self) -> Option<u64> {
         self.field("m_gameMessage.m_gameMessage")
             .and_then(asset_guid)
     }
