@@ -605,12 +605,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Result<(), InitFault> {
         let site = self.site(key.instance, node);
         let segment = field(&node.fields, "m_F5732403");
-        let origin = self
+        let offset = self
             .evaluate(key.instance, node, field(&node.fields, "m_3BC31C57"), None)
             .and_then(|v| match v {
                 Value::Vector(pos) if pos.iter().all(|a| a.is_finite()) => Some(pos),
                 _ => None,
             });
+        let reference = if field(&node.fields, "m_56B8547E").is_null() {
+            None
+        } else {
+            match self.evaluate(key.instance, node, field(&node.fields, "m_56B8547E"), None) {
+                Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => Some(entity),
+                _ => None,
+            }
+        };
+        let origin = match (reference, offset) {
+            (Some(entity), Some(offset)) => self.world.body_bone_point(entity, 0, offset),
+            (Some(entity), None) => self
+                .world
+                .body_eye_position(entity)
+                .or_else(|| self.world.position(entity)),
+            (None, offset) => offset,
+        };
         let (direction, length) = if segment.get("$").and_then(Json::as_str) == Some("STU_E5D454BA")
         {
             let end_pos =

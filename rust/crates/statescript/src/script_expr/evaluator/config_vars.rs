@@ -154,7 +154,7 @@ impl Evaluator {
                     _ => return Err(EvalError::MalformedConfig("asset category operand")),
                 }
             }
-            "STU_8556841E" => {
+            "STU_8556841E" | "STU_43CF7A79" => {
                 if native_fields(config, &["m_entityDef", "m_resourceKey"])
                     && config.get("m_resourceKey") == Some(&Json::Null)
                     && config.get("m_entityDef") == Some(&Json::Null)
@@ -619,6 +619,18 @@ impl Evaluator {
                     .related_entity(relation, entity)
                     .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
                 Value::Entity(related)
+            }
+            "STU_94AED9DC"
+                if native_fields(config, &["m_hero", "m_resourceKey"])
+                    && child(config, "m_resourceKey").is_null() =>
+            {
+                let hero = self.config(child(config, "m_hero"), context, nested)?;
+                match first_scalar(&hero) {
+                    Some(Value::Asset(hero)) if *hero >> 48 == 0x02e0 => context
+                        .hero_gameplay_entity(*hero)
+                        .map_or(initial, Value::Asset),
+                    _ => initial,
+                }
             }
             "STU_2B2E2F6D" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());

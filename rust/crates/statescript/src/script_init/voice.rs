@@ -677,6 +677,10 @@ impl Context for InstanceContext<'_> {
         self.world.entity_hero(self.site, entity)
     }
 
+    fn hero_gameplay_entity(&mut self, hero: u64) -> Option<u64> {
+        self.graphs.hero_gameplay_entity(hero)
+    }
+
     fn entity_knockback_scale(&mut self, entity: u32) -> f64 {
         self.read_native = true;
         self.world.entity_knockback_scale(self.site, entity)
