@@ -364,6 +364,7 @@ pub(super) struct InstanceContext<'a> {
     pub(super) world: &'a mut dyn World,
     pub(super) site: Site,
     pub(super) reads: Vec<VarKey>,
+    pub(super) priority_reads: Vec<VarKey>,
     pub(super) foreign_reads: Vec<(u32, u32)>,
     pub(super) parameters: Option<&'a Variables>,
     pub(super) cycle_candidate: Option<i64>,
@@ -798,6 +799,9 @@ impl Context for InstanceContext<'_> {
     fn would_stack_to_top(&mut self, variable: Variable, priority: StackPriority) -> Option<bool> {
         let key = source_key(self.site.instance, variable);
         self.read(key);
+        if !self.priority_reads.contains(&key) {
+            self.priority_reads.push(key);
+        }
         Some(self.machine.allows_stack(key, priority, None))
     }
 }

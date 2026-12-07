@@ -28,6 +28,7 @@ mod observation_sample;
 mod observer_eye_position;
 mod parent_owned_state;
 mod physics_explosion;
+mod priority_controls;
 mod projected_messages;
 mod relocation;
 mod retail_semantics;

@@ -831,6 +831,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 under: false,
             };
         }
+        self.machine
+            .priority_watches
+            .retain(|(_, watcher)| *watcher != key);
         if let Some(watched_vars) = self.machine.state_watches.remove(&key) {
             for var_key in watched_vars {
                 if let Some(watchers) = self.machine.watchers.get_mut(&var_key) {
@@ -1191,6 +1194,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.machine
                 .state_foreign_watches
                 .retain(|watcher, _| watcher.instance != id);
+            self.machine.priority_watches.retain(|(variable, watcher)| {
+                watcher.instance != id
+                    && !matches!(*variable, VarKey::Instance(instance, _) if instance == id)
+            });
             self.machine.watchers.retain(|key, watchers| {
                 if matches!(key, VarKey::Instance(instance, _) if *instance == id) {
                     return false;

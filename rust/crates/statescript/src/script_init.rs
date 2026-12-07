@@ -713,6 +713,7 @@ impl Component {
                 node: Some(node.pos),
             },
             reads: Vec::new(),
+            priority_reads: Vec::new(),
             foreign_reads: Vec::new(),
             cycle_candidate: None,
             parameters: None,

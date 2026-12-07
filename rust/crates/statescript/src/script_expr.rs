@@ -35,6 +35,8 @@ pub enum EntityRelation {
     AiControlEntity,
     ControllerBodyField,
     CreatorBody,
+    ScriptReferenceEntity,
+    ScriptOriginalSourceEntity,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

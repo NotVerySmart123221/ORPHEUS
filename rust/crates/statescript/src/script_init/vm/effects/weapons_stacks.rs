@@ -715,7 +715,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             })
             .unwrap_or(entries.len());
         entries.insert(at, link);
-        self.notify_value(target, &old, None)?;
+        self.notify_priority_change(target, &old)?;
         self.sync_stack(target, depth)
     }
 
@@ -831,7 +831,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.machine.links.remove(&target);
             }
         }
-        self.notify_value(target, &old, None)
+        self.notify_priority_change(target, &old)
     }
 
     pub(in crate::script_init) fn update_stack(&mut self, key: StateKey) -> Result<(), InitFault> {

@@ -768,6 +768,7 @@ fn creator_body_selector_uses_the_typed_host_relation() {
     struct Host {
         target: Value,
         creator: Option<u32>,
+        relation: EntityRelation,
         requests: Vec<u32>,
     }
     impl Context for Host {
@@ -783,7 +784,7 @@ fn creator_body_selector_uses_the_typed_host_relation() {
         }
 
         fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
-            assert_eq!(relation, EntityRelation::CreatorBody);
+            assert_eq!(relation, self.relation);
             self.requests.push(entity);
             self.creator
         }
@@ -801,6 +802,12 @@ fn creator_body_selector_uses_the_typed_host_relation() {
         let mut host = Host {
             target,
             creator: case["creator"].as_u64().map(|entity| entity as u32),
+            relation: match case["relation"].as_str().unwrap_or("creator") {
+                "creator" => EntityRelation::CreatorBody,
+                "reference" => EntityRelation::ScriptReferenceEntity,
+                "original_source" => EntityRelation::ScriptOriginalSourceEntity,
+                _ => panic!("unknown contract relation"),
+            },
             requests: Vec::new(),
         };
         let mut config = json!({
