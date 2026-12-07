@@ -864,6 +864,15 @@ impl RoomSimulation {
                 });
             }
         }
+        let component_script_state = |component: Option<&crate::script_init::Component>| {
+            use crate::script_entity_state::EntityScriptState;
+            match component {
+                None => EntityScriptState::Absent,
+                Some(comp) => comp.snapshot().map_or(EntityScriptState::Unavailable, |s| {
+                    EntityScriptState::Running(Arc::new(s.variables.clone()))
+                }),
+            }
+        };
         for (wire, pet) in self.iter_pets() {
             if pet.vitals.as_ref().is_none_or(|v| v.death().is_none()) {
                 script_targets.insert(
@@ -879,7 +888,7 @@ impl RoomSimulation {
                         velocity: [0.0; 3],
                         eye_position: None,
                         filter_flags: None,
-                        script_state: crate::script_entity_state::EntityScriptState::Unavailable,
+                        script_state: component_script_state(pet.component.as_ref()),
                         health: pet.vitals.is_some(),
                         health_snapshot: pet.vitals.as_ref().map(ActorHealthSnapshot::from_vitals),
                         messages: pet.component.is_some(),
@@ -904,7 +913,7 @@ impl RoomSimulation {
                         velocity: [0.0; 3],
                         eye_position: None,
                         filter_flags: None,
-                        script_state: crate::script_entity_state::EntityScriptState::Unavailable,
+                        script_state: component_script_state(dep.component.as_ref()),
                         health: dep.vitals.is_some(),
                         health_snapshot: dep.vitals.as_ref().map(ActorHealthSnapshot::from_vitals),
                         messages: dep.component.is_some(),

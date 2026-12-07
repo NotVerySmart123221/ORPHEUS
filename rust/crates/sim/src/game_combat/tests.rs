@@ -5728,3 +5728,84 @@ fn workshop_and_lua_super_mods_coexist_without_conflict() {
         Some(&WorkshopValue::Number(1.0))
     );
 }
+
+#[test]
+fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_script_state() {
+    use crate::{
+        collision_cache::{CollisionCache, Mesh, Triangle},
+        collision_scene::CollisionScene,
+        game_combat::deployables::RoomPet,
+        game_projectiles::ImpactSpawn,
+        script_entity_state::EntityScriptState,
+        script_graph::RoomSpatialNeeds,
+        script_wire::Value,
+        vitals::Vitals,
+    };
+
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let cache = CollisionCache {
+        header: serde_json::from_str(
+            r#"{"meshes":[[3,1]],"hulls":0,"models":0,"placements":0,"identifiers":[]}"#,
+        )
+        .unwrap(),
+        meshes: vec![Mesh {
+            vertices: vec![[-1.0, 0.0, 0.0], [-1.0, 2.0, 0.0], [-1.0, 0.0, 1.0]],
+            triangles: vec![Triangle {
+                corners: [0, 1, 2],
+                wings: [-1; 3],
+                mask: 0x18,
+                surface: 0,
+            }],
+        }],
+        hulls: vec![],
+        models: vec![],
+        placements: vec![],
+    };
+    let ground = CollisionScene::movement_probe(&cache, &Default::default()).unwrap();
+    room.enable_spatial_queries(false, Arc::new(ground), RoomSpatialNeeds::Queries);
+    let pet_wire = 0xD000_0001;
+    let pet_ecs = room.world.spawn_empty().id();
+    room.insert_pet_entity(
+        pet_wire,
+        RoomPet {
+            owner: 0xA000_0001,
+            ecs_entity: pet_ecs,
+            team: 0,
+            definition: 0x0400_0000_0000_1234,
+            attach: None,
+            local_offset: None,
+            position: [0.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            yaw: 0,
+            vitals: Some(Vitals::new(100.0, 0.0, 0.0)),
+            create_components: (false, false),
+            published_movement: false,
+            solid_wall: false,
+            parent_pet: None,
+            ai_fire_cooldown: 0,
+            charge_ticks: 0,
+            component: None,
+        },
+    );
+    let impact = ImpactSpawn {
+        definition: 0x0400_0000_0000_5678,
+        on_spawn_graph: None,
+    };
+    room.spawn_impact_deployable(0xA000_0001, 0, impact, [2.0, 0.0, 0.0], 0, 1);
+    room.prepare_spatial_frame(1).unwrap();
+    let frame = room.spatial_frame().expect("captured spatial frame");
+    let states: Vec<_> = frame.actor_script_states().collect();
+    assert_eq!(
+        states.len(),
+        2,
+        "expected both pet and deployable in spatial targets"
+    );
+    for (wire, script_state) in states {
+        assert!(
+            matches!(script_state, EntityScriptState::Absent),
+            "entity {wire:08X} without a script component must expose Absent, got {script_state:?}"
+        );
+        assert_eq!(script_state.read(28981), Some(Value::Null));
+        assert_eq!(script_state.read(6442), Some(Value::Null));
+    }
+}

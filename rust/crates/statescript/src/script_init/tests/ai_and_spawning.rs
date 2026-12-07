@@ -1841,3 +1841,71 @@ fn deferred_phase_runs_after_ticks_and_is_bounded_when_it_requeues() {
         Err(InitFault::WorkBudget { .. })
     ));
 }
+
+#[test]
+fn generic_player_admits_presentation_base_states_including_stu_87621906() {
+    struct GenericPlayerWorld;
+    impl World for GenericPlayerWorld {
+        fn entity_variable(&mut self, _: u32, _: u32) -> Option<Value> {
+            None
+        }
+        fn position(&mut self, _: u32) -> Option<[f64; 3]> {
+            None
+        }
+        fn admits_generic_player_runtime(&self, _site: Site) -> bool {
+            true
+        }
+    }
+
+    let fixture = graph(
+        0x0033,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug": plug(&[(1, "m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STU_87621906",
+                Some(0),
+                json!({
+                    "m_onBeginPlug": plug(&[(2, "m_inPlug")], &[]),
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var": var(100, true), "m_value": true}),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let mut world = GenericPlayerWorld;
+    let component = Component::start(
+        Arc::new(store(vec![fixture])),
+        42,
+        Variables::new(),
+        vec![Root::new(1, 0x0033)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let snapshot = component.snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "expected zero diagnostics on STU_87621906 under generic_player: {:?}",
+        snapshot.diagnostics
+    );
+    assert!(
+        snapshot.tolerated_unknowns.is_empty(),
+        "expected zero tolerated unknowns on STU_87621906: {:?}",
+        snapshot.tolerated_unknowns
+    );
+    assert_eq!(snapshot.variables.get(&100), Some(&Value::Bool(true)));
+    assert!(snapshot.instances[&1].states[&0].active);
+}

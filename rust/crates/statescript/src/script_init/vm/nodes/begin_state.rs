@@ -124,7 +124,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if let Some(kind) = self.classify_state_stage_a(id, node, registration, generic_player) {
             return kind;
         }
-        if !generic_player && encounter_base_state_shape(node) {
+        if encounter_base_state_shape(node) {
             return Some(StateKind::Plain);
         }
         if let Some(kind) = self.classify_state_stage_b(

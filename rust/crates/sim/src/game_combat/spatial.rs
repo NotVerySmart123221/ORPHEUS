@@ -69,6 +69,15 @@ impl RoomSpatialFrame {
         self.script_targets.contains_key(&entity)
     }
 
+    #[cfg(test)]
+    pub(crate) fn actor_script_states(
+        &self,
+    ) -> impl Iterator<Item = (u32, &crate::script_entity_state::EntityScriptState)> {
+        self.script_targets
+            .iter()
+            .map(|(&wire, target)| (wire, &target.script_state))
+    }
+
     pub(crate) fn is_unowned_body(&self, entity: u32) -> bool {
         self.player_wires.values().any(|&wire| wire == entity)
             || self

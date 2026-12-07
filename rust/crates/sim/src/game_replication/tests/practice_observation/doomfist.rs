@@ -369,3 +369,110 @@ fn exercise(trial: Trial) -> Impact {
     );
     impact
 }
+
+#[test]
+#[ignore = "requires the private 104319 Practice Range and stock Doomfist graphs"]
+fn prepared_practice_bots_and_empty_seismic_slam_keep_clean_scripts() {
+    let assets = SceneAssets::load(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap()).unwrap();
+    let mut scene = assets.prepare(GameMap::practice_range()).unwrap();
+    let hero = scene.heroes().get(0x02e0_0000_0000_012f).unwrap().clone();
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &PlayerCard::default(),
+    };
+    let (mut world, id, mut tick) =
+        select_practice_hero(&mut scene, &viewer, hero.guid, &mut GameEgress::default());
+    let patrol = PatrolScript::load().unwrap();
+
+    // 1. Run Seismic Slam (button 36 -> graph 0x0B27) on empty ground (0 targets hit),
+    // while Practice Range bots also fight and damage each other (triggering 0x0033:30 STU_87621906).
+    let slam_button = crate::script_runtime::held_button_mask(36).unwrap();
+    let press = 165;
+    for step in 0..press + 120 {
+        tick += 1;
+        scene.simulation_mut().prepare_movement_frame(tick).unwrap();
+        scene.simulation_mut().prepare_spatial_frame(tick).unwrap();
+        world.queue_commands(
+            tick,
+            &[Command {
+                frame: tick,
+                yaw: 0,
+                pitch: 0x2000,
+                buttons: if (press..press + 4).contains(&step) {
+                    slam_button
+                } else {
+                    0
+                },
+                ..Command::default()
+            }],
+        );
+        world
+            .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+            .unwrap();
+        assert!(
+            world.owner_script_fault.is_none(),
+            "owner script faulted at step {step}: {:?}",
+            world.owner_script_fault.as_ref().map(|f| &f.error)
+        );
+        scene.step_bots(tick, &patrol).unwrap();
+        let (room, q) = scene.bot_simulation();
+        room.finish_tick(&q, tick, TICK_PERIOD * tick).unwrap();
+    }
+
+    // 2. Verify zero stock bots faulted their StateScript (e.g. on 0033:30 STU_87621906)
+    // and every living room actor exposes a valid non-Unavailable script state.
+    let room = scene.simulation();
+    let frame = room.spatial_frame().expect("captured spatial frame");
+    let states: Vec<_> = frame.actor_script_states().collect();
+    assert!(
+        !states.is_empty(),
+        "expected living Practice Range actors in spatial frame"
+    );
+    for (wire, script_state) in states {
+        assert!(
+            !matches!(
+                script_state,
+                crate::script_entity_state::EntityScriptState::Unavailable
+            ),
+            "actor {wire:08X} exposed Unavailable script_state (faulted stock bot script?)"
+        );
+    }
+
+    // 3. Verify Doomfist's runtime has zero diagnostics, zero tolerated unknowns,
+    // and no stuck GenericModifyHealth states in 0x0B27 after an empty Seismic Slam.
+    let player = room.player_body(id).unwrap();
+    let snapshot = player.runtime.as_ref().unwrap().snapshot().unwrap();
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "unexpected player diagnostics: {:?}",
+        snapshot.diagnostics
+    );
+    assert!(
+        snapshot.tolerated_unknowns.is_empty(),
+        "unexpected player tolerated unknowns: {:?}",
+        snapshot.tolerated_unknowns
+    );
+    let slam_inst = snapshot
+        .instances
+        .values()
+        .find(|inst| inst.graph == 0x0b27)
+        .expect("Doomfist 0x0B27 instance");
+    let stuck_modify_health: Vec<u16> = slam_inst
+        .states
+        .iter()
+        .filter_map(|(&raw, st)| {
+            (st.active
+                && matches!(
+                    st.kind,
+                    crate::script_init::StateKind::GenericModifyHealth { .. }
+                ))
+            .then_some(raw)
+        })
+        .collect();
+    assert!(
+        stuck_modify_health.is_empty(),
+        "0x0B27 left GenericModifyHealth states stuck active after empty slam: {stuck_modify_health:?}"
+    );
+}

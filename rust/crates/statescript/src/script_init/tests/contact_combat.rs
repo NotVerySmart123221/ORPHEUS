@@ -631,3 +631,193 @@ fn tracked_contact_rechecks_its_transition_when_a_matching_body_enters() {
     );
     assert_eq!(instance.variables.get(&15), Some(&Value::Integer(1)));
 }
+
+#[test]
+fn discrete_one_shot_modify_health_and_continuous_track_targets_finish_cleanly() {
+    #[derive(Default)]
+    struct LocalWorld {
+        body_present: bool,
+        damage: Vec<(u32, f64)>,
+    }
+    impl World for LocalWorld {
+        fn entity_variable(&mut self, _: u32, _: u32) -> Option<Value> {
+            None
+        }
+        fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
+            match entity {
+                OWNER => Some([0.0; 3]),
+                TARGET => Some([2.0, 0.0, 0.0]),
+                _ => None,
+            }
+        }
+        fn admits_generic_player_runtime(&self, _site: Site) -> bool {
+            true
+        }
+        fn entity_alive(&self, _site: Site, entity: u32) -> bool {
+            entity == TARGET && self.body_present
+        }
+        fn swept_tracked_targets(
+            &mut self,
+            _site: Site,
+            _origin: u32,
+            _offset: [f64; 3],
+            _end_offset: Option<[f64; 3]>,
+            _local_space: bool,
+            _radius: f64,
+            _visible: bool,
+            _filter: &Json,
+        ) -> Option<Vec<TrackedTarget>> {
+            Some(if self.body_present {
+                vec![TrackedTarget {
+                    entity: TARGET,
+                    surface_distance: Some(0.5),
+                }]
+            } else {
+                Vec::new()
+            })
+        }
+        fn queue_modify_health(
+            &mut self,
+            _site: Site,
+            target: u32,
+            delta: f64,
+            _impulse: Option<[f64; 3]>,
+        ) -> bool {
+            self.damage.push((target, -delta));
+            true
+        }
+    }
+
+    // 1. One-shot discrete ModifyHealth (m_8B707686 == 1) finishes immediately even with 0 targets.
+    let one_shot = graph(
+        0x5502,
+        vec![node(
+            0,
+            "STUStatescriptStateModifyHealth",
+            Some(0),
+            json!({
+                "m_7B2B3F5C": 0,
+                "m_DD792FF0": 1,
+                "m_8B707686": 1,
+                "m_FA3ECC43": var(12, false),
+                "m_modifyHealth": {
+                    "$": "STUStatescriptModifyHealth",
+                    "m_93CDFD2F": 1,
+                    "m_amount": 50.0,
+                }
+            }),
+        )],
+        json!([0]),
+        json!([]),
+    );
+    let mut world = LocalWorld::default();
+    let mut component = Component::start(
+        Arc::new(store(vec![one_shot])),
+        OWNER,
+        Variables::new(),
+        vec![Root::listener(1, 0x5502, None)],
+        1,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .run(&mut world, |vm| {
+            vm.begin(
+                StateKey {
+                    instance: 1,
+                    raw: 0,
+                },
+                0,
+            )
+        })
+        .unwrap();
+    component.run_now(&mut world).unwrap();
+    assert!(
+        !component.snapshot().unwrap().instances[&1].states[&0].active,
+        "one-shot m_8B707686==1 ModifyHealth must finish immediately even with 0 targets"
+    );
+    assert!(world.damage.is_empty());
+
+    // 2. Continuous TrackTargets (m_1C2A9945 == 0) with direct transitionPlug -> m_beginPlug
+    // waits until a target enters, then transitions into the unscoped discrete ModifyHealth,
+    // which deals damage once and finishes cleanly.
+    let tracker_and_damage = graph(
+        0x5503,
+        vec![
+            node(
+                0,
+                "STUStatescriptStateTrackTargets",
+                Some(0),
+                json!({
+                    "m_1C2A9945": 0,
+                    "m_radius": 5.0,
+                    "m_8A2905A0": var(468, false),
+                    "m_transitionPlug": [plug(&[(1, "m_beginPlug")], &[])],
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptStateModifyHealth",
+                Some(1),
+                json!({
+                    "m_7B2B3F5C": 0,
+                    "m_DD792FF0": 3,
+                    "m_8B707686": 1,
+                    "m_FA3ECC43": var(468, false),
+                    "m_modifyHealth": {
+                        "$": "STUStatescriptModifyHealth",
+                        "m_93CDFD2F": 1,
+                        "m_amount": 75.0,
+                    }
+                }),
+            ),
+        ],
+        json!([0, 1]),
+        json!([]),
+    );
+    let mut world = LocalWorld::default();
+    let mut component = Component::start(
+        Arc::new(store(vec![tracker_and_damage])),
+        OWNER,
+        Variables::new(),
+        vec![Root::listener(1, 0x5503, None)],
+        1,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .run(&mut world, |vm| {
+            vm.begin(
+                StateKey {
+                    instance: 1,
+                    raw: 0,
+                },
+                0,
+            )
+        })
+        .unwrap();
+    let snap = component.snapshot().unwrap();
+    assert!(
+        snap.instances[&1].states[&0].active,
+        "continuous TrackTargets must remain active while 0 targets are tracked"
+    );
+    assert!(
+        !snap.instances[&1].states.get(&1).is_some_and(|s| s.active),
+        "ModifyHealth must not activate before a target is tracked"
+    );
+
+    world.body_present = true;
+    component.advance_frame(2, &mut world).unwrap();
+    let snap = component.snapshot().unwrap();
+    assert_eq!(world.damage, [(TARGET, 75.0)]);
+    assert!(
+        !snap.instances[&1].states[&0].active,
+        "TrackTargets should abort once its direct state transition fires"
+    );
+    assert!(
+        !snap.instances[&1].states[&1].active,
+        "unscoped discrete ModifyHealth must finish cleanly after applying damage"
+    );
+}

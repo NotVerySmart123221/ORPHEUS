@@ -58,9 +58,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     self.register_tick(key, self.machine.now_ms);
                 } else if on_enter {
                     let applied = self.apply_generic_modify_health_on_enter(key, node)?;
-                    if applied
-                        && (field(&node.fields, "m_8B707686").as_u64() == Some(1)
-                            || node.links("m_onFinishedPlug").next().is_some())
+                    if field(&node.fields, "m_8B707686").as_u64() == Some(1)
+                        || (applied && node.links("m_onFinishedPlug").next().is_some())
                     {
                         self.post(id, Event::Finish(key.raw))?;
                     } else {
@@ -157,7 +156,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             StateKind::TrackedTargets => self.refresh_tracked_targets(key, node)?,
             StateKind::GenericTrackedTargets => {
                 self.refresh_generic_tracked_targets(key, node)?;
-                if !array_field(&node.fields, "m_transitionPlug").is_empty() {
+                if self.should_try_tracked_targets_transition(key, node) {
                     self.try_complete(key, node, depth)?;
                 }
             }
@@ -545,6 +544,45 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         self.follow(id, node, "m_onBeginPlug", Some(key), depth)?;
         self.follow(id, node, "m_subgraphPlug", Some(key), depth)?;
+        if matches!(kind, StateKind::GenericTrackedTargets)
+            && !self.should_try_tracked_targets_transition(key, node)
+        {
+            return Ok(());
+        }
         self.try_complete(key, node, depth)
+    }
+
+    pub(in crate::script_init) fn should_try_tracked_targets_transition(
+        &self,
+        key: StateKey,
+        node: &Node,
+    ) -> bool {
+        let transitions = array_field(&node.fields, "m_transitionPlug");
+        if transitions.is_empty() {
+            return false;
+        }
+        if field(&node.fields, "m_1C2A9945").as_u64() == Some(1) {
+            return true;
+        }
+        let mut saw_link = false;
+        let mut all_begin_plugs = true;
+        for item in transitions {
+            for link in array_field(item, "links") {
+                saw_link = true;
+                if link.get(1).and_then(serde_json::Value::as_str) != Some("m_beginPlug") {
+                    all_begin_plugs = false;
+                    break;
+                }
+            }
+            if !all_begin_plugs {
+                break;
+            }
+        }
+        if saw_link && all_begin_plugs {
+            self.state(key)
+                .is_some_and(|state| !state.tracked_targets.is_empty())
+        } else {
+            true
+        }
     }
 }

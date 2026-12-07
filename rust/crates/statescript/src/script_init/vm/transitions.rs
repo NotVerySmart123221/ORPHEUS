@@ -176,9 +176,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             .state(usize::from(raw))
                             .expect("generic modify health state");
                         let applied = self.apply_generic_modify_health_on_enter(key, node)?;
-                        if applied
-                            && (field(&node.fields, "m_8B707686").as_u64() == Some(1)
-                                || node.links("m_onFinishedPlug").next().is_some())
+                        if field(&node.fields, "m_8B707686").as_u64() == Some(1)
+                            || (applied && node.links("m_onFinishedPlug").next().is_some())
                         {
                             self.post(id, Event::Finish(raw))?;
                         }
@@ -337,7 +336,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             .state(usize::from(raw))
                             .expect("generic tracked target state");
                         self.refresh_generic_tracked_targets(key, node)?;
-                        self.try_complete(key, node, 0)?;
+                        if self.should_try_tracked_targets_transition(key, node) {
+                            self.try_complete(key, node, 0)?;
+                        }
                     }
                     Some(StateKind::ViewTargets { next_sample })
                         if self.machine.frame >= next_sample =>
