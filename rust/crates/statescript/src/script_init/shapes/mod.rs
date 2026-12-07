@@ -840,5 +840,25 @@ fn native_dynamic_operand(config: &Json) -> bool {
         && script_expr::dynamic(config).is_ok_and(|value| value.is_some())
 }
 
+/// A compiled zero curve has no velocity contribution. Keep its authored
+/// lifetime instead of substituting a launch or a ground-contact timeout.
+pub(in crate::script_init) fn is_zero_motion_curve(node: &Node) -> bool {
+    let source = field(&node.fields, "m_E16940C4");
+    let curve = field(source, "m_compiled");
+    let Some(times) = field(curve, "m_timeKeys").as_array() else {
+        return false;
+    };
+    let Some(values) = field(curve, "m_valueKeys").as_array() else {
+        return false;
+    };
+    source.get("$").and_then(Json::as_str) == Some("STUAnimCurve")
+        && curve.get("$").and_then(Json::as_str) == Some("STUAnimCurveCompiled")
+        && !times.is_empty()
+        && times.len() == values.len()
+        && times.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+        && times.windows(2).all(|p| p[0].as_f64() <= p[1].as_f64())
+        && values.iter().all(|v| v.as_f64() == Some(0.0))
+}
+
 mod predicates;
 pub(in crate::script_init) use predicates::*;

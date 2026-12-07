@@ -955,6 +955,10 @@ fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
         "STU_C168636D" => StateKind::KinematicsControl { mode: 5 },
         "STU_54A1A6B6" => StateKind::KinematicsControl { mode: 6 },
         "STU_EF4C12FB" => StateKind::KinematicsControl { mode: 7 },
+        "STU_1E356736" if crate::script_init::shapes::is_zero_motion_curve(node) => {
+            // its impulse comes from the preceding authored velocity action.
+            StateKind::Plain
+        }
         "STU_6154B909" | "STU_1E356736" => StateKind::KinematicsControl { mode: 8 },
         "STU_D09BD154" => StateKind::Plain,
         "STU_43DB06B1" | "STU_41484EE1" | "STU_6C7C71D8" | "STU_C3CA88AA" => {

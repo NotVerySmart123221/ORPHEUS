@@ -53,6 +53,7 @@ mod vertical_velocity_impulse;
 mod view_targets;
 mod wall_climb_budget;
 mod wall_climb_feedback;
+mod zero_motion_curve;
 
 pub(super) use std::path::PathBuf;
 
