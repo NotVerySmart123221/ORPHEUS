@@ -451,6 +451,16 @@ pub struct TargetTagSnapshot {
 }
 
 impl TargetTagSnapshot {
+    pub fn apply_effects(&mut self, effects: &TargetTagEffects) {
+        for (&tag, counts) in &effects.0 {
+            let present = counts.suppressions == 0;
+            self.overrides
+                .entry(tag)
+                .and_modify(|current| *current &= present)
+                .or_insert(present);
+        }
+    }
+
     pub(super) fn has_known_base(&self) -> bool {
         self.base.is_some()
     }

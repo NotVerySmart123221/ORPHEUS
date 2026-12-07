@@ -13,6 +13,7 @@ mod destination_and_victory;
 mod directed_charge;
 mod elapsed_wait;
 mod facing_claim;
+mod foreign_target_tags;
 mod frame_wait;
 mod hero_resources;
 mod hook_chain;

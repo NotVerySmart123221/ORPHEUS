@@ -493,7 +493,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             "STU_B7D2C9C0" => StateKind::DisplayName { binding: None },
             "STU_E56BA8D8" if registration.shape(node.is_networked() && node.remote == -1) => {
-                StateKind::TargetTag { effect: None }
+                StateKind::TargetTag {
+                    effect: None,
+                    target_generation: None,
+                }
             }
             "STU_160F2578"
                 if registration.shape(

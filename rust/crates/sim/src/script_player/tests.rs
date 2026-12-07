@@ -5271,7 +5271,8 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
     assert_eq!(
         target_tag.kind,
         StateKind::TargetTag {
-            effect: Some(effect)
+            effect: Some(effect),
+            target_generation: None,
         }
     );
     let site = Site {
