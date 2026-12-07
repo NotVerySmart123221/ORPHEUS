@@ -212,6 +212,45 @@ impl RoomSimulation {
                 }
             }
             outcome
+        } else if let Some(pet_entity) = self.actors_index().pet_entities.get(&wire).copied() {
+            let component_opt = self
+                .world
+                .get_mut::<super::deployables::RoomPet>(pet_entity)
+                .and_then(|mut pet| pet.component.take());
+            let mut component = component_opt?;
+            let outcome = {
+                let mut host =
+                    crate::room_script_world::RoomScriptWorld::new(&mut self.world, pet_entity);
+                op.run(&mut component, &mut host)
+                    .map_err(|err| err.to_string())
+            };
+            if let Some(mut pet) = self
+                .world
+                .get_mut::<super::deployables::RoomPet>(pet_entity)
+            {
+                pet.component = Some(component);
+            }
+            outcome
+        } else if let Some(dep_entity) = self.actors_index().deployable_entities.get(&wire).copied()
+        {
+            let component_opt = self
+                .world
+                .get_mut::<super::deployables::RoomDeployable>(dep_entity)
+                .and_then(|mut dep| dep.component.take());
+            let mut component = component_opt?;
+            let outcome = {
+                let mut host =
+                    crate::room_script_world::RoomScriptWorld::new(&mut self.world, dep_entity);
+                op.run(&mut component, &mut host)
+                    .map_err(|err| err.to_string())
+            };
+            if let Some(mut dep) = self
+                .world
+                .get_mut::<super::deployables::RoomDeployable>(dep_entity)
+            {
+                dep.component = Some(component);
+            }
+            outcome
         } else {
             let mut synced_health = None;
             let outcome = {
@@ -331,7 +370,7 @@ impl RoomSimulation {
         target: u32,
         effect: u64,
     ) -> Vec<super::RoomScriptRequest> {
-        let Some(graph) = self.config().ability_rules.status_script(effect) else {
+        let Some(graph) = self.config().status_scripts.graph_for(effect) else {
             return Vec::new();
         };
         let (Some(source_body), Some(target_body)) =
@@ -378,7 +417,7 @@ impl RoomSimulation {
         target: u32,
         effect: u64,
     ) {
-        let Some(graph) = self.config().ability_rules.status_script(effect) else {
+        let Some(graph) = self.config().status_scripts.graph_for(effect) else {
             return;
         };
         self.detach_aura_status_key((source, site, target, graph));
@@ -507,7 +546,7 @@ mod tests {
         let sleep = 0x04a0_0000_0000_026f;
         let stun = 0x04a0_0000_0000_0079;
         for (effect, early_wake) in [(sleep, true), (stun, false)] {
-            let graph = room.config().ability_rules.status_script(effect).unwrap();
+            let graph = room.config().status_scripts.graph_for(effect).unwrap();
             let tick = if early_wake { 300 } else { 800 };
             room.prepare_spatial_frame(tick).unwrap();
             room.actor_status_mut(target)
@@ -594,7 +633,7 @@ mod tests {
         }
 
         let frame = 1200;
-        let graph = room.config().ability_rules.status_script(stun).unwrap();
+        let graph = room.config().status_scripts.graph_for(stun).unwrap();
         room.prepare_spatial_frame(frame).unwrap();
         room.apply_projectile_status_effect(stun, source, target, false, frame);
         assert!(room.has_active_status_script(target, graph));

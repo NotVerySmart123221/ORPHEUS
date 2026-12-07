@@ -103,17 +103,6 @@ pub(crate) struct ServerProjectileWireComponent(pub(crate) u32);
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct EnemyFlightOrderComponent(pub(crate) u64);
 
-/// Gliding Self-Destruct bomb entity: glides forward and detonates with LOS/barrier occlusion.
-#[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct SelfDestructBombComponent {
-    pub(crate) owner: u32,
-    pub(crate) team: u8,
-    pub(crate) position: Vec3,
-    pub(crate) velocity: Vec3,
-    pub(crate) detonate_tick: u32,
-    pub(crate) order: u64,
-}
-
 /// Fallen ally soul anchor entity spawned on player or bot death (10s window).
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct SoulAnchorComponent {
@@ -152,25 +141,6 @@ impl super::RoomSimulation {
             team,
             position,
             expires_tick,
-        });
-    }
-
-    pub(crate) fn spawn_self_destruct_bomb_entity(
-        &mut self,
-        owner: u32,
-        team: u8,
-        position: Vec3,
-        velocity: Vec3,
-        detonate_tick: u32,
-    ) {
-        let order = self.alloc_ecs_order();
-        self.world.spawn(SelfDestructBombComponent {
-            owner,
-            team,
-            position,
-            velocity,
-            detonate_tick,
-            order,
         });
     }
 

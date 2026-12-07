@@ -272,10 +272,14 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity || entity != sub.entity {
             return false;
         }
-        let Some(ai) = self.ai_control_mut() else {
-            return false;
-        };
-        ai.retirement_requested = true;
-        true
+        if let Some(ai) = self.ai_control_mut() {
+            ai.retirement_requested = true;
+            return true;
+        }
+        if let Some(sub_mut) = self.subject_comp_mut() {
+            sub_mut.dead = true;
+            return true;
+        }
+        false
     }
 }

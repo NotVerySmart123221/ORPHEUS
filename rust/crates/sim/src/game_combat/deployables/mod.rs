@@ -2,10 +2,7 @@
 //! impact deployables (`ImpactSpawn` / `m_49CBA3BC`) driven directly by retail
 //! 1.74 entity definitions and StateScript graphs.
 
-pub(super) use super::{
-    BotState, DuplicateStateComponent, PlayerBodyState, SelfDestructBombComponent,
-    SoulAnchorComponent,
-};
+pub(super) use super::{BotState, DuplicateStateComponent, PlayerBodyState, SoulAnchorComponent};
 
 use std::{
     sync::{
@@ -110,6 +107,7 @@ pub(super) struct RoomPet {
     pub(super) attach: Option<u32>,
     pub(super) local_offset: Option<Vec3>,
     pub(super) position: Vec3,
+    pub(super) velocity: Vec3,
     pub(super) yaw: i32,
     pub(super) vitals: Option<Vitals>,
     pub(super) create_components: (bool, bool),
@@ -169,10 +167,16 @@ impl RoomSimulation {
         extra_graph: Option<u64>,
     ) -> Option<Component> {
         let mut graph_ids = Vec::new();
-        if let Some(body) = graphs
+        let body_opt = graphs
             .entity_body(definition)
-            .or_else(|| graphs.bodies().get(&definition))
-        {
+            .or_else(|| graphs.bodies().get(&definition));
+        let mut has_script_comp = false;
+        let mut hero = 0u64;
+        if let Some(body) = body_opt {
+            has_script_comp = body.components.contains("STUStatescriptComponent");
+            if let Some(h) = body.hero.as_deref().and_then(orpheus_core::parse_guid) {
+                hero = h;
+            }
             for binding in &body.graphs {
                 if let Some(gid) = binding.graph {
                     if graphs.graph(gid).is_some() && !graph_ids.contains(&gid) {
@@ -181,12 +185,28 @@ impl RoomSimulation {
                 }
             }
         }
+        if hero == 0 {
+            hero = self
+                .actors_index()
+                .players_by_wire
+                .get(&owner)
+                .and_then(|&e| self.world.get::<PlayerBodyState>(e))
+                .map(|p| p.hero)
+                .or_else(|| {
+                    self.actors_index()
+                        .by_wire
+                        .get(&owner)
+                        .and_then(|&e| self.world.get::<BotState>(e))
+                        .map(|b| b.bot.spawn.hero)
+                })
+                .unwrap_or(0);
+        }
         if let Some(extra) = extra_graph.and_then(graph_asset_index) {
             if graphs.graph(extra).is_some() && !graph_ids.contains(&extra) {
                 graph_ids.push(extra);
             }
         }
-        if graph_ids.is_empty() {
+        if graph_ids.is_empty() && !has_script_comp {
             return None;
         }
         let roots: Vec<Root> = graph_ids
@@ -205,11 +225,11 @@ impl RoomSimulation {
                 entity,
                 controller: 0,
                 owner,
-                hero: 0,
+                hero,
                 body_definition: definition,
                 team: Some(team),
                 body_filter: 0,
-                pool_types_known: false,
+                pool_types_known: true,
                 dead: false,
                 placement_graphs: Vec::new(),
                 admits_velocity_ops: false,
@@ -225,6 +245,10 @@ impl RoomSimulation {
             crate::room_script_world::components::ScriptPoseComponent {
                 position,
                 ..Default::default()
+            },
+            crate::room_script_world::components::ScriptVitalsComponent {
+                vitals: Vitals::new(0.0, 0.0, 0.0),
+                death_source: None,
             },
             crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
         ));

@@ -252,24 +252,7 @@ impl RoomScriptWorld<'_> {
             let pose = self.pose()?;
             (sub.entity, pose.position, pose.movement.yaw)
         };
-        let mut pos = spawn.position.unwrap_or(own_pos);
-        let rules = crate::hero_ability_rules::HeroAbilityRules::defaults();
-        let at_self = (pos[0] - own_pos[0]).hypot(pos[2] - own_pos[2]) < 0.35;
-        if spawn.attach.is_none() && at_self && spawn.definition == rules.ice_wall.entity {
-            let aimed = match self.owner_select_landing(site) {
-                LandingSelection::Point(pt) => pt,
-                LandingSelection::Unhandled | LandingSelection::Invalid => {
-                    let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
-                    let (sin_y, cos_y) = rad.sin_cos();
-                    [
-                        own_pos[0] + sin_y * 6.0,
-                        own_pos[1],
-                        own_pos[2] + cos_y * 6.0,
-                    ]
-                }
-            };
-            pos = aimed;
-        }
+        let pos = spawn.position.unwrap_or(own_pos);
         let authored_pools = self
             .graphs()
             .entity_body(spawn.definition)
@@ -458,7 +441,6 @@ impl RoomScriptWorld<'_> {
         }) else {
             return false;
         };
-        let rules = crate::hero_ability_rules::HeroAbilityRules::defaults();
         let frame = self.env().spatial_frame.clone();
         if targets.is_empty() {
             let removed = self
@@ -477,7 +459,7 @@ impl RoomScriptWorld<'_> {
                         }
                     }
                 }
-                if effect == rules.sombra_hack.effect {
+                if effect != 0 && param.is_none() {
                     let _ = outbox
                         .script_requests
                         .queue_hack_health_pack(frame, entity, position);
@@ -512,7 +494,6 @@ impl RoomScriptWorld<'_> {
         }
         let dt = (elapsed_ms as f64 / 1000.0).min(0.05);
         let own_team = crate::match_scene::team_from_spawn_filter(body_filter);
-        let mut hacked_enemy = false;
         for &target in targets {
             if !valid_entity(target) {
                 continue;
@@ -528,27 +509,13 @@ impl RoomScriptWorld<'_> {
                     .iter()
                     .find(|c| c.entity == target)
                     .is_some_and(|c| own_team.is_some() && c.team == own_team);
-            if is_ally {
-                if dt > 0.0 && rules.is_heal_aura_effect(effect) {
-                    if let Some(rate) = param.filter(|r| r.is_finite() && *r > 1.0 && *r <= 300.0) {
-                        let _ = outbox
-                            .script_requests
-                            .queue_health(frame, target, rate * dt);
-                    }
+            if is_ally && dt > 0.0 && effect == 0 {
+                if let Some(rate) = param.filter(|r| r.is_finite() && *r > 1.0 && *r <= 300.0) {
+                    let _ = outbox
+                        .script_requests
+                        .queue_health(frame, target, rate * dt);
                 }
-            } else if effect == rules.sombra_hack.effect && !previously_latched.contains(&target) {
-                let _ = outbox.script_requests.queue_stun(
-                    frame,
-                    target,
-                    rules.sombra_hack.interrupt_ticks,
-                );
-                hacked_enemy = true;
             }
-        }
-        if effect == rules.sombra_hack.effect && !hacked_enemy && previously_latched.is_empty() {
-            let _ = outbox
-                .script_requests
-                .queue_hack_health_pack(frame, entity, position);
         }
         true
     }

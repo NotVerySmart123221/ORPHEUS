@@ -31,6 +31,7 @@ pub struct HitTargetPolicy {
     pub healing: bool,
     pub affects_allies: bool,
     pub affects_enemies: bool,
+    pub status_effect: Option<u64>,
 }
 
 impl Default for HitTargetPolicy {
@@ -39,6 +40,7 @@ impl Default for HitTargetPolicy {
             healing: false,
             affects_allies: false,
             affects_enemies: true,
+            status_effect: None,
         }
     }
 }
@@ -56,10 +58,16 @@ impl HitTargetPolicy {
         let affects_allies = healing || (ally_flag && ally_heal_flag);
         let affects_enemies =
             !healing && config.get("m_3E7A533D").and_then(Json::as_u64).unwrap_or(1) != 0;
+        let status_effect = modify
+            .pointer("/m_277A4ECA/m_A76A8CF6")
+            .and_then(Json::as_str)
+            .and_then(orpheus_core::parse_guid)
+            .filter(|&g| g != 0);
         Self {
             healing,
             affects_allies,
             affects_enemies,
+            status_effect,
         }
     }
 
@@ -68,6 +76,7 @@ impl HitTargetPolicy {
             healing: self.healing && other.healing,
             affects_allies: self.affects_allies || other.affects_allies,
             affects_enemies: self.affects_enemies || other.affects_enemies,
+            status_effect: self.status_effect.or(other.status_effect),
         }
     }
 }

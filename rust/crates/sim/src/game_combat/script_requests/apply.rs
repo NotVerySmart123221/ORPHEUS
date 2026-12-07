@@ -99,12 +99,8 @@ impl RoomSimulation {
             killer: source.wire,
         };
         match request.effect {
-            ScriptEffect::Health(mut effect) => {
+            ScriptEffect::Health(effect) => {
                 let is_heal = matches!(effect, HealthEffect::Heal(_));
-                if let HealthEffect::Damage(ref mut amount) = effect {
-                    *amount =
-                        self.scale_continuous_beam_damage(source.wire, request.wire, *amount, tick);
-                }
                 if let Some(outcome) = self.apply_health(request.wire, effect, death, now, None)? {
                     if is_heal && outcome.delta > 0.0 {
                         self.deliver_applied_heal(source.wire, request.wire, outcome.delta);
@@ -143,8 +139,6 @@ impl RoomSimulation {
                 if same_team_other {
                     return Ok(());
                 }
-                let damage =
-                    self.scale_continuous_beam_damage(attacker.wire, request.wire, damage, tick);
                 if damage > 0.0 {
                     let target_facts = self
                         .sample_health_body(request.wire)
@@ -233,16 +227,9 @@ impl RoomSimulation {
                 }
             }
             ScriptEffect::Message(message) => {
-                // Authored hero ability messages with room-level gameplay semantics:
-                // - Mercy Resurrect (`0x0785` / `0x1BBE` / `0x0959`) -> revive fallen ally SoulAnchor
-                // - Roadhog Chain Hook (`0x01B3` / `0x076B` / `0x0A44` / `0x0B57`) -> 2-stage hook pull
-                // - Junkrat Concussion Mine detonate (`0x013D` / `0x013E` / `0x013F`) -> remote mine blast
+                // Route authored StateScript messages directly to the target entity VM.
                 let topic = message.id;
-                let source_is_mercy = self
-                    .world
-                    .get::<PlayerBodyState>(source.entity)
-                    .is_some_and(|state| state.hero == 0x02e0_0000_0000_0004);
-                if source_is_mercy
+                if request.wire == source.wire
                     && matches!(
                         topic,
                         0x0240_0000_0000_0785 | 0x0240_0000_0000_1bbe | 0x0240_0000_0000_0959
@@ -263,21 +250,6 @@ impl RoomSimulation {
                             );
                         }
                     }
-                } else if matches!(
-                    topic,
-                    0x0240_0000_0000_01b3
-                        | 0x0240_0000_0000_076b
-                        | 0x0240_0000_0000_0a44
-                        | 0x0240_0000_0000_0b57
-                ) && request.wire != source.wire
-                {
-                    let hostile = self.config().free_for_all
-                        || self.actor_team(source.wire) != self.actor_team(request.wire);
-                    if hostile {
-                        self.attach_roadhog_hook_pull(source.wire, request.wire, tick);
-                    }
-                } else if matches!(topic, 0x0240_0000_0000_013d..=0x0240_0000_0000_013f) {
-                    self.detonate_owner_concussion_mine(source.wire, tick, now);
                 }
                 self.route_room_message(request.wire, request.entity, source.wire, message);
             }
@@ -331,17 +303,7 @@ impl RoomSimulation {
                     return Ok(());
                 }
                 self.apply_actor_stun(request.wire, tick, ticks);
-                // Roadhog Chain Hook latch stun at distance -> engage 2-stage pull.
-                let roadhog_body = self.config().ability_rules.roadhog_hook.body;
-                let is_roadhog = self
-                    .actors_index()
-                    .players_by_wire
-                    .get(&source.wire)
-                    .and_then(|&ent| self.world.get::<PlayerBodyState>(ent))
-                    .is_some_and(|p| p.body_template == roadhog_body);
-                if is_roadhog && request.wire != source.wire {
-                    self.attach_roadhog_hook_pull(source.wire, request.wire, tick);
-                } else if request.wire != source.wire {
+                if request.wire != source.wire {
                     self.award_retail_score_event(
                         source.wire,
                         25,
@@ -865,21 +827,14 @@ impl RoomSimulation {
                                     .multikill_target_allowed(&facts.tags)
                             })
                     }));
-        let genji_body = self.config().ability_rules.genji_dash_reset.body;
         let Some(mut player) = self.world.get_mut::<PlayerBodyState>(entity) else {
             return;
         };
-        let is_genji = player.body_template == genji_body;
         if let Some(runtime) = player.runtime.as_mut() {
             runtime.set_on_fire(owner_on_fire);
         }
         if let Some((target, runtime)) = target.zip(player.runtime.as_mut()) {
             let _ = runtime.receive_authored_elimination_feedback(target.into());
-        }
-        if is_genji {
-            if let Some(runtime) = player.runtime.as_mut() {
-                let _ = runtime.reset_all_cooldowns();
-            }
         }
         if !eligible {
             return;

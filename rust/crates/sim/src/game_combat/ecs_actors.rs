@@ -7,8 +7,11 @@ impl RoomSimulation {
         std::mem::take(&mut self.events_mut().completed_career_records)
     }
 
-    pub fn set_ability_rules(&mut self, rules: Arc<crate::hero_ability_rules::HeroAbilityRules>) {
-        self.config_mut().ability_rules = rules;
+    pub fn set_status_scripts(
+        &mut self,
+        scripts: Arc<crate::status_catalog::StatusScriptsCatalog>,
+    ) {
+        self.config_mut().status_scripts = scripts;
     }
 
     pub fn set_game_params(&mut self, params: Arc<crate::game_params::GameParamsCatalog>) {

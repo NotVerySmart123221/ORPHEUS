@@ -137,44 +137,21 @@ impl RoomSimulation {
             return;
         }
         let graphs_and_mode = self.deployable_graphs();
-        let ice_wall = self.config().ability_rules.ice_wall.clone();
-        let is_ice_wall_root = definition == ice_wall.entity && attach.is_none();
-        let (vitals, authored_body_vitals) = if is_ice_wall_root {
-            (Some(Vitals::new(ice_wall.pillar_health, 0.0, 0.0)), false)
-        } else {
-            resolve_entity_vitals(
-                graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
-                definition,
-                max_health,
-            )
-        };
-        // Brigitte's personal barrier (`0x2284`) spawns without `m_888BCD8B`, so
-        // attach it cleanly to Brigitte's front left arm on the wire.
-        const BRIG_SHIELD_DEF: u64 = 0x0400_0000_0000_2284;
-        let (attach, local_offset) = if definition == BRIG_SHIELD_DEF && attach.is_none() {
-            (Some(owner), Some([0.0, 1.0, 0.95]))
-        } else {
-            (attach, local_offset)
-        };
+        let entity_body_components = graphs_and_mode.as_ref().and_then(|(g, _)| {
+            g.entity_body(definition)
+                .or_else(|| g.bodies().get(&definition))
+                .map(|b| b.components.clone())
+        });
+        let (mut vitals, authored_body_vitals) = resolve_entity_vitals(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            definition,
+            max_health,
+        );
         let create_components = resolve_entity_mirror_components(
             graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
             definition,
             authored_body_vitals,
         );
-        let Some(update) = entity_create_update(
-            pet_id,
-            team,
-            HERO_BIT,
-            definition,
-            attach,
-            position,
-            yaw,
-            local_offset,
-            vitals.as_ref(),
-            create_components,
-        ) else {
-            return;
-        };
         let ecs_entity = self.world.spawn_empty().id();
         let component = if let Some((graphs, mode)) = graphs_and_mode {
             let spatial_frame = self
@@ -198,8 +175,42 @@ impl RoomSimulation {
         } else {
             None
         };
+        // If the entity's retail StateScript added a health pool at start (e.g. `STUStatescriptStateHealthPool`),
+        // adopt those vitals directly; otherwise seed `ScriptVitalsComponent` from `vitals`.
+        if let Some(mut sv) = self
+            .world
+            .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(ecs_entity)
+        {
+            if sv.vitals.maximum() > 0.0 && vitals.is_none() {
+                vitals = Some(sv.vitals.clone());
+            } else if let Some(ref v) = vitals {
+                sv.vitals = v.clone();
+            }
+        }
+        let Some(update) = entity_create_update(
+            pet_id,
+            team,
+            HERO_BIT,
+            definition,
+            attach,
+            position,
+            yaw,
+            local_offset,
+            vitals.as_ref(),
+            create_components,
+        ) else {
+            let _ = self.world.despawn(ecs_entity);
+            return;
+        };
         let max_hp = vitals.as_ref().map_or(0.0, Vitals::maximum);
-        let solid_wall = is_ice_wall_root;
+        let solid_wall = attach.is_none()
+            && entity_body_components.as_ref().is_some_and(|c| {
+                c.contains("STUHealthComponent")
+                    && c.contains("STUPetComponent")
+                    && !c.contains("STUWeaponComponent")
+                    && !c.contains("STUProjectileVisualComponent")
+                    && !c.contains("STUMoverComponent")
+            });
         let charge_ticks = if attach.is_none() && max_hp >= 800.0 {
             186 // ~3.0s opening charge for B.O.B. companions
         } else {
@@ -215,6 +226,7 @@ impl RoomSimulation {
                 attach,
                 local_offset,
                 position,
+                velocity: [0.0; 3],
                 yaw,
                 vitals,
                 create_components,
@@ -227,104 +239,123 @@ impl RoomSimulation {
             },
         );
         self.events_mut().created.push(update);
-        // Mei Ice Wall: automatically spawn flanking destructible solid pillars perpendicular to yaw.
-        if is_ice_wall_root {
-            let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
-            let (sin_y, cos_y) = rad.sin_cos();
-            let right = [cos_y, 0.0, -sin_y];
-            for &idx in &ice_wall.flank_offsets {
-                let offset = f64::from(idx) * ice_wall.pillar_spacing;
-                let pillar_pos = [
-                    position[0] + right[0] * offset,
-                    position[1],
-                    position[2] + right[2] * offset,
-                ];
-                let pillar_id = next_pet_wire_id();
-                let pillar_vitals = Vitals::new(ice_wall.pillar_health, 0.0, 0.0);
-                let pillar_components = create_components;
-                if let Some(pillar_update) = entity_create_update(
-                    pillar_id,
-                    team,
-                    HERO_BIT,
-                    definition,
-                    None,
-                    pillar_pos,
-                    yaw,
-                    None,
-                    Some(&pillar_vitals),
-                    pillar_components,
-                ) {
-                    let pillar_ecs = self.world.spawn_empty().id();
-                    self.insert_pet_entity(
-                        pillar_id,
-                        RoomPet {
-                            owner,
-                            ecs_entity: pillar_ecs,
-                            team,
-                            definition,
-                            attach: None,
-                            local_offset: None,
-                            position: pillar_pos,
-                            yaw,
-                            vitals: Some(pillar_vitals),
-                            create_components: pillar_components,
-                            published_movement: false,
-                            solid_wall: true,
-                            parent_pet: Some(pet_id),
-                            ai_fire_cooldown: 0,
-                            charge_ticks: 0,
-                            component: None,
-                        },
-                    );
-                    self.events_mut().created.push(pillar_update);
-                }
-            }
-        }
     }
 
-    /// Spawn a 5-pillar solid destructible Ice Wall perpendicular to `yaw`,
-    /// where each pillar has independent HP and blocks movement + rays for both teams.
-    #[cfg(test)]
-    pub(in crate::game_combat) fn spawn_ice_wall_pillars(
+    /// Retain an unpossessed `.003` entity (e.g. D.Va's ejected MEKA running `0x0b2f`)
+    /// as a room-authoritative `RoomPet` carrying its live StateScript `Component`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn retain_unpossessed_entity_pet(
         &mut self,
         owner: u32,
+        hero: u64,
         team: u8,
         definition: u64,
-        center: Vec3,
+        position: Vec3,
+        velocity: Vec3,
         yaw: i32,
+        mut component: Component,
         tick: u32,
-    ) -> Vec<u32> {
-        let ice_wall = self.config().ability_rules.ice_wall.clone();
-        let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
-        let (sin_y, cos_y) = rad.sin_cos();
-        let right = [cos_y, 0.0, -sin_y];
-        let mut ids = Vec::with_capacity(ice_wall.flank_offsets.len() + 1);
-        for idx in -2i32..=2i32 {
-            let offset = f64::from(idx) * ice_wall.pillar_spacing;
-            let pos = [
-                center[0] + right[0] * offset,
-                center[1],
-                center[2] + right[2] * offset,
-            ];
-            let id = next_pet_wire_id();
-            self.spawn_room_pet(
-                owner,
-                team,
-                id,
-                definition,
-                None,
-                pos,
-                yaw,
-                Some(ice_wall.pillar_health),
-                None,
-                tick,
-            );
-            if let Some(mut pet) = self.pet_mut(id) {
-                pet.solid_wall = true;
-            }
-            ids.push(id);
+    ) {
+        let pet_id = next_pet_wire_id();
+        component.rebind_owner(pet_id);
+        let graphs_and_mode = self.deployable_graphs();
+        let (vitals, authored_body_vitals) = resolve_entity_vitals(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            definition,
+            None,
+        );
+        let create_components = resolve_entity_mirror_components(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            definition,
+            authored_body_vitals,
+        );
+        let Some(update) = entity_create_update(
+            pet_id,
+            team,
+            HERO_BIT,
+            definition,
+            None,
+            position,
+            yaw,
+            None,
+            vitals.as_ref(),
+            create_components,
+        ) else {
+            return;
+        };
+        let ecs_entity = self.world.spawn_empty().id();
+        if let Some((graphs, mode)) = graphs_and_mode {
+            let mut env =
+                crate::room_script_world::components::ScriptEnvResource::new(graphs, mode);
+            env.spatial_frame = self
+                .spatial()
+                .spatial_frame
+                .as_ref()
+                .map(|(_, f)| Arc::clone(f));
+            env.frame = tick;
+            env.free_for_all = self.config().free_for_all;
+            self.world.insert_resource(env);
         }
-        ids
+        self.world.entity_mut(ecs_entity).insert((
+            crate::room_script_world::components::ScriptSubjectComponent {
+                entity: pet_id,
+                controller: 0,
+                owner,
+                hero,
+                body_definition: definition,
+                team: Some(team),
+                body_filter: 0,
+                pool_types_known: true,
+                dead: false,
+                placement_graphs: Vec::new(),
+                admits_velocity_ops: false,
+                admits_generic_runtime: true,
+                admits_generic_beam: true,
+                admits_dynamic_rigid_bodies_query: false,
+                admits_local_command_query: false,
+                in_transfer_startup: false,
+                controller_on_fire: false,
+                voice_variant_counter: 0,
+                voice_cooldowns: std::collections::BTreeMap::new(),
+            },
+            crate::room_script_world::components::ScriptPoseComponent {
+                position,
+                ..Default::default()
+            },
+            crate::room_script_world::components::ScriptVitalsComponent {
+                vitals: vitals.clone().unwrap_or_else(|| Vitals::new(0.0, 0.0, 0.0)),
+                death_source: None,
+            },
+            crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
+        ));
+        let glide_vel = if velocity[0].hypot(velocity[2]) > 0.5 {
+            velocity
+        } else {
+            [0.0; 3]
+        };
+        self.insert_pet_entity(
+            pet_id,
+            RoomPet {
+                owner,
+                ecs_entity,
+                team,
+                definition,
+                attach: None,
+                local_offset: None,
+                position,
+                velocity: glide_vel,
+                yaw,
+                vitals,
+                create_components,
+                published_movement: glide_vel != [0.0; 3],
+                solid_wall: false,
+                parent_pet: None,
+                ai_fire_cooldown: 0,
+                charge_ticks: 0,
+                component: Some(component),
+            },
+        );
+        self.events_mut().created.push(update);
     }
 
     /// Return solid blocking capsules for all living wall pillars so players
@@ -1110,6 +1141,42 @@ impl RoomSimulation {
                     let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) else {
                         continue;
                     };
+                    let speed = pet.velocity[0].hypot(pet.velocity[2]);
+                    if speed > 0.1 {
+                        let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+                        let step = [
+                            pet.velocity[0] * dt,
+                            pet.velocity[1] * dt,
+                            pet.velocity[2] * dt,
+                        ];
+                        let step_len = step[0].hypot(step[1]).hypot(step[2]);
+                        let blocked = step_len > 1e-4
+                            && frame.as_deref().is_some_and(|f| {
+                                let origin =
+                                    [pet.position[0], pet.position[1] + 0.9, pet.position[2]];
+                                let dir =
+                                    [step[0] / step_len, step[1] / step_len, step[2] / step_len];
+                                let site = Site {
+                                    entity: id,
+                                    instance: 0,
+                                    graph: 0,
+                                    node: None,
+                                };
+                                f.ray_cast(site, tick, origin, dir, step_len + 0.7)
+                                    .flatten()
+                                    .is_some()
+                            });
+                        if blocked {
+                            pet.velocity = [0.0; 3];
+                        } else {
+                            pet.position[0] += step[0];
+                            pet.position[1] += step[1];
+                            pet.position[2] += step[2];
+                            pet.velocity[0] *= 0.97;
+                            pet.velocity[2] *= 0.97;
+                            pet.published_movement = true;
+                        }
+                    }
                     (pet.component.take(), pet.position)
                 };
                 if let Some(mut component) = component_opt.take() {
@@ -1141,7 +1208,20 @@ impl RoomSimulation {
                         }
                     }
                 }
+                let script_dead = self
+                    .world
+                    .get::<crate::room_script_world::components::ScriptSubjectComponent>(entity)
+                    .is_some_and(|s| s.dead);
+                let synced_vitals = self
+                    .world
+                    .get::<crate::room_script_world::components::ScriptVitalsComponent>(entity)
+                    .map(|sv| sv.vitals.clone());
                 let health_info = self.world.get_mut::<RoomPet>(entity).and_then(|mut pet| {
+                    if let Some(sv) = synced_vitals {
+                        if sv.maximum() > 0.0 && pet.vitals.is_none() {
+                            pet.vitals = Some(sv);
+                        }
+                    }
                     let wire_vitals = pet.create_components.1;
                     pet.vitals.as_mut().map(|vitals| {
                         (
@@ -1152,9 +1232,11 @@ impl RoomSimulation {
                 });
                 if let Some((health_update, died)) = health_info {
                     self.events_mut().scripted_health.extend(health_update);
-                    if died {
+                    if died || script_dead {
                         dead_pets.push(id);
                     }
+                } else if script_dead {
+                    dead_pets.push(id);
                 }
             }
             for id in dead_pets {
@@ -1213,10 +1295,23 @@ impl RoomSimulation {
                     }
                 }
             }
+            let script_dead = self
+                .world
+                .get::<crate::room_script_world::components::ScriptSubjectComponent>(entity)
+                .is_some_and(|s| s.dead);
+            let synced_vitals = self
+                .world
+                .get::<crate::room_script_world::components::ScriptVitalsComponent>(entity)
+                .map(|sv| sv.vitals.clone());
             let Some(mut deployable) = self.world.get_mut::<RoomDeployable>(entity) else {
                 continue;
             };
             let deployable = &mut *deployable;
+            if let Some(sv) = synced_vitals {
+                if sv.maximum() > 0.0 && deployable.vitals.is_none() {
+                    deployable.vitals = Some(sv);
+                }
+            }
             if let (Some(effects), Some(encoder)) = (&deployable.armed_effects, &encoder) {
                 if deployable.observer_baseline.is_none()
                     && tick.saturating_sub(deployable.spawned_tick) >= effects.ticks
@@ -1237,7 +1332,7 @@ impl RoomSimulation {
                 .vitals
                 .as_mut()
                 .and_then(|vitals| take_entity_health(id, vitals, wire_vitals));
-            let is_expired = deployable.is_expired(tick);
+            let is_expired = script_dead || deployable.is_expired(tick);
             self.events_mut().scripted_health.extend(health_update);
             if is_expired {
                 expired.push(id);

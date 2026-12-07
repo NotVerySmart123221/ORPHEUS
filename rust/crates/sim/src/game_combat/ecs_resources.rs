@@ -25,7 +25,6 @@ use crate::{
     game_progression::{CareerMatchRecord, MatchScoreboard},
     game_replay::{HighlightRecorder, VoiceChatRouter},
     game_stats::StatsCatalog,
-    hero_ability_rules::HeroAbilityRules,
     map_environment::MapEnvironment,
     pve_encounter::{messages::DefenderMessage, voice::VoiceRequest},
     pvp_mode::{PvpObjectiveRuntime, collision::PayloadContacts},
@@ -36,6 +35,7 @@ use crate::{
     script_graph::GraphStore,
     sim_ecs::EntityRegistry,
     skin_resolver::SkinResolver,
+    status_catalog::StatusScriptsCatalog,
     world::EntityUpdate,
 };
 
@@ -108,7 +108,7 @@ pub(crate) struct RoomConfigResource {
     pub(crate) body_contact_sets: BTreeMap<u64, u16>,
     pub(crate) received_damage_feedback: bool,
     pub(crate) environment: MapEnvironment,
-    pub(crate) ability_rules: Arc<HeroAbilityRules>,
+    pub(crate) status_scripts: Arc<StatusScriptsCatalog>,
     pub(crate) game_params: Arc<GameParamsCatalog>,
     pub(crate) skin_resolver: Arc<SkinResolver>,
     pub(crate) combat_active: bool,
@@ -136,7 +136,7 @@ impl Default for RoomConfigResource {
             body_contact_sets: BTreeMap::new(),
             received_damage_feedback: false,
             environment: MapEnvironment::default(),
-            ability_rules: HeroAbilityRules::default_shared(),
+            status_scripts: StatusScriptsCatalog::empty_shared(),
             game_params: Arc::default(),
             skin_resolver: Arc::new(SkinResolver::default()),
             combat_active: false,

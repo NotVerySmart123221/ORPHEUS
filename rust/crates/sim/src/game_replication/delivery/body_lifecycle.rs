@@ -80,12 +80,23 @@ impl WorldDelivery {
         let Some(entity) = self.next_body(now) else {
             return Ok(());
         };
-        let dva = crate::hero_ability_rules::HeroAbilityRules::defaults().dva_mech;
         let swap = {
             let duplicate_revert = scene
                 .simulation_mut()
                 .take_pending_duplicate_revert(self.owner);
             let is_revert = duplicate_revert.is_some();
+            let old_body_template = scene
+                .simulation()
+                .player_body(body.id)
+                .map(|s| s.body_template);
+            let is_possessable_entity = old_body_template.is_some_and(|old_body| {
+                scene
+                    .simulation()
+                    .config()
+                    .script_graphs
+                    .as_ref()
+                    .is_some_and(|(g, _)| g.entity_body(old_body).is_some())
+            });
             let Some(state) = scene.simulation_mut().player_body_mut(body.id) else {
                 return Ok(());
             };
@@ -102,38 +113,30 @@ impl WorldDelivery {
             }
             let pose = state.mover.pose();
             let old_body = state.body_template;
+            let detached_component = if !is_revert && is_possessable_entity {
+                state.runtime.take().and_then(|rt| rt.into_component())
+            } else {
+                None
+            };
             (
                 new_body,
                 old_body,
                 pose.position,
                 pose.velocity,
                 pose.yaw,
-                is_revert,
+                detached_component,
             )
         };
-        // D.Va Call Mech crush (Pilot -> MEKA): AoE damage + knockback from HeroAbilityRules.
-        if swap.1 == dva.pilot_body && swap.0 == dva.meka_body {
-            scene.simulation_mut().apply_call_mech_crush(
+        if let Some(component) = swap.5 {
+            scene.simulation_mut().retain_unpossessed_entity_pet(
                 body.id.entity,
+                body.hero,
                 viewer.team,
+                swap.1,
                 swap.2,
-                tick,
-                now,
-            );
-        }
-        // D.Va Self-Destruct eject (MEKA -> Pilot): glide (or stand still) & detonate.
-        // 0-HP Mech destruction uses a revert (`swap.5`) and does not arm a Self-Destruct bomb.
-        if !swap.5 && swap.1 == dva.meka_body && swap.0 == dva.pilot_body {
-            let velocity = if swap.3[0].hypot(swap.3[2]) > dva.self_destruct_min_speed {
-                swap.3
-            } else {
-                [0.0; 3]
-            };
-            scene.simulation_mut().spawn_self_destruct_bomb(
-                body.id.entity,
-                viewer.team,
-                swap.2,
-                velocity,
+                swap.3,
+                swap.4,
+                component,
                 tick,
             );
         }

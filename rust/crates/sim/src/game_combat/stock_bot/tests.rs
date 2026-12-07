@@ -1370,8 +1370,8 @@ fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
         let room = prepared.simulation_mut();
         assert_eq!(
             room.config()
-                .ability_rules
-                .status_script(ANA_NANO_BOOST_EFFECT),
+                .status_scripts
+                .graph_for(ANA_NANO_BOOST_EFFECT),
             Some(0x0b9f),
             "status_scripts_174.json must bind Ana Nano Boost 0x04A0...0269 -> 0x0B9F"
         );

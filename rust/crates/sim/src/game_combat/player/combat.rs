@@ -556,7 +556,7 @@ impl RoomSimulation {
                 continue;
             }
             if let Some(pose) = state.history.at(view, state.target_pose()) {
-                let stance = player_stance(state, &self.config().ability_rules.postures);
+                let stance = player_stance(state);
                 candidates.push((
                     state.id.entity,
                     queries
@@ -583,7 +583,7 @@ impl RoomSimulation {
                     team: state.team,
                     pose: queries
                         .hurt_pose(state.body_template, state.target_pose())
-                        .with_stance(player_stance(state, &self.config().ability_rules.postures)),
+                        .with_stance(player_stance(state)),
                 }),
         );
     }
@@ -891,23 +891,30 @@ pub(super) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub(super) fn player_stance(
-    state: &PlayerBodyState,
-    postures: &crate::hero_ability_rules::PostureBodiesRule,
-) -> crate::game_hitscan::SkeletalStance {
+pub(super) fn player_stance(state: &PlayerBodyState) -> crate::game_hitscan::SkeletalStance {
     let m_pose = state.mover.pose();
     let speed = m_pose.velocity[0].hypot(m_pose.velocity[2]);
-    let pose = state.target_pose();
-    let is_ball_roll = (state.body_template == postures.wrecking_ball_body
-        || pose.radius >= postures.wrecking_ball_roll_min_radius)
-        && pose.height <= postures.wrecking_ball_roll_max_height
-        && speed > postures.wrecking_ball_roll_min_speed;
+    let is_ball_roll = state
+        .runtime
+        .as_ref()
+        .and_then(|rt| rt.ball_roll_speed())
+        .is_some();
+    let is_stationary_turret = state
+        .runtime
+        .as_ref()
+        .and_then(|rt| rt.movement_modifiers())
+        .is_some_and(|mods| {
+            mods.values().any(|m| {
+                m.index == 22
+                    && m.operation == crate::script_modifiers::Operation::Set
+                    && m.value == 0.0
+            })
+        })
+        && state.mover.crouched()
+        && speed < 0.2;
     let posture = if is_ball_roll {
         crate::game_hitscan::HurtPosture::Ball
-    } else if state.body_template == postures.bastion_body
-        && state.mover.crouched()
-        && speed < postures.bastion_sentry_max_speed
-    {
+    } else if is_stationary_turret {
         crate::game_hitscan::HurtPosture::Sentry
     } else {
         crate::game_hitscan::HurtPosture::Standard

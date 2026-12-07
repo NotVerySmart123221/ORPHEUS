@@ -41,7 +41,6 @@ impl RoomSimulation {
             .iter_entities()
             .filter_map(|e| {
                 (e.get::<SoulAnchorComponent>().is_some()
-                    || e.get::<SelfDestructBombComponent>().is_some()
                     || e.get::<PendingDuplicateRevertComponent>().is_some()
                     || e.get::<WitchStaffLinkComponent>().is_some())
                 .then_some(e.id())

@@ -181,8 +181,8 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_ruleset(id);
         }
-        if self.owner_input().is_some() {
-            let sub = self.subject_comp()?;
+        let sub = self.subject_comp()?;
+        if sub.hero != 0 || self.owner_input().is_some() {
             return crate::body_ruleset::get(
                 self.graphs(),
                 self.mode(),

@@ -582,11 +582,29 @@ fn play_script_stun_extracts_authored_duration_from_shared_control_graph() {
 }
 
 #[test]
-fn ice_wall_pillars_block_both_teams_and_expose_solid_capsules() {
+fn solid_wall_pillars_block_both_teams_and_expose_solid_capsules() {
     let mut sim = RoomSimulation::new(Vec::new()).unwrap();
     let owner = 0xa000_0101;
-    let pillars =
-        sim.spawn_ice_wall_pillars(owner, 0, 0x0400_0000_0000_08ba, [0.0, 0.0, 6.0], 0, 10);
+    let mut pillars = Vec::new();
+    for idx in -2i32..=2i32 {
+        let id = next_pet_wire_id();
+        sim.spawn_room_pet(
+            owner,
+            0,
+            id,
+            0x0400_0000_0000_0932,
+            None,
+            [f64::from(idx) * 1.6, 0.0, 6.0],
+            0,
+            Some(400.0),
+            None,
+            10,
+        );
+        if let Some(mut pet) = sim.pet_mut(id) {
+            pet.solid_wall = true;
+        }
+        pillars.push(id);
+    }
     assert_eq!(pillars.len(), 5);
     assert_eq!(sim.solid_wall_capsules().len(), 5);
     // Rays from BOTH allied (team 0) and enemy (team 1) are blocked by the solid wall.
@@ -635,32 +653,6 @@ fn duplicate_expiry_and_soul_anchor_resurrect_settle_cleanly() {
         .iter(&sim.world)
         .count();
     assert_eq!(remaining_anchors, 0);
-}
-
-#[test]
-fn mei_ice_wall_entity_auto_spawns_five_solid_pillars_and_cleans_up_together() {
-    let mut sim = RoomSimulation::new(Vec::new()).unwrap();
-    let owner = 0xa000_0101;
-    let root_pet = next_pet_wire_id();
-    sim.spawn_room_pet(
-        owner,
-        0,
-        root_pet,
-        0x0400_0000_0000_090b,
-        None,
-        [0.0, 0.0, 8.0],
-        0,
-        None,
-        None,
-        20,
-    );
-    // Center + 4 flanking pillars = 5 independent solid wall pillars!
-    assert_eq!(sim.active_room_pets(), 5);
-    assert_eq!(sim.solid_wall_capsules().len(), 5);
-    // Despawning the root pet cleans up all 4 flanking sub-pillars automatically.
-    sim.despawn_room_pet(root_pet);
-    assert_eq!(sim.active_room_pets(), 0);
-    assert_eq!(sim.solid_wall_capsules().len(), 0);
 }
 
 #[test]
@@ -819,4 +811,119 @@ fn piledriver_velocity_slots_and_world_space_launch_direction() {
     })
     .expect("m_E2FD6F04 upward axis must normalize");
     assert!((dir[1] - 1.0).abs() < 1e-6 && dir[0].abs() < 1e-6 && dir[2].abs() < 1e-6);
+}
+
+#[test]
+#[ignore = "requires local 104319 runtime in ORPHEUS_RUNTIME_DIR"]
+fn retail_104319_entities_and_statescript_mechanics_verify_without_static_rules() {
+    let runtime_dir = std::path::PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+    let assets = crate::scene_assets::SceneAssets::load(&runtime_dir).unwrap();
+    let mut prepared = assets
+        .prepare(crate::game_content::GameMap::practice_range())
+        .unwrap();
+    let (graphs, _mode) = prepared
+        .simulation()
+        .deployable_graphs()
+        .expect("prepared practice range must expose GraphStore");
+
+    // 1. All retail deployable/mech/barrier `.003` entities are transitively derived with `.003` components.
+    for (guid, label) in [
+        (0x0400_0000_0000_0932u64, "Mei Ice Wall pillar"),
+        (0x0400_0000_0000_103au64, "Junkrat Steel Trap"),
+        (0x0400_0000_0000_0f9bu64, "Junkrat Concussion Mine"),
+        (0x0400_0000_0000_0407u64, "D.Va MEKA"),
+        (0x0400_0000_0000_2284u64, "Brigitte Barrier Shield"),
+    ] {
+        let body = graphs
+            .entity_body(guid)
+            .unwrap_or_else(|| panic!("missing CASC .003 entity {label} ({guid:016X})"));
+        assert!(
+            !body.components.is_empty(),
+            "CASC .003 entity {label} ({guid:016X}) must carry derived component classes"
+        );
+    }
+
+    // 2. CASC-only StatusScriptsCatalog binds retail 0x053 -> 0x01B status graphs without static tables.
+    let status_scripts = &prepared.simulation().config().status_scripts;
+    assert_eq!(
+        status_scripts.graph_for(0x04a0_0000_0000_01f5),
+        Some(0x09bc)
+    );
+    assert_eq!(
+        status_scripts.graph_for(0x04a0_0000_0000_0286),
+        Some(0x0d3c)
+    );
+    assert_eq!(
+        status_scripts.graph_for(0x04a0_0000_0000_026f),
+        Some(0x0bde)
+    );
+    assert_eq!(
+        status_scripts.graph_for(0x04a0_0000_0000_0079),
+        Some(0x0228)
+    );
+
+    // 3. Global .0C6 hero_ruleset_defaults resolves Soldier: 76 Helix knockback scalar (10626) in any mode.
+    const SOLDIER_76_HERO: u64 = 0x02e0_0000_0000_006e;
+    assert!(
+        graphs
+            .mode_ruleset_value(0x0230_0000_0000_0018, SOLDIER_76_HERO, 10626)
+            .is_some(),
+        "Soldier: 76 Helix knockback scalar (10626) must resolve from CASC .0C6 rulesets"
+    );
+    assert!(
+        graphs
+            .mode_ruleset_value(0x0230_0000_0000_9999, SOLDIER_76_HERO, 10626)
+            .is_some(),
+        "hero_ruleset_defaults must resolve Soldier: 76 ruleset 10626 even for unknown modes"
+    );
+
+    // 4. Generic `.003` Ice Wall pillar (`0x0932`) spawns as `solid_wall` purely from `.003` components
+    //    and adopts 400 HP when retail `0x0636` is played via `StatusScriptOp::Play`.
+    let room = prepared.simulation_mut();
+    let owner = 0xa000_0101;
+    let pillar_id = next_pet_wire_id();
+    room.spawn_room_pet(
+        owner,
+        0,
+        pillar_id,
+        0x0400_0000_0000_0932,
+        None,
+        [0.0, 0.0, 8.0],
+        0,
+        None,
+        None,
+        10,
+    );
+    assert_eq!(room.solid_wall_capsules().len(), 1);
+    let play = PlayScript {
+        policy: 0,
+        overrides: Vec::new(),
+        graph: 0x0636,
+        source: owner,
+        parameters: Vec::new(),
+        auto_retire: false,
+    };
+    let caller = Site {
+        entity: owner,
+        instance: 1,
+        graph: 0x0622,
+        node: Some(137),
+    };
+    room.run_status_script(
+        pillar_id,
+        crate::game_combat::status_scripts::StatusScriptOp::Play {
+            caller,
+            request: &play,
+        },
+    );
+    room.advance_deployables(11);
+    let pillar_hp = room
+        .iter_pets()
+        .find(|(w, _)| *w == pillar_id)
+        .and_then(|(_, p)| p.vitals.as_ref().map(Vitals::maximum));
+    assert_eq!(
+        pillar_hp,
+        Some(400.0),
+        "retail 0x0636 STUStatescriptStateHealthPool must grant 400 HP to 0x0932 pillar"
+    );
 }

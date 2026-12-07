@@ -102,6 +102,11 @@ struct BotControllerState {
 /// A supported modifier projection is required before the mover can correct
 /// the owner's prediction, even if the current set of modifiers is empty.
 pub trait OwnerBodyRuntime: Send + Sync {
+    /// Detach the live StateScript `Component` when transferring an alternate
+    /// possessable entity out of player control into an unpossessed room entity.
+    fn into_component(self: Box<Self>) -> Option<crate::script_init::Component> {
+        None
+    }
     fn status_script(
         &mut self,
         _op: crate::game_combat::status_scripts::StatusScriptOp<'_>,

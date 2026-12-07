@@ -28,10 +28,10 @@ pub mod deadeye;
 pub mod ecs;
 pub mod entity_script_host;
 pub mod facing;
-pub mod hero_ability_rules;
 pub mod linked_aim;
 pub mod pipeline;
 pub mod pvp_rules;
+pub mod status_catalog;
 pub mod weapon_spread;
 
 pub use ecs as sim_ecs;

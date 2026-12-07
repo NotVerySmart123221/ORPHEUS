@@ -88,9 +88,9 @@ fn prepared_dva_spawns_into_meka_without_black_screen_in_practice_and_junkenstei
         .expect("active Pilot D.Va body after demech");
     assert_ne!(pilot_id, id);
     assert_eq!(
-        practice.simulation().self_destruct_bomb_count(),
+        practice.simulation().active_room_pets(),
         0,
-        "0-HP MEKA destruction must not arm a Self-Destruct bomb"
+        "0-HP MEKA destruction must not leave an unpossessed MEKA pet"
     );
     {
         let pilot = practice.simulation().player_body(pilot_id).unwrap();
@@ -221,9 +221,9 @@ fn prepared_dva_spawns_into_meka_without_black_screen_in_practice_and_junkenstei
         "D.Va Self-Destruct (button 37) should eject MEKA -> Pilot D.Va"
     );
     assert_eq!(
-        ult_scene.simulation().self_destruct_bomb_count(),
+        ult_scene.simulation().active_room_pets(),
         1,
-        "D.Va Self-Destruct eject should spawn 1 Self-Destruct bomb"
+        "D.Va Self-Destruct eject should retain the unpossessed MEKA (.003) entity running 0x0b2f"
     );
 
     // 4. Junkenstein's Revenge spawn: D.Va also swaps pre-wire into MEKA with 600 HP and no camera lock.

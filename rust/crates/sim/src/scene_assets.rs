@@ -257,7 +257,6 @@ fn scene_cache_key(runtime: &Path) -> Option<SceneCacheKey> {
         "data/game_movers_174.json",
         "data/collision_props_174.json",
         MAP_ENVIRONMENT,
-        "data/hero_ability_rules_174.json",
         crate::runtime::STATUS_SCRIPTS,
         "data/ai_spawners_174.json",
         COMBAT_HURT_VOLUMES,
@@ -286,7 +285,7 @@ pub struct SharedSceneAssets {
     collisions: Mutex<Vec<(CollisionCacheEntryKey, MapCollision)>>,
     mode_props: BTreeMap<u64, BTreeSet<u64>>,
     environment: EnvironmentCatalog,
-    ability_rules: Arc<crate::hero_ability_rules::HeroAbilityRules>,
+    status_scripts: Arc<crate::status_catalog::StatusScriptsCatalog>,
     graphs: Arc<GraphStore>,
     codecs: Option<Arc<CodecTable>>,
     owner_body_factories: Mutex<BTreeMap<u64, Option<Arc<OwnerBodyFactory>>>>,
@@ -369,8 +368,7 @@ impl SceneAssets {
             collisions: Mutex::new(Vec::new()),
             mode_props: read_mode_props(&data.join("collision_props_174.json"))?,
             environment: EnvironmentCatalog::load(runtime.join(MAP_ENVIRONMENT))?,
-            ability_rules: crate::hero_ability_rules::HeroAbilityRules::load_with_status_scripts(
-                data.join("hero_ability_rules_174.json"),
+            status_scripts: crate::status_catalog::StatusScriptsCatalog::load(
                 runtime.join(crate::runtime::STATUS_SCRIPTS),
             )?,
             graphs,
@@ -760,7 +758,7 @@ impl SceneAssets {
         simulation.set_combat_voice(Arc::clone(&self.combat_voice));
         simulation.set_body_contact_sets(self.graphs.body_contact_sets());
         simulation.set_stats_catalog(Arc::clone(&self.stats), map.mode_guid);
-        simulation.set_ability_rules(Arc::clone(&self.ability_rules));
+        simulation.set_status_scripts(Arc::clone(&self.status_scripts));
         simulation.set_game_params(Arc::clone(&self.game_params));
         simulation.set_skin_resolver(Arc::clone(&self.skin_resolver));
         simulation.enable_received_damage_feedback();

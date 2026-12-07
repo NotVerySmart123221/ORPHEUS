@@ -76,7 +76,8 @@ impl RoomSimulation {
 
     pub(crate) fn hack_health_pack(&mut self, position: [f64; 3], team: u8, tick: u32) -> bool {
         self.sync_health_pack_entities();
-        let rule = self.config().ability_rules.sombra_hack;
+        const HEALTH_PACK_INTERACT_RANGE: f64 = 15.0;
+        const HEALTH_PACK_HACK_TICKS: u32 = 62 * 45;
         let mut best: Option<(Entity, f64)> = None;
         for e in self.world.iter_entities() {
             let Some(pack) = e.get::<HealthPackComponent>() else {
@@ -85,7 +86,7 @@ impl RoomSimulation {
             let d = (pack.position[0] - position[0])
                 .hypot(pack.position[1] - position[1])
                 .hypot(pack.position[2] - position[2]);
-            if d <= rule.health_pack_range && best.is_none_or(|(_, prev)| d < prev) {
+            if d <= HEALTH_PACK_INTERACT_RANGE && best.is_none_or(|(_, prev)| d < prev) {
                 best = Some((e.id(), d));
             }
         }
@@ -93,7 +94,7 @@ impl RoomSimulation {
             return false;
         };
         if let Some(mut pack) = self.world.get_mut::<HealthPackComponent>(entity) {
-            pack.hacked_by = Some((team, tick.saturating_add(rule.health_pack_duration_ticks)));
+            pack.hacked_by = Some((team, tick.saturating_add(HEALTH_PACK_HACK_TICKS)));
             return true;
         }
         false

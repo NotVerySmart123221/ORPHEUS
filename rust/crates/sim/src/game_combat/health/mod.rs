@@ -62,14 +62,6 @@ impl RoomSimulation {
         self.settle_health(wire, HealthEffect::Damage(amount), source, now)
     }
 
-    #[cfg(test)]
-    pub fn self_destruct_bomb_count(&self) -> usize {
-        self.world
-            .iter_entities()
-            .filter(|e| e.get::<super::SelfDestructBombComponent>().is_some())
-            .count()
-    }
-
     /// Echo Duplicate or possessed alternate body (e.g. D.Va MEKA, Junkrat RIP-Tire):
     /// reaching 0 HP reverts cleanly to the primary hero body instead of counting as a death.
     pub(super) fn try_revert_dying_player_body(
@@ -89,10 +81,6 @@ impl RoomSimulation {
                         (body.hero.as_deref().and_then(orpheus_core::parse_guid) == Some(hero_guid))
                             .then_some(guid)
                     })
-                })
-                .or_else(|| {
-                    (body_template == self.config().ability_rules.dva_mech.meka_body)
-                        .then_some(self.config().ability_rules.dva_mech.pilot_body)
                 });
             primary.filter(|&primary| primary != body_template)
         });
@@ -552,9 +540,9 @@ impl RoomSimulation {
         true
     }
 
-    /// Apply a retail `m_277A4ECA` projectile status effect GUID to a live actor,
-    /// resolving authored stun/sleep/freeze durations from the loaded `GraphStore`
-    /// wrapper graphs when available instead of hardcoding hero-specific constants.
+    /// Apply a retail `m_277A4ECA` projectile status effect GUID to a live actor
+    /// using CASC-derived `StatusScriptsCatalog` (`data/status_scripts_174.json`)
+    /// and STU graph inspection on the loaded `GraphStore`.
     pub(super) fn apply_projectile_status_effect(
         &mut self,
         effect_guid: u64,
@@ -563,45 +551,123 @@ impl RoomSimulation {
         is_ally: bool,
         tick: u32,
     ) {
-        use super::status_scripts::Control;
-        use crate::hero_ability_rules::ProjectileStatusEffectBehavior as EffectBehavior;
+        use super::status_scripts::{Control, StatusScriptOp};
 
-        let Some(behavior) = self
-            .config()
-            .ability_rules
-            .projectile_status_effect(effect_guid)
-        else {
+        let Some(graph_id) = self.config().status_scripts.graph_for(effect_guid) else {
             return;
         };
-        let graph = self.config().ability_rules.status_script(effect_guid);
         if !self.admits_projectile_control(target_wire, effect_guid) {
             return;
         }
-        let graphs = self
+        let graphs_and_mode = self
             .config()
             .script_graphs
             .as_ref()
-            .map(|(g, _)| std::sync::Arc::clone(g));
-        let authored_secs = |wrapper_graph: u32, fallback: f64| -> f64 {
-            graphs
-                .as_deref()
-                .and_then(|store| extract_wrapper_stun_seconds(store, wrapper_graph))
-                .unwrap_or(fallback)
+            .map(|(g, m)| (std::sync::Arc::clone(g), *m));
+        let Some((ref store, mode)) = graphs_and_mode else {
+            return;
+        };
+        let Some(graph) = store.graph(graph_id) else {
+            return;
         };
         let secs_to_ticks = |secs: f64| -> u32 {
             crate::game_combat::Stun::from_seconds(secs).map_or(1, |s| s.ticks)
         };
 
-        match behavior {
-            EffectBehavior::Stun {
-                wrapper_graph,
-                fallback_secs,
-            } if !is_ally => {
-                let ticks = secs_to_ticks(authored_secs(wrapper_graph, fallback_secs));
+        // Classify purely from the CASC-derived StateScript graph's STU nodes.
+        let has_sleep_wake = graph
+            .nodes
+            .iter()
+            .any(|n| n.class == "STUStatescriptStateChaseVar")
+            && graph
+                .nodes
+                .iter()
+                .any(|n| n.class == "STUStatescriptStateAnim");
+        let has_stack_buildup = graph
+            .nodes
+            .iter()
+            .any(|n| n.class == "STUStatescriptStateStack")
+            && graph
+                .nodes
+                .iter()
+                .any(|n| n.class == "STUStatescriptActionPlayScript");
+        let stun_secs = extract_wrapper_stun_seconds(store, mode, graph_id);
+
+        if has_sleep_wake && !is_ally {
+            let sleep_ticks = secs_to_ticks(stun_secs.unwrap_or(5.0));
+            if self.hold_actor(target_wire, tick, sleep_ticks, Control::Sleep) {
+                self.attach_control_script(
+                    target_wire,
+                    Some(graph_id),
+                    source_wire,
+                    Control::Sleep,
+                    tick,
+                    sleep_ticks,
+                );
+                self.emit_status_vfx_feedback(source_wire, target_wire);
+                self.award_retail_score_event(
+                    source_wire,
+                    25,
+                    crate::game_progression::SCORE_LABEL_ENEMY_SLEPT,
+                    tick,
+                );
+                if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                    self.services_mut().scoreboard.record_offensive_assist_link(
+                        owner,
+                        target_wire,
+                        Self::sim_now_secs(tick),
+                    );
+                }
+            }
+            return;
+        }
+
+        if has_stack_buildup && !is_ally {
+            if !self.actor_is_cc_immune(target_wire, tick) {
+                let triggered_freeze = if let Some(mut entry) = self.actor_status_mut(target_wire) {
+                    if tick.saturating_sub(entry.chill_last_tick) > 62 {
+                        entry.chill_stacks = 0;
+                    }
+                    entry.chill_last_tick = tick;
+                    entry.chill_stacks = entry.chill_stacks.saturating_add(1);
+                    if entry.chill_stacks >= 20 {
+                        entry.chill_stacks = 0;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if triggered_freeze {
+                    let freeze_ticks = secs_to_ticks(stun_secs.unwrap_or(1.3));
+                    self.apply_actor_stun(target_wire, tick, freeze_ticks);
+                    self.emit_status_vfx_feedback(source_wire, target_wire);
+                    self.award_retail_score_event(
+                        source_wire,
+                        25,
+                        crate::game_progression::SCORE_LABEL_ENEMY_FROZEN,
+                        tick,
+                    );
+                    if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                        self.services_mut().scoreboard.record_offensive_assist_link(
+                            owner,
+                            target_wire,
+                            Self::sim_now_secs(tick),
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(secs) = stun_secs {
+            if !is_ally {
+                let ticks = secs_to_ticks(secs);
                 if self.hold_actor(target_wire, tick, ticks, Control::Stun) {
                     self.attach_control_script(
                         target_wire,
-                        graph,
+                        Some(graph_id),
                         source_wire,
                         Control::Stun,
                         tick,
@@ -623,123 +689,70 @@ impl RoomSimulation {
                     }
                 }
             }
-            EffectBehavior::Sleep {
-                wrapper_graph,
-                fallback_secs,
-            } if !is_ally => {
-                let sleep_ticks = secs_to_ticks(authored_secs(wrapper_graph, fallback_secs));
-                if self.hold_actor(target_wire, tick, sleep_ticks, Control::Sleep) {
-                    self.attach_control_script(
-                        target_wire,
-                        graph,
-                        source_wire,
-                        Control::Sleep,
-                        tick,
-                        sleep_ticks,
-                    );
-                    self.emit_status_vfx_feedback(source_wire, target_wire);
-                    self.award_retail_score_event(
-                        source_wire,
-                        25,
-                        crate::game_progression::SCORE_LABEL_ENEMY_SLEPT,
-                        tick,
-                    );
-                    if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                        self.services_mut().scoreboard.record_offensive_assist_link(
-                            owner,
-                            target_wire,
-                            Self::sim_now_secs(tick),
-                        );
-                    }
-                }
-            }
-            EffectBehavior::ChillFreeze {
-                wrapper_graph,
-                stacks,
-                fallback_secs,
-            } if !is_ally => {
-                if !self.actor_is_cc_immune(target_wire, tick) {
-                    let triggered_freeze =
-                        if let Some(mut entry) = self.actor_status_mut(target_wire) {
-                            if tick.saturating_sub(entry.chill_last_tick) > 62 {
-                                entry.chill_stacks = 0;
-                            }
-                            entry.chill_last_tick = tick;
-                            entry.chill_stacks = entry.chill_stacks.saturating_add(1);
-                            if entry.chill_stacks >= stacks {
-                                entry.chill_stacks = 0;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            false
-                        };
-                    if triggered_freeze {
-                        let freeze_ticks =
-                            secs_to_ticks(authored_secs(wrapper_graph, fallback_secs));
-                        self.apply_actor_stun(target_wire, tick, freeze_ticks);
-                        self.emit_status_vfx_feedback(source_wire, target_wire);
-                        self.award_retail_score_event(
-                            source_wire,
-                            25,
-                            crate::game_progression::SCORE_LABEL_ENEMY_FROZEN,
-                            tick,
-                        );
-                        if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                            self.services_mut().scoreboard.record_offensive_assist_link(
-                                owner,
-                                target_wire,
-                                Self::sim_now_secs(tick),
-                            );
-                        }
-                    }
-                }
-            }
-            EffectBehavior::HealModifier { duration_secs } => {
-                let ticks = secs_to_ticks(duration_secs);
-                let until = tick.saturating_add(ticks);
-                if let Some(mut entry) = self.actor_status_mut(target_wire) {
-                    if is_ally {
-                        entry.heal_boost_until = Some(until);
-                    } else {
-                        entry.anti_heal_until = Some(until);
-                    }
-                }
+            return;
+        }
+
+        let has_heal_modifier = graph.nodes.iter().any(|n| {
+            n.fields
+                .get("m_BC5E91CF")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter().any(|item| {
+                        matches!(
+                            item.get("$").and_then(serde_json::Value::as_str),
+                            Some("STU_9AF0FA80" | "STU_D8CC6B10")
+                        )
+                    })
+                })
+        });
+        if has_heal_modifier {
+            let until = tick.saturating_add(secs_to_ticks(4.0));
+            if let Some(mut entry) = self.actor_status_mut(target_wire) {
                 if is_ally {
-                    if let (Some((supporter, _)), Some((ally, _))) = (
-                        self.resolve_player_owner(source_wire),
-                        self.resolve_player_owner(target_wire),
-                    ) {
-                        self.services_mut().scoreboard.record_defensive_assist_link(
-                            supporter,
-                            ally,
-                            Self::sim_now_secs(tick),
-                        );
-                    }
+                    entry.heal_boost_until = Some(until);
                 } else {
-                    self.emit_status_vfx_feedback(source_wire, target_wire);
-                    if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                        self.services_mut().scoreboard.record_offensive_assist_link(
-                            owner,
-                            target_wire,
-                            Self::sim_now_secs(tick),
-                        );
-                    }
+                    entry.anti_heal_until = Some(until);
                 }
             }
-            EffectBehavior::HoT {
-                duration_secs,
-                total_heal,
-            } if is_ally => {
-                let ticks = secs_to_ticks(duration_secs).clamp(1, u32::from(u16::MAX)) as u16;
-                if let Some(mut entry) = self.actor_status_mut(target_wire) {
-                    entry.hot_ticks = ticks;
-                    entry.hot_per_tick = total_heal / f64::from(ticks);
-                    entry.hot_source = source_wire;
+            if is_ally {
+                if let (Some((supporter, _)), Some((ally, _))) = (
+                    self.resolve_player_owner(source_wire),
+                    self.resolve_player_owner(target_wire),
+                ) {
+                    self.services_mut().scoreboard.record_defensive_assist_link(
+                        supporter,
+                        ally,
+                        Self::sim_now_secs(tick),
+                    );
+                }
+            } else {
+                self.emit_status_vfx_feedback(source_wire, target_wire);
+                if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
+                    self.services_mut().scoreboard.record_offensive_assist_link(
+                        owner,
+                        target_wire,
+                        Self::sim_now_secs(tick),
+                    );
                 }
             }
-            _ => {}
+            return;
+        }
+
+        if self.is_biotic_over_time_status_effect(Some(effect_guid)) {
+            return;
+        }
+
+        // Generic CASC 0x053 status graph: attach directly onto the recipient VM
+        // when the graph does not contain unsupported combat-modifier action nodes.
+        let has_unsupported_modifier = graph.nodes.iter().any(|n| n.class == "STU_FF3471E9");
+        if !has_unsupported_modifier {
+            let _ = self.run_status_script(
+                target_wire,
+                StatusScriptOp::Attach {
+                    graph: graph_id,
+                    source: source_wire,
+                },
+            );
         }
     }
 
@@ -994,16 +1007,47 @@ impl RoomSimulation {
     }
 }
 
-/// Inspect a retail effect wrapper graph (`0x0228`, `0x05E7`, `0x0BDE`, etc.) for a
-/// `STUStatescriptActionPlayScript` targeting the shared stun control graph (`0x224E`)
-/// and evaluate its authored duration override (`0x0D800000000000D7`).
+/// Inspect a retail effect wrapper graph for a `STUStatescriptActionPlayScript`
+/// overriding the authored stun/control duration variable (`0x0D800000000000D7`).
 fn extract_wrapper_stun_seconds(
     graphs: &crate::script_graph::GraphStore,
+    mode: u64,
     wrapper_graph: u32,
 ) -> Option<f64> {
-    const SHARED_STUN_GUID: u64 = 0x0580_0000_0000_224e;
+    struct ModeVarContext<'a> {
+        graphs: &'a crate::script_graph::GraphStore,
+        mode: u64,
+    }
+    impl crate::script_expr::Context for ModeVarContext<'_> {
+        fn native(&mut self, config: &serde_json::Value) -> Option<crate::script_wire::Value> {
+            if config.get("$").and_then(serde_json::Value::as_str) == Some("STU_A3DEF368") {
+                return Some(crate::script_wire::Value::Entity(
+                    crate::script_runtime::GAME_MODE_ENTITY,
+                ));
+            }
+            None
+        }
+        fn entity_member(&mut self, entity: u32, id: u32) -> Option<crate::script_wire::Value> {
+            if entity != crate::script_runtime::GAME_MODE_ENTITY {
+                return None;
+            }
+            let vars = self.graphs.mode_variables(self.mode)?;
+            Some(match vars.get(&id).copied() {
+                Some(crate::script_graph::ModeValue::Bool(v)) => crate::script_wire::Value::Bool(v),
+                Some(crate::script_graph::ModeValue::Integer(v)) => {
+                    crate::script_wire::Value::Integer(v)
+                }
+                Some(crate::script_graph::ModeValue::Asset(v)) => {
+                    crate::script_wire::Value::Asset(v)
+                }
+                None => crate::script_wire::Value::Bool(false),
+            })
+        }
+    }
+
     const DURATION_VAR_GUID: u64 = 0x0d80_0000_0000_00d7;
     let graph = graphs.graph(wrapper_graph)?;
+    let mut ctx = ModeVarContext { graphs, mode };
     for node in &graph.nodes {
         if node.class != "STUStatescriptActionPlayScript" {
             continue;
@@ -1011,24 +1055,53 @@ fn extract_wrapper_stun_seconds(
         let Some(spec) = node.field("m_69F4B52C.m_6525E98B") else {
             continue;
         };
-        if crate::script_graph::asset_guid(spec.get("m_graph")?) != Some(SHARED_STUN_GUID) {
+        let Some(rows) = spec.get("m_1EB5A024").and_then(|v| v.as_array()) else {
             continue;
-        }
-        let rows = spec.get("m_1EB5A024").and_then(|v| v.as_array())?;
+        };
         for row in rows {
             if crate::script_graph::asset_guid(row.get("m_0D09D2D9")?) == Some(DURATION_VAR_GUID) {
-                let val = crate::script_expr::evaluate(
-                    row.get("m_value")?,
-                    &mut crate::script_expr::EmptyContext,
-                )
-                .ok()?;
-                let secs = match val {
-                    crate::script_wire::Value::Float(v) => v,
-                    crate::script_wire::Value::Integer(v) => v as f64,
-                    _ => continue,
-                };
-                if secs.is_finite() && secs > 0.0 {
-                    return Some(secs);
+                let value_cfg = row.get("m_value")?;
+                if let Ok(val) = crate::script_expr::evaluate(value_cfg, &mut ctx) {
+                    let secs = match val {
+                        crate::script_wire::Value::Float(v) => v,
+                        crate::script_wire::Value::Integer(v) => v as f64,
+                        _ => 0.0,
+                    };
+                    if secs.is_finite() && secs > 0.0 {
+                        return Some(secs);
+                    }
+                }
+                // Fall back to the target graph's public schema default for `DURATION_VAR_GUID`.
+                if let Some(target_idx) = spec
+                    .get("m_graph")
+                    .and_then(crate::script_graph::asset_guid)
+                    .and_then(crate::script_graph::graph_asset_index)
+                {
+                    if let Some(entries) = graphs
+                        .graph(target_idx)
+                        .and_then(|g| g.fields.get("m_publicSchema"))
+                        .and_then(|s| s.get("m_entries"))
+                        .and_then(|e| e.as_array())
+                    {
+                        for entry in entries {
+                            if crate::script_graph::asset_guid(entry.get("m_0D09D2D9")?)
+                                == Some(DURATION_VAR_GUID)
+                            {
+                                if let Ok(val) =
+                                    crate::script_expr::evaluate(entry.get("m_value")?, &mut ctx)
+                                {
+                                    let secs = match val {
+                                        crate::script_wire::Value::Float(v) => v,
+                                        crate::script_wire::Value::Integer(v) => v as f64,
+                                        _ => 0.0,
+                                    };
+                                    if secs.is_finite() && secs > 0.0 {
+                                        return Some(secs);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

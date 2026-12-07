@@ -51,6 +51,12 @@ pub struct PlayerBodyRuntime {
 }
 
 impl PlayerBodyRuntime {
+    /// Detach the live StateScript `Component` when transferring an alternate
+    /// possessable entity out of player control into an unpossessed room entity.
+    pub fn into_component(self) -> Component {
+        self.component
+    }
+
     pub(super) fn env(&self) -> &crate::room_script_world::components::ScriptEnvResource {
         self.ecs
             .resource::<crate::room_script_world::components::ScriptEnvResource>()
@@ -263,6 +269,9 @@ impl PlayerBodyRuntime {
 }
 
 impl OwnerBodyRuntime for PlayerBodyRuntime {
+    fn into_component(self: Box<Self>) -> Option<Component> {
+        Some(self.component)
+    }
     fn set_room_activity(&mut self, activity: OwnerRoomActivity) {
         self.env_mut().room_activity = Some(activity);
     }
@@ -1409,7 +1418,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     reach,
                     hit,
                 });
-                if hit_policy.affects_allies || hit_policy.healing {
+                if hit_policy.affects_allies
+                    || hit_policy.healing
+                    || hit_policy.status_effect.is_some()
+                {
                     posed.push(PosedShot::AllyHitscan(shot_box, hit_policy));
                 } else {
                     posed.push(PosedShot::Hitscan(shot_box));

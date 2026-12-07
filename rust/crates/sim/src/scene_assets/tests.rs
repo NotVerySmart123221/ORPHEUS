@@ -259,7 +259,7 @@ fn practice_only_omits_owner_runtime_when_all_owner_content_is_absent() {
             trace_contacts: false,
             shared: Arc::new(SharedSceneAssets {
                 environment: EnvironmentCatalog::default(),
-                ability_rules: crate::hero_ability_rules::HeroAbilityRules::default_shared(),
+                status_scripts: crate::status_catalog::StatusScriptsCatalog::empty_shared(),
                 junkenstein_map_world: PathBuf::new(),
                 collisions: Mutex::default(),
                 mode_props: BTreeMap::new(),
@@ -1508,7 +1508,7 @@ fn elevated_practice_patrols_reach_their_hints_without_crossing_walls() {
     assert_eq!(scene.bots().unwrap().len(), 15);
     let scripted = match assets.graphs.graph_indexes().count() {
         373 | 699 | 700 => 0,
-        405 | 736 => 15,
+        405 | 736 | 793 => 15,
         count => panic!("no patrol reference profile for the {count}-graph bundle"),
     };
     assert_eq!(scene.scripted_bots(), scripted);

@@ -165,25 +165,62 @@ impl RoomSimulation {
         Some((deflect.reflect, eye, aim))
     }
 
-    pub(super) fn is_ana_direct_rifle(
-        &self,
-        source_wire: u32,
-        damage: f64,
-        geometry: Option<crate::game_hitscan::ImpactGeometry>,
-    ) -> bool {
-        if damage < 50.0
-            || matches!(
-                geometry,
-                Some(crate::game_hitscan::ImpactGeometry::Blast { .. })
-            )
-        {
+    pub(super) fn is_biotic_over_time_status_effect(&self, effect_guid: Option<u64>) -> bool {
+        let Some(effect_guid) = effect_guid else {
             return false;
+        };
+        let Some(graph_id) = self.config().status_scripts.graph_for(effect_guid) else {
+            return false;
+        };
+        let Some((store, _)) = self.config().script_graphs.as_ref() else {
+            return false;
+        };
+        let Some(root_graph) = store.graph(graph_id) else {
+            return false;
+        };
+        let has_dual_over_time = |g: &crate::script_graph::Graph| -> bool {
+            let mut has_dmg = false;
+            let mut has_heal = false;
+            for node in &g.nodes {
+                if node.class != "STUStatescriptStateModifyHealth" {
+                    continue;
+                }
+                if node
+                    .fields
+                    .get("m_8B707686")
+                    .and_then(serde_json::Value::as_u64)
+                    != Some(1)
+                {
+                    continue;
+                }
+                let kind = node
+                    .fields
+                    .pointer("/m_modifyHealth/m_93CDFD2F")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                if kind == 1 {
+                    has_dmg = true;
+                } else {
+                    has_heal = true;
+                }
+            }
+            has_dmg && has_heal
+        };
+        if has_dual_over_time(root_graph) {
+            return true;
         }
-        self.actors_index()
-            .players_by_wire
-            .get(&source_wire)
-            .and_then(|&e| self.world.get::<PlayerBodyState>(e))
-            .is_some_and(|p| crate::game_heroes::hero_slug(p.hero) == Some("ana"))
+        root_graph.nodes.iter().any(|node| {
+            if node.class != "STUStatescriptActionPlayScript" {
+                return false;
+            }
+            node.fields
+                .pointer("/m_script/m_graph")
+                .and_then(serde_json::Value::as_str)
+                .and_then(orpheus_core::parse_guid)
+                .map(|guid| (guid & 0xffff_ffff) as u32)
+                .and_then(|child_id| store.graph(child_id))
+                .is_some_and(has_dual_over_time)
+        })
     }
 
     pub(super) fn actor_team(&self, wire: u32) -> Option<u8> {
@@ -436,14 +473,14 @@ impl RoomSimulation {
             || (policy.affects_allies
                 && !ffa
                 && self.actor_team(impact.entity) == Some(context.team));
-        let is_ana_rifle = self.is_ana_direct_rifle(shot.source, impact.damage, impact.geometry);
+        let is_over_time_dart = self.is_biotic_over_time_status_effect(policy.status_effect);
         if is_ally_heal {
             let death = Death {
                 time: context.now.as_secs_f64(),
                 frame: context.tick,
                 killer: shot.source,
             };
-            let instant_heal = if is_ana_rifle {
+            let instant_heal = if is_over_time_dart {
                 let rem = impact.damage * 0.75;
                 if let Some(mut entry) = self.actor_status_mut(impact.entity) {
                     entry.hot_ticks = 37;
@@ -472,7 +509,7 @@ impl RoomSimulation {
                 .scoreboard
                 .record_shot_hit(owner, Self::sim_now_secs(context.tick));
         }
-        if is_ana_rifle {
+        if is_over_time_dart {
             let mut dot_impact = impact;
             dot_impact.damage = impact.damage * 0.25;
             let rem = impact.damage * 0.75;
@@ -1119,7 +1156,7 @@ impl RoomSimulation {
                             !effect_guid.is_some_and(|effect| {
                                 crate::script_control::LEGACY_PROJECTILE_CONTROL
                                     .has_effect_marker(&crate::script_wire::Value::Asset(effect))
-                                    && self.config().ability_rules.status_script(effect).is_some()
+                                    && self.config().status_scripts.graph_for(effect).is_some()
                             })
                         });
                         if impact.damage == 0.0 {
@@ -1134,15 +1171,18 @@ impl RoomSimulation {
                             }
                             continue;
                         }
-                        let is_ana_rifle =
-                            self.is_ana_direct_rifle(owner.entity, impact.damage, impact.geometry);
+                        let is_over_time_dart = !matches!(
+                            impact.geometry,
+                            Some(crate::game_hitscan::ImpactGeometry::Blast { .. })
+                        ) && self
+                            .is_biotic_over_time_status_effect(effect_guid);
                         if is_ally_heal {
                             let death = Death {
                                 time: context.now.as_secs_f64(),
                                 frame: context.tick,
                                 killer: owner.entity,
                             };
-                            let instant_heal = if is_ana_rifle {
+                            let instant_heal = if is_over_time_dart {
                                 let rem = impact.damage * 0.75;
                                 if let Some(mut entry) = self.actor_status_mut(impact.entity) {
                                     entry.hot_ticks = 37;
@@ -1179,7 +1219,7 @@ impl RoomSimulation {
                             }
                             continue;
                         }
-                        if is_ana_rifle {
+                        if is_over_time_dart {
                             let mut dot_impact = *impact;
                             dot_impact.damage = impact.damage * 0.25;
                             let rem = impact.damage * 0.75;
