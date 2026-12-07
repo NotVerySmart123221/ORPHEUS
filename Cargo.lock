@@ -1028,7 +1028,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "orpheus"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "crc32fast",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-assets"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "lzma-rust2",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-bnet"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "hmac",
  "mio",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-casc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aes",
  "flate2",
@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-collision"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "lzma-rust2",
  "serde",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-content"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "indexmap",
  "orpheus-core",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "orpheus-runtime",
  "serde",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-golden-trace"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -1149,7 +1149,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-inspector"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "httparse",
  "orpheus-core",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-launcher"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "orpheus-assets",
  "orpheus-casc",
@@ -1168,7 +1168,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-lobby"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crc32fast",
  "getrandom 0.3.4",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-lua-mod"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "mlua",
  "sha2 0.10.9",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-physics"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "indexmap",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-relay"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1221,7 +1221,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-runtime"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "roxmltree",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-sim"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "flate2",
@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-statescript"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "indexmap",
@@ -1270,7 +1270,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-stu"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "orpheus-casc",
  "roxmltree",
@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-wire"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "getrandom 0.3.4",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "orpheus-workshop"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    branches: [rust]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump kind (patch, minor, major)'
+        required: false
+        default: 'patch'
+
+concurrency:
+  group: orpheus-auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare-version:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.ref == 'refs/heads/rust' &&
+        !startsWith(github.event.head_commit.message, 'chore(release):') &&
+        !contains(github.event.head_commit.message, '[skip release]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Rust stable (for Cargo.lock sync)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: rustup toolchain install stable --profile minimal
+      - name: Resolve or auto-bump release version
+        id: version
+        shell: bash
+        env:
+          INPUT_BUMP: ${{ github.event.inputs.bump }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin --tags
+          git checkout rust
+          git pull --rebase origin rust
+
+          # Determine highest existing SemVer across Cargo.toml and v*.*.* tags
+          toml_ver=$(awk '/^\[workspace\.package\]/{in_sec=1;next} /^\[/{in_sec=0} in_sec && /^version *= *"/{gsub(/.*"|".*/,""); print; exit}' Cargo.toml)
+          max_ver="$toml_ver"
+          for t in $(git tag -l 'v[0-9]*.[0-9]*.[0-9]*'); do
+            v="${t#v}"
+            if [[ "$(printf '%s\n%s\n' "$max_ver" "$v" | sort -V | tail -n1)" == "$v" ]]; then
+              max_ver="$v"
+            fi
+          done
+
+          IFS='.' read -r major minor patch <<< "$max_ver"
+          bump="${INPUT_BUMP:-patch}"
+          if [[ "${HEAD_MSG:-}" == *"[bump:major]"* ]]; then
+            bump="major"
+          elif [[ "${HEAD_MSG:-}" == *"[bump:minor]"* ]]; then
+            bump="minor"
+          fi
+
+          case "$bump" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            *)     patch=$((patch + 1)) ;;
+          esac
+
+          new_ver="${major}.${minor}.${patch}"
+          new_tag="v${new_ver}"
+          echo "Auto-bumping ORPHEUS version: ${max_ver} -> ${new_ver} (${new_tag})"
+
+          # Update [workspace.package] version in Cargo.toml
+          awk -v nv="$new_ver" '
+            /^\[workspace\.package\]/ { in_sec = 1 }
+            /^\[/ && !/^\[workspace\.package\]/ { in_sec = 0 }
+            in_sec && /^version *= *"/ && !done {
+              print "version = \"" nv "\""
+              done = 1
+              next
+            }
+            { print }
+          ' Cargo.toml > Cargo.toml.tmp
+          mv Cargo.toml.tmp Cargo.toml
+
+          # Sync Cargo.lock workspace package versions without touching external deps
+          cargo +stable update --workspace
+
+          # Insert release heading into CHANGELOG.md under ## Unreleased
+          today="$(date -u +%Y-%m-%d)"
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v nt="$new_tag" -v dt="$today" '
+              /^## Unreleased$/ && !inserted {
+                print
+                print ""
+                print "## " nt " - " dt
+                inserted = 1
+                next
+              }
+              { print }
+            ' CHANGELOG.md > CHANGELOG.md.tmp
+            mv CHANGELOG.md.tmp CHANGELOG.md
+          fi
+
+          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git commit -m "chore(release): release ${new_tag}"
+          git tag -a "${new_tag}" -m "ORPHEUS ${new_tag}"
+          git push origin HEAD:rust
+          git push origin "refs/tags/${new_tag}"
+
+          echo "tag=${new_tag}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  release-windows-x64:
+    needs: prepare-version
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          ref: ${{ needs.prepare-version.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: release-windows-x64
+      - name: Build release orpheus.exe and owwfd_relay.dll
+        run: |
+          cargo +stable build --locked --release --features "inspector,lua-mods" --bin orpheus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --release -p orpheus-relay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\target\release\orpheus.exe --version
+      - name: Package Windows x64 release archive
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $bundleName = "orpheus-$tag-windows-x86_64"
+          $stageRoot = Join-Path $env:RUNNER_TEMP $bundleName
+          New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
+          Copy-Item "target/release/orpheus.exe" $stageRoot
+          Copy-Item "target/release/owwfd_relay.dll" $stageRoot
+          Copy-Item "assets" $stageRoot -Recurse
+          foreach ($doc in @("LICENSE", "CREDITS.md", "README.md", "README.zh-CN.md")) {
+            if (Test-Path $doc) { Copy-Item $doc $stageRoot }
+          }
+          $zipPath = Join-Path $env:RUNNER_TEMP "$bundleName.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $stageRoot -DestinationPath $zipPath
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
+          Set-Content -Path $shaPath -Value "$hash  $bundleName.zip" -Encoding Ascii
+          "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SHA_PATH=$shaPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Publish or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-version.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.prepare-version.outputs.commit }}
+        run: |
+          gh release view "$env:RELEASE_TAG" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "$env:RELEASE_TAG" "$env:ZIP_PATH" "$env:SHA_PATH" --clobber
+          } else {
+            gh release create "$env:RELEASE_TAG" "$env:ZIP_PATH" "$env:SHA_PATH" `
+              --target "$env:RELEASE_COMMIT" `
+              --title "ORPHEUS $env:RELEASE_TAG" `
+              --generate-notes
+          }

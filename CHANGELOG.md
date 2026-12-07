@@ -4,6 +4,13 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+## v0.1.0 - 2026-12-07
+
+### First Pure-Rust Public Release (`v0.1.0`)
+
+- **100% pure-Rust repository & CI:** Physically deleted the legacy `scripts/` directory (all 18 Python helper scripts, `setup_and_play.ps1`, `PLAY_ORPHEUS.cmd`, and `check_combined_rust.*`) now fully superseded by the unified `orpheus` Rust CLI, removed the legacy Python CI lane from `.github/workflows/public-checks.yml`, and locked the pure-Rust repository invariant with Guardrail #14 (`zero_legacy_non_rust_scripts_remain`).
+- **Auto-updating synced build versions & automatic PR-merge releases:** Added `rust/build.rs` to inject `ORPHEUS_BUILD_VERSION` (`<semver>+r<rev>.<sha>` on clean commits, `.dev.<hash>` on local edits) into `orpheus --version` and startup banners, added `.github/workflows/release.yml` to automatically bump `Cargo.toml`/`Cargo.lock` back to `rust` and publish a new Windows x64 GitHub Release (`orpheus.exe` + `owwfd_relay.dll` + `assets/`) on every merged PR, and rewrote `README.md` / `README.zh-CN.md` with step-by-step launch instructions.
+
 ### ORPHEUS v6.1 Zero Placement Tuples, Scattered Graph Constants & Manual PvP HUD Graph IDs (Phase 12)
 
 - **Quality gates, CI modernization & pure-Rust `orpheus-relay` hardening (PRs #213, #214, #215):** Hardened `rust/tests/code_quality_gates.rs` with `#[cfg(test)]`-item-aware scanning and Guardrail #13 (zero decimal graph IDs / `0x02e0` hero GUID literals), added the 793-graph zero-unhandled-class `--ignored` gate in `retail_catalog.rs`, modernized `.github/workflows/public-checks.yml` (removed restrictive `on.push.paths`, expanded MSRV `1.85.0` & Windows/Linux matrices, added Windows MSVC + Linux MinGW `owwfd_relay.dll` builds), and ported PRs `#213` (safe 48-byte `ReadProcessMemory` hex logging), `#215` (`PatchOutcome` / `Indeterminate` trampoline safety, per-PID mutex, module pinning), and `#214` (Wine-only `PAGE_EXECUTE_WRITECOPY` fallback) 1:1 into `rust/crates/relay/`.

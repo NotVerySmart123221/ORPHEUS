@@ -221,36 +221,3 @@ jobs:
             | tee "$RUNNER_TEMP/linux-sim-tests.txt"
           grep -Fx 'test accounts::tests::accounts_keep_nicknames_and_identity_across_restarts ... ok' "$RUNNER_TEMP/linux-lobby-tests.txt"
           grep -Fx 'test game_service::tests::isolation::encrypted_worker_satisfies_room_recovery_contract ... ok' "$RUNNER_TEMP/linux-sim-tests.txt"
-
-  shared-behavior-contracts:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6.0.2
-        with:
-          persist-credentials: false
-      - name: Check out pinned Python contract consumer
-        uses: actions/checkout@v6.0.2
-        with:
-          repository: leafall903/ORPHEUS
-          ref: b28139d4fa230480c0cea147d369724f97569c30
-          path: python-reference
-          persist-credentials: false
-      - uses: actions/setup-python@v6.2.0
-        with:
-          python-version: "3.12"
-      - name: Check Rust helper scripts (zero skipped)
-        run: |
-          $output = python -B -m unittest discover -s scripts/tests -p "test_*.py" -v 2>&1
-          $output | ForEach-Object { Write-Host $_ }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($output -match 'skipped=') {
-            throw "scripts/tests must pass with zero skipped tests"
-          }
-      - name: Check Python against this Rust checkout's fixture
-        working-directory: python-reference
-        env:
-          PYTHONPATH: ${{ github.workspace }}/python-reference/src;${{ github.workspace }}/python-reference
-          ORPHEUS_BEHAVIOR_FIXTURES: ${{ github.workspace }}/fixtures/behavior
-          ORPHEUS_RUNTIME_DIR: ""
-        run: python -S -B -m unittest tests.public.test_behavior_contracts tests.public.test_world_query_contracts tests.public.test_profile_settings_contracts -v
