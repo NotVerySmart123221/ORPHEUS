@@ -4,6 +4,13 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### ORPHEUS v6.0 Zero Static Hero Ability Rules & Retail 104319 `.003`/`.01B`/`.053` Entity Execution (Phase 11)
+
+- **Physical deletion of `hero_ability_rules.rs` & `hero_ability_rules_defaults.json`:** Removed all static hero/deployable/status override tables and hero-specific bypass helpers (`is_ice_wall_root`/flank loop, `BRIG_SHIELD_DEF`, `SelfDestructBombComponent`, `apply_call_mech_crush`, `trap_rule`, `scale_continuous_beam_damage`, `attach_roadhog_hook_pull`, `detonate_owner_concussion_mine`, `is_genji`/`reset_all_cooldowns`, `PostureBodiesRule`, `SombraHackRule`, `is_ana_direct_rifle`, `source_is_mercy`), replacing status script lookup with pure CASC-only `StatusScriptsCatalog` (`data/status_scripts_174.json`).
+- **Full CASC `.003`/`.01B`/`.0C6` transitive derivation (`DERIVATIONS_VERSION = 3`):** Expanded `orpheus-assets` to export fixed-point transitive closure over all referenced `0x0400...` `.003` entities (272 entities with sorted `.003` `components`), 793 `.01B` graphs, all 24 `.0C5` mode rulesets, and top-level `hero_ruleset_defaults` (32 heroes) with `GraphStore::mode_ruleset_value` fallback.
+- **Retail StateScript VM & generic unpossessed `.003` entity execution:** Fixed `STU_6C7C71D8` / `STU_41484EE1` placement probes (`0x0622` Ice Wall 5x `0x0932` pillars), per-target `STUStatescriptStateModifyHealth` `m_FA3ECC43` binding (`0x1fbd:22` Echo Focusing Beam), `STU_B9898052` `m_B6A27F9A` activation (`0x03a3:108` Genji dash reset), `RoomScriptWorld::ecs_ruleset` for all actors/deployables/pets (`0x0254:38` Helix Rocket knockback), `RoomPet`/`RoomDeployable` `PlayScript` & `STU_523EE38D` self-despawn, and generic unpossessed `.003` entity retention (`retain_unpossessed_entity_pet`) for ejected MEKA (`0x0407` running `0x0b2f`).
+- **Guardrail #11 (`zero_hero_ability_rules_or_static_hero_bypasses`):** Added automated CI enforcement in `rust/tests/code_quality_gates.rs` blocking any re-introduction of static hero/ability rules tables or retired hero bypass helpers.
+
 ### ORPHEUS v5.0 Technical-Debt Purge, Unified `RoomScriptWorld` & True `orpheus-sim` Extraction (Phases 9A–9E)
 
 - **Test acceleration & VM de-monomorphization (Phase 9A):** Retired the three 40,000-frame Junkenstein marathon tests and `verify_natural_ending` while retaining atomic component tests; erased `W: World` inside `Vm` (`&mut dyn World`) and `C: Context` inside `Evaluator` (`&mut dyn Context`) so `[profile.*.package.orpheus-statescript] opt-level = 0` could be removed cleanly with fast `playtest` builds (~1m 29s vs 26m 31s).

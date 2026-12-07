@@ -769,7 +769,6 @@ fn room_simulation_is_pure_single_ecs_world() {
         "EnemyProjectile",
         "DeployedMineComponent",
         "ActiveStatusScriptComponent",
-        "SelfDestructBombComponent",
         "HealthPackComponent",
         "RoomDeployable",
         "RoomPet",
@@ -781,4 +780,92 @@ fn room_simulation_is_pure_single_ecs_world() {
             "Gameplay entity `{required}` must derive `bevy_ecs::component::Component`"
         );
     }
+}
+
+#[test]
+fn zero_hero_ability_rules_or_static_hero_bypasses() {
+    let root = repo_root();
+
+    // 1. Physically deleted hero_ability_rules files and any static *ability_rules*.json must not return.
+    for forbidden_path in [
+        "rust/crates/sim/src/hero_ability_rules.rs",
+        "rust/crates/sim/src/hero_ability_rules_defaults.json",
+    ] {
+        let full = root.join(forbidden_path);
+        assert!(
+            !full.exists(),
+            "Static hero ability rules file must remain physically deleted: {forbidden_path}"
+        );
+    }
+    let mut json_files = Vec::new();
+    collect_files_with_ext(&root.join("rust"), "json", &mut json_files);
+    for path in &json_files {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        assert!(
+            !name.contains("ability_rules") && !name.contains("hero_rules"),
+            "Static hero/ability rules JSON is forbidden: {}",
+            path.display()
+        );
+    }
+
+    // 2. Zero occurrences of retired hero ability rules or hero-specific bypass helpers in non-test Rust code.
+    let forbidden_tokens = [
+        concat!("Hero", "AbilityRules"),
+        concat!("hero_", "ability_rules"),
+        concat!("scale_", "continuous_beam_damage"),
+        concat!("attach_", "roadhog_hook_pull"),
+        concat!("detonate_", "owner_concussion_mine"),
+        concat!("apply_", "call_mech_crush"),
+        concat!("SelfDestruct", "BombComponent"),
+        concat!("is_", "ana_direct_rifle"),
+        concat!("source_", "is_mercy"),
+    ];
+    let mut rs_files = Vec::new();
+    collect_files_with_ext(&root.join("rust"), "rs", &mut rs_files);
+    let mut violations = Vec::new();
+    for path in &rs_files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "rust/tests/code_quality_gates.rs" {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        if is_test_source(path, &content) {
+            continue;
+        }
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]")
+                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
+            {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let code = line.split("//").next().unwrap_or("");
+            for token in forbidden_tokens {
+                if code.contains(token) {
+                    violations.push(format!(
+                        "{rel}:{}: forbidden `{token}` -> {trimmed}",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Hero ability rules and hero-specific combat bypasses are forbidden:\n{}",
+        violations.join("\n")
+    );
 }
