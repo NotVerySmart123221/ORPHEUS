@@ -245,6 +245,7 @@ impl World for RoomScriptWorld<'_> {
         targets: &[u32],
         effect: u64,
         param: Option<f64>,
+        _parameters: &Variables,
         elapsed_ms: u64,
     ) -> bool {
         self.ecs_set_target_aura(site, targets, effect, param, elapsed_ms)

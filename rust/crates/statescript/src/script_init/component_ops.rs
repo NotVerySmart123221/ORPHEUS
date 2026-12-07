@@ -521,6 +521,50 @@ impl Component {
         Ok(id)
     }
 
+    pub fn attach_target_subscript(
+        &mut self,
+        graph: u32,
+        source: u32,
+        parameters: &[(u64, Value)],
+        world: &mut impl World,
+    ) -> Result<u16, InitFault> {
+        if self.graphs.graph(graph).is_none() {
+            return Err(InitFault::MissingPlayerGraph(graph));
+        }
+        if self.halted {
+            return Err(InitFault::Halted);
+        }
+        let existing: std::collections::BTreeSet<u16> =
+            self.machine.snapshot.instances.keys().copied().collect();
+        let mut candidate = self.clone();
+        let id = candidate.machine.next_instance_id(false)?;
+        candidate.run(world, |vm| {
+            vm.create(
+                id,
+                graph,
+                None,
+                Variables::from([(SCRIPT_SOURCE, Value::Entity(source))]),
+                Startup::Ordinary,
+                types::InstanceScope::Projected,
+            )?;
+            vm.queue_script_start(id, graph, source, parameters)?;
+            vm.run()
+        })?;
+        let spawned_children: Vec<(u16, u32)> = candidate
+            .machine
+            .snapshot
+            .instances
+            .iter()
+            .filter(|&(&inst_id, _)| inst_id != id && !existing.contains(&inst_id))
+            .map(|(&inst_id, inst)| (inst_id, inst.graph))
+            .collect();
+        if !spawned_children.is_empty() {
+            candidate.status_children.insert(id, spawned_children);
+        }
+        self.commit_status_change(candidate, graph)?;
+        Ok(id)
+    }
+
     fn commit_status_change(&mut self, candidate: Self, graph: u32) -> Result<(), InitFault> {
         if let Some(diagnostic) = candidate.machine.snapshot.diagnostics.iter().find(|d| {
             d.issue != Issue::ObservationUnavailable

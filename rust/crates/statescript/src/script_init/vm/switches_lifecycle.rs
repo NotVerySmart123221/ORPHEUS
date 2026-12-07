@@ -683,8 +683,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.world.set_deflect_state(self.site(id, node), None);
             }
             StateKind::TargetAura { effect } => {
-                self.world
-                    .set_target_aura(self.site(id, node), &[], effect, None, 0);
+                self.world.set_target_aura(
+                    self.site(id, node),
+                    &[],
+                    effect,
+                    None,
+                    &Default::default(),
+                    0,
+                );
             }
             StateKind::Grapple => {
                 if let Some(state) = self.state_mut(key) {
@@ -1146,8 +1152,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         .graph(id)
                         .state(usize::from(raw))
                         .expect("target aura state");
-                    self.world
-                        .set_target_aura(self.site(id, node), &[], effect, None, 0);
+                    self.world.set_target_aura(
+                        self.site(id, node),
+                        &[],
+                        effect,
+                        None,
+                        &Default::default(),
+                        0,
+                    );
                 } else if matches!(kind, StateKind::BallRoll { .. }) {
                     let node = self
                         .graph(id)

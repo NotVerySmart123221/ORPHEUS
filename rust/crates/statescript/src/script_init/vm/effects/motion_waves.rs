@@ -1000,8 +1000,19 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
-        let effect =
-            asset_guid(field(field(&node.fields, "m_A76A8CF6"), "m_A76A8CF6")).unwrap_or(0);
+        // a target subscript is a lifetime-bound recipient graph, not a child
+        // running on the caster. keep its typed graph identity through the host.
+        let effect = if node.class == "STU_CB4905E9" {
+            asset_guid(field(field(&node.fields, "m_script"), "m_graph")).or_else(|| {
+                asset_guid(field(
+                    field(field(&node.fields, "m_69F4B52C"), "m_6525E98B"),
+                    "m_graph",
+                ))
+            })
+        } else {
+            asset_guid(field(field(&node.fields, "m_A76A8CF6"), "m_A76A8CF6"))
+        }
+        .unwrap_or(0);
         if let Some(state) = self.state_mut(key) {
             state.kind = StateKind::TargetAura { effect };
         }
@@ -1026,14 +1037,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             _ => {}
         }
-        let param = array_field(&node.fields, "m_params")
-            .first()
-            .and_then(|row| self.evaluate(id, node, field(row, "m_value"), None))
-            .and_then(pool_number)
-            .filter(|v| v.is_finite());
+        let mut parameters = Variables::new();
+        let mut param = None;
+        for (index, row) in array_field(&node.fields, "m_params").iter().enumerate() {
+            let Some(value) = self.evaluate(id, node, field(row, "m_value"), None) else {
+                continue;
+            };
+            if index == 0 {
+                param = pool_number(value.clone()).filter(|v| v.is_finite());
+            }
+            if let Some(identifier) = asset_guid(field(row, "m_B5051BCE")) {
+                parameters.insert(u32::from(identifier as u16), value);
+            }
+        }
         let _ = self
             .world
-            .set_target_aura(site, &targets, effect, param, elapsed_ms);
+            .set_target_aura(site, &targets, effect, param, &parameters, elapsed_ms);
         Ok(())
     }
 
@@ -1044,6 +1063,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         node: &Node,
     ) -> Result<(), InitFault> {
         let id = key.instance;
+        if !field(&node.fields, "m_targets").is_null() {
+            self.refresh_target_aura(key, node, 0)?;
+            self.register_tick(key, self.machine.now_ms);
+            return Ok(());
+        }
         let graph_guid =
             asset_guid(field(field(&node.fields, "m_script"), "m_graph")).or_else(|| {
                 asset_guid(field(

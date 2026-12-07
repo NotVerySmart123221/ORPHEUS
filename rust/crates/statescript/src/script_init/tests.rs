@@ -45,6 +45,7 @@ mod states_and_switches;
 mod static_model_protection;
 mod subgraph_boxes;
 mod swept_displacement;
+mod target_subscript;
 mod vertical_velocity_impulse;
 mod view_targets;
 
