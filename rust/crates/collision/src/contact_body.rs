@@ -112,6 +112,18 @@ impl CharacterBody {
         &self.world
     }
 
+    /// The static collision category shared by this body and its query probes.
+    pub fn collision_category(&self) -> u16 {
+        self.category
+    }
+
+    /// Create an independent query shape without changing this body's capsule.
+    pub fn fresh_capsule(&self, pose: CapsulePose) -> Self {
+        let mut body = Self::new(Arc::clone(&self.world), pose, self.category);
+        body.breakables = self.breakables.clone();
+        body
+    }
+
     /// Create the same capsule at a new origin with fresh contact state.
     pub fn fresh_at(&self, position: Vec3) -> Self {
         let mut body = Self::new(
