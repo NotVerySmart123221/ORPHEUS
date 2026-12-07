@@ -36,7 +36,24 @@ mod placement_cast;
 mod tracking_ai;
 mod weapons_stacks;
 
+/// A ModifyHealth that finishes (`m_8B707686`) without the continuous flag
+/// but with a period (`m_95F1FB0B`) applies its amount over that period.
+pub(in crate::script_init) fn timed_health_spread(node: &Node) -> bool {
+    node.class == "STUStatescriptStateModifyHealth"
+        && field(&node.fields, "m_7B2B3F5C").as_u64() != Some(1)
+        && field(&node.fields, "m_8B707686").as_u64() == Some(1)
+        && !field(&node.fields, "m_95F1FB0B").is_null()
+}
+
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
+    /// The authored spread period of a continuous ModifyHealth, in seconds.
+    pub(in crate::script_init) fn modify_health_period(&mut self, id: u16, node: &Node) -> f64 {
+        self.evaluate(id, node, field(&node.fields, "m_95F1FB0B"), None)
+            .and_then(pool_number)
+            .filter(|period| period.is_finite() && *period > 0.0)
+            .unwrap_or(1.0)
+    }
+
     pub(in crate::script_init) fn place_spray(
         &mut self,
         key: StateKey,
@@ -899,7 +916,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 .filter(|amount| amount.is_finite() && *amount > 0.0)
                 .unwrap_or(0.0);
             if let Some(ms) = elapsed_ms {
-                amount = f64::from((amount * (ms as f64 / 1000.0)) as f32);
+                let period = self.modify_health_period(id, node);
+                amount = f64::from((amount / period * (ms as f64 / 1000.0)) as f32);
                 if !amount.is_finite() || amount <= 0.0 {
                     amount = 0.0;
                 }

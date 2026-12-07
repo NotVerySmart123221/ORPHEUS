@@ -46,6 +46,7 @@ mod static_model_protection;
 mod subgraph_boxes;
 mod swept_displacement;
 mod target_subscript;
+mod timed_health;
 mod vertical_velocity_impulse;
 mod view_targets;
 
