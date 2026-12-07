@@ -835,20 +835,17 @@ impl RoomSimulation {
         self.advance_deployables_at(tick, now);
         self.settle_authored_requests(tick, now)?;
         for wire in retired {
-            let entity = self
-                .actors_index_mut()
-                .by_wire
-                .shift_remove(&wire)
-                .expect("retired NPC body");
-            let enemy = self
+            let Some(entity) = self.actors_index_mut().by_wire.shift_remove(&wire) else {
+                continue;
+            };
+            if let Some(enemy) = self
                 .world
                 .get::<BotState>(entity)
-                .unwrap()
-                .enemy
-                .as_ref()
-                .unwrap();
-            let identities = [enemy.binding.body, enemy.binding.controller];
-            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).extend(identities);
+                .and_then(|state| state.enemy.as_ref())
+            {
+                let identities = [enemy.binding.body, enemy.binding.controller];
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).extend(identities);
+            }
             self.world.despawn(entity);
             self.events_mut().retired_enemies.push(wire);
         }

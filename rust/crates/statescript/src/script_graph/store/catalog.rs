@@ -370,7 +370,13 @@ impl GraphStore {
             .any(|graph| graph.entry_handlers.contains_key(&health_topic));
         let bodies = keyed_by_guid(bundle.bodies)?;
         let mut entities = keyed_by_guid(bundle.entities)?;
-        if graphs.contains_key(&533)
+        let references_multikill_exclusion_tag = graphs.values().any(|graph| {
+            graph
+                .nodes
+                .iter()
+                .any(|node| node.fields.to_string().contains("0x0D6000000000031D"))
+        });
+        if references_multikill_exclusion_tag
             && !entities.contains_key(&0x0400_0000_0000_14a9)
             && !bodies.contains_key(&0x0400_0000_0000_14a9)
         {

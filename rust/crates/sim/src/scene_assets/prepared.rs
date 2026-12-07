@@ -706,8 +706,8 @@ impl PreparedScene {
 
     pub fn bot_simulation(&mut self) -> (&mut RoomSimulation, BotQueries<'_>) {
         let protected = self
-            .protects_cassidy(Some(crate::game_heroes::CASSIDY))
-            .then_some(crate::game_heroes::CASSIDY);
+            .junkenstein_validation
+            .and_then(|settings| settings.protected_hero());
         self.simulation.set_protected_hero(protected);
         (
             &mut self.simulation,

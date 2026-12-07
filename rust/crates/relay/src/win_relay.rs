@@ -15,6 +15,10 @@ use std::{
 };
 
 use crate::{
+    gallery_patch::{
+        HEX_LOG_PREFIX_CAP, MemoryRegionInfo, PatchOps, PatchOutcome, format_hex_prefix,
+        patch_aligned8_with_ops,
+    },
     gallery_policy::{
         DisplayBuilder,
         gallery_roster::{BRANCH_RVA, CODE_SIZE, GRID_CALL_RVA, ROWS_CALL_RVA, rel32, write_code},
@@ -43,9 +47,10 @@ const PAGE_GUARD: u32 = 0x100;
 
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
+const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_BAD_EXE_FORMAT: u32 = 193;
-const ERROR_INVALID_ADDRESS: u32 = 487;
-const ERROR_RETRY: u32 = 1237;
+const GET_MODULE_HANDLE_EX_FLAG_PIN: u32 = 0x1;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS: u32 = 0x4;
 
 const AF_INET: i32 = 2;
 const SOCK_STREAM: i32 = 1;
@@ -127,7 +132,10 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
     fn GetCurrentProcessId() -> u32;
     fn GetLastError() -> u32;
+    fn SetLastError(err: u32);
+    fn CreateMutexW(attrs: *mut c_void, initial_owner: i32, name: *const u16) -> *mut c_void;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn GetModuleFileNameW(module: *mut c_void, buf: *mut u16, size: u32) -> u32;
     fn GetEnvironmentVariableA(name: *const u8, buf: *mut u8, size: u32) -> u32;
@@ -367,6 +375,21 @@ fn get_relay(client_sock: usize) -> usize {
     INVALID_SOCKET
 }
 
+unsafe fn hexlog(label: &str, seq: i32, ptr: *const c_void, total_len: usize) {
+    let saved_err = unsafe { GetLastError() };
+    let take = total_len.min(HEX_LOG_PREFIX_CAP);
+    let mut buf = [0u8; HEX_LOG_PREFIX_CAP];
+    let slice = if take == 0 {
+        Some(&buf[..0])
+    } else if !ptr.is_null() && unsafe { read_local(ptr as usize, buf.as_mut_ptr(), take) } {
+        Some(&buf[..take])
+    } else {
+        None
+    };
+    log_line(&format_hex_prefix(label, seq, slice));
+    unsafe { SetLastError(saved_err) };
+}
+
 unsafe extern "C" fn send_thunk(
     self_ptr: *mut c_void,
     buf: *mut c_void,
@@ -381,6 +404,9 @@ unsafe extern "C" fn send_thunk(
             "SEND #{n} self={:016X} len={len} relay={r}",
             self_ptr as usize
         ));
+        if n <= 8 {
+            unsafe { hexlog("SEND", n, buf, len as usize) };
+        }
     }
     if r != INVALID_SOCKET && (in_heap(buf_addr) || in_image(buf_addr)) {
         let mut off = 0u64;
@@ -445,6 +471,9 @@ unsafe extern "C" fn recv_thunk(
                     "RECV #{n} self={:016X} got={got}",
                     self_ptr as usize
                 ));
+                if n <= 8 {
+                    unsafe { hexlog("RECV", n, dst, got as usize) };
+                }
             }
             return 0;
         }
@@ -717,6 +746,18 @@ enum InstallState {
     Waiting,
     Installed,
     Failed,
+    Indeterminate,
+}
+
+impl InstallState {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Installed => "installed",
+            Self::Failed => "failed",
+            Self::Indeterminate => "indeterminate",
+        }
+    }
 }
 
 struct InstallResult {
@@ -773,36 +814,92 @@ unsafe fn allocate_near_code(base: usize, end: usize, size: usize) -> Result<*mu
     Err(last_err)
 }
 
-unsafe fn atomic_patch8(
-    address: usize,
-    expected: [u8; 8],
-    replacement: [u8; 8],
-) -> Result<(), u32> {
-    if address % 8 != 0 {
-        return Err(ERROR_INVALID_ADDRESS);
+struct Win32PatchOps;
+
+impl PatchOps for Win32PatchOps {
+    fn is_wine(&self) -> bool {
+        IS_WINE.load(Ordering::Relaxed)
     }
-    let mut prev = 0u32;
-    if unsafe { VirtualProtect(address as *mut c_void, 8, PAGE_EXECUTE_READWRITE, &mut prev) } == 0
-    {
-        return Err(unsafe { GetLastError() });
+
+    fn query_region(&mut self, address: usize) -> Option<MemoryRegionInfo> {
+        let mut mbi: MemoryBasicInformation = unsafe { std::mem::zeroed() };
+        let got = unsafe {
+            VirtualQuery(
+                address as *const c_void,
+                &mut mbi,
+                std::mem::size_of::<MemoryBasicInformation>(),
+            )
+        };
+        if got == 0 {
+            return None;
+        }
+        Some(MemoryRegionInfo {
+            state: mbi.state,
+            protect: mbi.protect,
+            type_: mbi.type_,
+        })
     }
-    let expected_u64 = u64::from_ne_bytes(expected);
-    let replacement_u64 = u64::from_ne_bytes(replacement);
-    let slot = unsafe { &*(address as *const std::sync::atomic::AtomicU64) };
-    let applied = slot
-        .compare_exchange(
+
+    fn protect8(&mut self, address: usize, new_protect: u32) -> Result<u32, u32> {
+        let mut prev = 0u32;
+        if unsafe { VirtualProtect(address as *mut c_void, 8, new_protect, &mut prev) } == 0 {
+            Err(unsafe { GetLastError() })
+        } else {
+            Ok(prev)
+        }
+    }
+
+    fn compare_exchange8(
+        &mut self,
+        address: usize,
+        expected: [u8; 8],
+        replacement: [u8; 8],
+    ) -> bool {
+        let expected_u64 = u64::from_ne_bytes(expected);
+        let replacement_u64 = u64::from_ne_bytes(replacement);
+        let slot = unsafe { &*(address as *const std::sync::atomic::AtomicU64) };
+        slot.compare_exchange(
             expected_u64,
             replacement_u64,
             Ordering::SeqCst,
             Ordering::SeqCst,
         )
-        .is_ok();
-    unsafe {
-        let _ = FlushInstructionCache(GetCurrentProcess(), address as *const c_void, 8);
-        let mut unused = 0u32;
-        let _ = VirtualProtect(address as *mut c_void, 8, prev, &mut unused);
+        .is_ok()
     }
-    if applied { Ok(()) } else { Err(ERROR_RETRY) }
+
+    fn flush8(&mut self, address: usize) -> Result<(), u32> {
+        if unsafe { FlushInstructionCache(GetCurrentProcess(), address as *const c_void, 8) } == 0 {
+            Err(unsafe { GetLastError() })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn log_patch_outcome(stage: &str, address: usize, outcome: PatchOutcome) {
+    if outcome.used_execute_writecopy || outcome.flush_failed || outcome.restore_failed {
+        log_line(&format!(
+            "[gallery] patch {stage} addr={address:016X} status={:?} err={} prev=0x{:X} xwc={} flush_fail={} restore_fail={}",
+            outcome.status,
+            outcome.error,
+            outcome.previous_protect,
+            if outcome.used_execute_writecopy { 1 } else { 0 },
+            if outcome.flush_failed { 1 } else { 0 },
+            if outcome.restore_failed { 1 } else { 0 },
+        ));
+    }
+}
+
+unsafe fn atomic_patch8(
+    stage: &str,
+    address: usize,
+    expected: [u8; 8],
+    replacement: [u8; 8],
+) -> PatchOutcome {
+    let mut ops = Win32PatchOps;
+    let outcome = patch_aligned8_with_ops(&mut ops, address, expected, replacement);
+    log_patch_outcome(stage, address, outcome);
+    outcome
 }
 
 unsafe fn install_gallery_roster(base: usize, end: usize) -> InstallResult {
@@ -858,14 +955,21 @@ unsafe fn install_gallery_roster(base: usize, end: usize) -> InstallResult {
     }
     let mut patch = [0xE9, 0, 0, 0, 0, 0x90, ORIGINAL[6], ORIGINAL[7]];
     rel32(&mut patch[1..], address + 1, code as usize);
-    if let Err(error) = unsafe { atomic_patch8(address, ORIGINAL, patch) } {
-        unsafe {
-            let _ = VirtualFree(code.cast(), 0, MEM_RELEASE);
+    let outcome = unsafe { atomic_patch8("roster branch", address, ORIGINAL, patch) };
+    if !outcome.applied() {
+        if !outcome.indeterminate() {
+            unsafe {
+                let _ = VirtualFree(code.cast(), 0, MEM_RELEASE);
+            }
         }
         return InstallResult {
-            state: InstallState::Failed,
+            state: if outcome.indeterminate() {
+                InstallState::Indeterminate
+            } else {
+                InstallState::Failed
+            },
             stage: "branch exchange",
-            error,
+            error: outcome.error,
         };
     }
     InstallResult {
@@ -981,12 +1085,17 @@ fn write_abs_jmp(dst: &mut [u8], target: usize) {
     dst[11] = 0xE0;
 }
 
-unsafe fn replace_entry(address: usize, destination: usize, original: &[u8]) -> Result<(), u32> {
+unsafe fn replace_entry(
+    stage: &str,
+    address: usize,
+    destination: usize,
+    original: &[u8],
+) -> PatchOutcome {
     let mut expected = [0u8; 8];
     expected.copy_from_slice(&original[..8]);
     let mut bytes = [0xE9, 0, 0, 0, 0, 0x90, 0x90, 0x90];
     rel32(&mut bytes[1..], address + 1, destination);
-    unsafe { atomic_patch8(address, expected, bytes) }
+    unsafe { atomic_patch8(stage, address, expected, bytes) }
 }
 
 unsafe fn install_gallery_preview(base: usize, end: usize) -> InstallResult {
@@ -1057,24 +1166,44 @@ unsafe fn install_gallery_preview(base: usize, end: usize) -> InstallResult {
     }
     PREVIEW_BASE.store(base, Ordering::Release);
     PREVIEW_ORIG_CTOR.store(code as usize + 32, Ordering::Release);
-    if let Err(error) =
-        unsafe { replace_entry(base + CONSTRUCTOR_RVA, code as usize + 16, &CONSTRUCTOR) }
-    {
-        unsafe {
-            let _ = VirtualFree(code.cast(), 0, MEM_RELEASE);
+    let ctor_outcome = unsafe {
+        replace_entry(
+            "preview constructor",
+            base + CONSTRUCTOR_RVA,
+            code as usize + 16,
+            &CONSTRUCTOR,
+        )
+    };
+    if !ctor_outcome.applied() {
+        if !ctor_outcome.indeterminate() {
+            unsafe {
+                let _ = VirtualFree(code.cast(), 0, MEM_RELEASE);
+            }
         }
         return InstallResult {
-            state: InstallState::Failed,
+            state: if ctor_outcome.indeterminate() {
+                InstallState::Indeterminate
+            } else {
+                InstallState::Failed
+            },
             stage: "preview constructor exchange",
-            error,
+            error: ctor_outcome.error,
         };
     }
-    if let Err(error) = unsafe { replace_entry(base + EXPRESSION_RVA, code as usize, &EXPRESSION) }
-    {
+    let expr_outcome = unsafe {
+        replace_entry(
+            "preview expression",
+            base + EXPRESSION_RVA,
+            code as usize,
+            &EXPRESSION,
+        )
+    };
+    if !expr_outcome.applied() {
+        // Constructor already points into `code`; never VirtualFree it.
         return InstallResult {
-            state: InstallState::Failed,
+            state: InstallState::Indeterminate,
             stage: "preview expression exchange",
-            error,
+            error: expr_outcome.error,
         };
     }
     InstallResult {
@@ -1157,18 +1286,48 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     IMG_HI.store(img_hi, Ordering::Release);
     BS_VA.store(base + BS_VT_RVA, Ordering::Release);
 
+    let pid = unsafe { GetCurrentProcessId() };
     log_line(&format!(
-        "==== owwfd_relay (Rust) pid={} (plaintext pipe -> port {}) base={:016X} bsVt={:016X} imageSize={:X} wine={} ====",
-        unsafe { GetCurrentProcessId() },
-        port,
-        base,
+        "==== owwfd_relay (Rust) pid={pid} (plaintext pipe -> port {port}) base={base:016X} bsVt={:016X} imageSize={size_of_image:X} wine={} ====",
         base + BS_VT_RVA,
-        size_of_image,
         if is_wine { 1 } else { 0 }
     ));
 
+    let mutex_name = wide_str(&format!("Local\\OrpheusGalleryInstaller_{pid}"));
+    let gallery_mutex = unsafe { CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr()) };
+    let mutex_err = unsafe { GetLastError() };
     let mut preview = InstallState::Waiting;
     let mut gallery = InstallState::Waiting;
+    if gallery_mutex.is_null() || mutex_err == ERROR_ALREADY_EXISTS {
+        log_line(&format!(
+            "[gallery] skipped: installer mutex already held or unavailable (err={mutex_err})"
+        ));
+        if !gallery_mutex.is_null() {
+            unsafe {
+                let _ = CloseHandle(gallery_mutex);
+            }
+        }
+        preview = InstallState::Failed;
+        gallery = InstallState::Failed;
+    } else {
+        let mut pinned: *mut c_void = ptr::null_mut();
+        let pin_ok = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                worker as *const () as *const u16,
+                &mut pinned,
+            ) != 0
+        };
+        if !pin_ok {
+            let err = unsafe { GetLastError() };
+            log_line(&format!(
+                "[gallery] skipped: failed to pin relay module (err={err})"
+            ));
+            preview = InstallState::Failed;
+            gallery = InstallState::Failed;
+        }
+    }
+    let _keep_gallery_mutex_alive = gallery_mutex;
     let mut loop_idx: u64 = 0;
     loop {
         if preview == InstallState::Waiting && loop_idx % 20 == 0 {
@@ -1177,11 +1336,7 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
             if preview != InstallState::Waiting {
                 log_line(&format!(
                     "[gallery] NPC preview resources {}: stage={} error={}",
-                    if preview == InstallState::Installed {
-                        "installed"
-                    } else {
-                        "failed"
-                    },
+                    preview.label(),
                     res.stage,
                     res.error
                 ));
@@ -1196,11 +1351,7 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
             if gallery != InstallState::Waiting {
                 log_line(&format!(
                     "[gallery] NPC roster extension {}: stage={} error={}",
-                    if gallery == InstallState::Installed {
-                        "installed"
-                    } else {
-                        "failed"
-                    },
+                    gallery.label(),
                     res.stage,
                     res.error
                 ));

@@ -1,9 +1,9 @@
 //! Automated architectural & industrial code-quality guardrails.
 //!
-//! Enforces ten repository-wide invariants on every test run:
+//! Enforces thirteen repository-wide invariants on every test run:
 //! 1. Every non-test `.rs` source file under `rust/` stays strictly below 1,500 physical lines.
 //! 2. Zero mechanical `*_partN.rs` / `partN.rs` files remain anywhere under `rust/`.
-//! 3. Zero `.unwrap()` calls appear in production (pre-`#[cfg(test)]`) non-test `.rs` code.
+//! 3. Zero `.unwrap()` calls appear in production (non-`#[cfg(test)]`) non-test `.rs` code.
 //! 4. Strict Cargo workspace DAG & `orpheus-sim` extraction boundaries hold.
 //! 5. `unsafe` code is quarantined to `orpheus-launcher` and `orpheus-relay`, with `#![forbid(unsafe_code)]` on all other subcrates.
 //! 6. Relative Markdown links across top-level docs and `docs/**/*.md` resolve to existing files.
@@ -11,6 +11,9 @@
 //! 8. Exactly two production `impl World` hosts exist across the entire workspace (`EmptyWorld` and `RoomScriptWorld`).
 //! 9. Zero legacy world host files, names, or actor-flavor enum wrappers exist anywhere under `rust/`.
 //! 10. `RoomSimulation` holds strictly 1 field (`world: World`) with all gameplay entities derived as `bevy_ecs::Component`.
+//! 11. Zero static `hero_ability_rules` tables or hero-specific combat bypass helpers remain.
+//! 12. Zero placement tuples, hardcoded graph-ID lookups, or PvP HUD `0x0580...` graph GUID literals remain.
+//! 13. Zero decimal graph IDs or specific `0x02e0...` hero GUID literals appear in runtime code, and inline `#[cfg(test)]` items cannot hide subsequent production code.
 
 use std::{
     fs,
@@ -58,6 +61,245 @@ fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
+}
+
+fn is_cfg_test_attr(trimmed: &str) -> bool {
+    trimmed.starts_with("#[cfg(test)]")
+        || trimmed.starts_with("#[cfg(any(test,")
+        || trimmed.starts_with("#[cfg(all(test,")
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+/// Tracks multi-line strings, raw strings (`r#"..."#`), and block comments
+/// while scanning delimiter balance for a `#[cfg(test)]`-gated item.
+#[derive(Default)]
+struct DelimiterScanner {
+    brace_depth: i32,
+    paren_depth: i32,
+    bracket_depth: i32,
+    saw_brace: bool,
+    in_string: bool,
+    raw_string_hashes: Option<usize>,
+    block_comment_depth: usize,
+}
+
+impl DelimiterScanner {
+    fn scan_line(&mut self, line: &str) -> bool {
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut finished = false;
+        while i < bytes.len() {
+            if let Some(hashes) = self.raw_string_hashes {
+                if bytes[i] == b'"' {
+                    let mut matched = 0;
+                    while matched < hashes
+                        && i + 1 + matched < bytes.len()
+                        && bytes[i + 1 + matched] == b'#'
+                    {
+                        matched += 1;
+                    }
+                    if matched == hashes {
+                        self.raw_string_hashes = None;
+                        i += 1 + hashes;
+                        continue;
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            if self.in_string {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    self.in_string = false;
+                }
+                i += 1;
+                continue;
+            }
+            if self.block_comment_depth > 0 {
+                if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                    self.block_comment_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                    self.block_comment_depth -= 1;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'/' && i + 1 < bytes.len() {
+                if bytes[i + 1] == b'/' {
+                    break;
+                }
+                if bytes[i + 1] == b'*' {
+                    self.block_comment_depth += 1;
+                    i += 2;
+                    continue;
+                }
+            }
+            // Check raw string literal: `r"..."`, `r#"..."#`, `br"..."`, `br#"..."#`
+            let raw_start = if bytes[i] == b'r' {
+                Some(i + 1)
+            } else if bytes[i] == b'b' && i + 1 < bytes.len() && bytes[i + 1] == b'r' {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(mut j) = raw_start {
+                let prev_ok =
+                    i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                if prev_ok {
+                    let mut hashes = 0usize;
+                    while j < bytes.len() && bytes[j] == b'#' {
+                        hashes += 1;
+                        j += 1;
+                    }
+                    if j < bytes.len() && bytes[j] == b'"' {
+                        self.raw_string_hashes = Some(hashes);
+                        i = j + 1;
+                        continue;
+                    }
+                }
+            }
+            match bytes[i] {
+                b'"' => self.in_string = true,
+                b'\'' => {
+                    if i + 2 < bytes.len() && bytes[i + 1] != b'\\' && bytes[i + 2] == b'\'' {
+                        i += 3;
+                        continue;
+                    }
+                    if i + 3 < bytes.len() && bytes[i + 1] == b'\\' && bytes[i + 3] == b'\'' {
+                        i += 4;
+                        continue;
+                    }
+                }
+                b'{' => {
+                    self.brace_depth += 1;
+                    self.saw_brace = true;
+                }
+                b'}' => {
+                    self.brace_depth -= 1;
+                    if self.saw_brace
+                        && self.brace_depth <= 0
+                        && self.paren_depth <= 0
+                        && self.bracket_depth <= 0
+                    {
+                        finished = true;
+                    }
+                }
+                b'(' => self.paren_depth += 1,
+                b')' => self.paren_depth -= 1,
+                b'[' => self.bracket_depth += 1,
+                b']' => self.bracket_depth -= 1,
+                b';' | b','
+                    if !self.saw_brace
+                        && self.brace_depth == 0
+                        && self.paren_depth == 0
+                        && self.bracket_depth == 0 =>
+                {
+                    finished = true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        finished
+    }
+}
+
+/// Returns `(1-based line number, trimmed line, code without line comment)` for
+/// every non-comment production line in `content`, skipping only the item or
+/// block directly gated by `#[cfg(test)]` / `#[cfg(any(test, ...))]` rather
+/// than prematurely truncating the rest of the file.
+fn production_code_lines(content: &str) -> Vec<(usize, String, String)> {
+    enum SkipState {
+        None,
+        AwaitingItem,
+        InItem(DelimiterScanner),
+    }
+
+    let mut out = Vec::new();
+    let mut state = SkipState::None;
+
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        let code = strip_line_comment(line);
+        let code_trimmed = code.trim();
+
+        match &mut state {
+            SkipState::None => {
+                if is_cfg_test_attr(trimmed) {
+                    if let Some(after_attr) = trimmed.find(']').map(|p| trimmed[p + 1..].trim()) {
+                        if !after_attr.is_empty() && !after_attr.starts_with("//") {
+                            let mut scanner = DelimiterScanner::default();
+                            if !scanner.scan_line(after_attr) {
+                                state = SkipState::InItem(scanner);
+                            }
+                            continue;
+                        }
+                    }
+                    state = SkipState::AwaitingItem;
+                    continue;
+                }
+                if trimmed.starts_with("//") || code_trimmed.is_empty() {
+                    continue;
+                }
+                out.push((idx + 1, trimmed.to_owned(), code.to_owned()));
+            }
+            SkipState::AwaitingItem => {
+                if code_trimmed.is_empty() || code_trimmed.starts_with("#[") {
+                    continue;
+                }
+                let mut scanner = DelimiterScanner::default();
+                state = if scanner.scan_line(line) {
+                    SkipState::None
+                } else {
+                    SkipState::InItem(scanner)
+                };
+            }
+            SkipState::InItem(scanner) => {
+                if scanner.scan_line(line) {
+                    state = SkipState::None;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_mechanical_part_name(file_name: &str) -> bool {
@@ -135,20 +377,10 @@ fn zero_production_unwrap_calls_before_cfg_test() {
         if is_test_source(&path, &content) {
             continue;
         }
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]")
-                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
-            {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            let code_part = line.split("//").next().unwrap_or("");
+        for (line_no, trimmed, code_part) in production_code_lines(&content) {
             if code_part.contains(".unwrap()") {
                 let rel = path.strip_prefix(repo_root()).unwrap_or(&path);
-                violations.push(format!("{}:{}: {}", rel.display(), idx + 1, trimmed));
+                violations.push(format!("{}:{}: {}", rel.display(), line_no, trimmed));
             }
         }
     }
@@ -277,20 +509,10 @@ fn unsafe_code_is_quarantined_to_launcher_and_relay() {
         if is_test_source(&path, &content) {
             continue;
         }
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]")
-                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
-            {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            let code_part = line.split("//").next().unwrap_or("");
+        for (line_no, trimmed, code_part) in production_code_lines(&content) {
             if code_part.contains("unsafe {") || code_part.contains("unsafe fn ") {
                 let rel = path.strip_prefix(repo_root()).unwrap_or(&path);
-                unsafe_hits.push(format!("{}:{}: {}", rel.display(), idx + 1, trimmed));
+                unsafe_hits.push(format!("{}:{}: {}", rel.display(), line_no, trimmed));
             }
         }
     }
@@ -455,23 +677,10 @@ fn zero_hardcoded_graph_node_or_hero_guards() {
             .to_string_lossy()
             .replace('\\', "/");
         let allow_validation_cassidy = rel == "rust/crates/sim/src/pve_encounter/validation.rs";
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]")
-                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
-            {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            let code = line.split("//").next().unwrap_or("");
+        for (line_no, trimmed, code) in production_code_lines(&content) {
             for token in forbidden_tokens {
                 if code.contains(token) {
-                    violations.push(format!(
-                        "{rel}:{}: forbidden `{token}` -> {trimmed}",
-                        idx + 1
-                    ));
+                    violations.push(format!("{rel}:{line_no}: forbidden `{token}` -> {trimmed}"));
                 }
             }
             for token in hero_guard_tokens {
@@ -486,8 +695,7 @@ fn zero_hardcoded_graph_node_or_hero_guards() {
                 };
                 if matched {
                     violations.push(format!(
-                        "{rel}:{}: forbidden runtime hero guard `{token}` -> {trimmed}",
-                        idx + 1
+                        "{rel}:{line_no}: forbidden runtime hero guard `{token}` -> {trimmed}"
                     ));
                 }
             }
@@ -515,23 +723,8 @@ fn single_production_statescript_world_host() {
             continue;
         }
         let mut prod = String::new();
-        let mut saw_cfg_test = false;
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed == "#[cfg(test)]" {
-                saw_cfg_test = true;
-                continue;
-            }
-            if saw_cfg_test {
-                saw_cfg_test = false;
-                if trimmed.starts_with("mod ") {
-                    break;
-                }
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            prod.push_str(line.split("//").next().unwrap_or(""));
+        for (_, _, code) in production_code_lines(&content) {
+            prod.push_str(&code);
             prod.push(' ');
         }
         let collapsed: String = prod.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -841,23 +1034,10 @@ fn zero_hero_ability_rules_or_static_hero_bypasses() {
         if is_test_source(path, &content) {
             continue;
         }
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]")
-                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
-            {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            let code = line.split("//").next().unwrap_or("");
+        for (line_no, trimmed, code) in production_code_lines(&content) {
             for token in forbidden_tokens {
                 if code.contains(token) {
-                    violations.push(format!(
-                        "{rel}:{}: forbidden `{token}` -> {trimmed}",
-                        idx + 1
-                    ));
+                    violations.push(format!("{rel}:{line_no}: forbidden `{token}` -> {trimmed}"));
                 }
             }
         }
@@ -947,29 +1127,15 @@ fn zero_placement_tuples_or_hardcoded_pvp_hud_graphs() {
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        for (idx, line) in content.lines().enumerate() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]")
-                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
-            {
-                break;
-            }
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            let code = line.split("//").next().unwrap_or("");
+        for (line_no, trimmed, code) in production_code_lines(&content) {
             for token in forbidden_tokens {
                 if code.contains(token) {
-                    violations.push(format!(
-                        "{rel}:{}: forbidden `{token}` -> {trimmed}",
-                        idx + 1
-                    ));
+                    violations.push(format!("{rel}:{line_no}: forbidden `{token}` -> {trimmed}"));
                 }
             }
             if code.contains("const ") && code.contains("GRAPH") && code.contains(": u32 = 0x") {
                 violations.push(format!(
-                    "{rel}:{}: forbidden hardcoded graph-ID constant -> {trimmed}",
-                    idx + 1
+                    "{rel}:{line_no}: forbidden hardcoded graph-ID constant -> {trimmed}"
                 ));
             }
             let lower = code.to_ascii_lowercase();
@@ -983,8 +1149,7 @@ fn zero_placement_tuples_or_hardcoded_pvp_hud_graphs() {
                 let digits: String = hex_tail.chars().filter(|c| *c != '_').collect();
                 if !digits.is_empty() && digits.chars().any(|c| c != '0') {
                     violations.push(format!(
-                        "{rel}:{}: forbidden specific 0x0580 graph GUID literal -> {trimmed}",
-                        idx + 1
+                        "{rel}:{line_no}: forbidden specific 0x0580 graph GUID literal -> {trimmed}"
                     ));
                     break;
                 }
@@ -996,6 +1161,131 @@ fn zero_placement_tuples_or_hardcoded_pvp_hud_graphs() {
     assert!(
         violations.is_empty(),
         "Placement tuples and hardcoded graph IDs are forbidden in runtime code:\n{}",
+        violations.join("\n")
+    );
+}
+
+fn contains_decimal_literal_after(code: &str, prefix: &str) -> bool {
+    let mut rest = code;
+    while let Some(pos) = rest.find(prefix) {
+        let after = rest[pos + prefix.len()..].trim_start();
+        if let Some(first) = after.chars().next() {
+            if first.is_ascii_digit()
+                && !after.starts_with("0x")
+                && !after.starts_with("0X")
+                && !after.starts_with("0b")
+                && !after.starts_with("0o")
+            {
+                return true;
+            }
+        }
+        rest = &rest[pos + prefix.len()..];
+    }
+    false
+}
+
+#[test]
+fn zero_decimal_graph_ids_or_hero_guid_literals_and_cfg_test_bypasses() {
+    // 1. Self-test `production_code_lines`: inline `#[cfg(test)] use ...;` and
+    //    `#[cfg(test)] mod tests { ... }` must never mask subsequent production lines.
+    let sample = r#"
+#[cfg(test)]
+use std::collections::HashMap;
+fn prod_before() { Some(1).unwrap(); }
+#[cfg(test)]
+mod tests {
+    fn in_test() { Some(2).unwrap(); }
+}
+fn prod_after() { Some(3).unwrap(); }
+"#;
+    let prod_lines: Vec<String> = production_code_lines(sample)
+        .into_iter()
+        .map(|(_, trimmed, _)| trimmed)
+        .collect();
+    assert!(
+        prod_lines.iter().any(|l| l.contains("prod_before")),
+        "inline `#[cfg(test)] use` must not hide following production code"
+    );
+    assert!(
+        prod_lines.iter().any(|l| l.contains("prod_after")),
+        "`#[cfg(test)] mod tests {{ ... }}` must not hide following production code"
+    );
+    assert!(
+        !prod_lines.iter().any(|l| l.contains("in_test")),
+        "`#[cfg(test)] mod tests {{ ... }}` body must be excluded from production lines"
+    );
+
+    // 2. Scan runtime/sim/statescript production code for decimal graph IDs and
+    //    specific `0x02e0...` hero GUID literals.
+    let root = repo_root();
+    let scan_roots = [
+        root.join("rust/crates/statescript/src"),
+        root.join("rust/crates/sim/src"),
+        root.join("rust/src"),
+    ];
+    let mut files = Vec::new();
+    for dir in &scan_roots {
+        collect_files_with_ext(dir, "rs", &mut files);
+    }
+
+    let decimal_graph_prefixes = [
+        "graphs.graph(",
+        "graphs.contains_key(&",
+        "self.graph(1, ",
+        "site.graph == ",
+        "site.graph != ",
+        "inst.graph == ",
+        "inst.graph != ",
+        "instance.graph == ",
+        "instance.graph != ",
+        "graph.index == ",
+        "graph.index != ",
+    ];
+
+    let mut violations = Vec::new();
+    for path in files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (line_no, trimmed, code) in production_code_lines(&content) {
+            for prefix in decimal_graph_prefixes {
+                if contains_decimal_literal_after(&code, prefix) {
+                    violations.push(format!(
+                        "{rel}:{line_no}: forbidden decimal graph ID after `{prefix}` -> {trimmed}"
+                    ));
+                }
+            }
+            let lower = code.to_ascii_lowercase();
+            let mut rest = lower.as_str();
+            while let Some(pos) = rest.find("0x02e0") {
+                let tail = &rest[pos + 6..];
+                let hex_tail: String = tail
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit() || *c == '_')
+                    .collect();
+                let digits: String = hex_tail.chars().filter(|c| *c != '_').collect();
+                if !digits.is_empty() && digits.chars().any(|c| c != '0') {
+                    violations.push(format!(
+                        "{rel}:{line_no}: forbidden specific 0x02e0 hero GUID literal -> {trimmed}"
+                    ));
+                    break;
+                }
+                rest = &rest[pos + 6..];
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Decimal graph IDs and specific 0x02e0 hero GUID literals are forbidden in runtime code:\n{}",
         violations.join("\n")
     );
 }

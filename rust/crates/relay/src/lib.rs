@@ -5,6 +5,7 @@
 //! native pointer tree walker in [`gallery_policy`] and the Windows DLL/Win32
 //! hook boundary in `win_relay`.
 
+pub mod gallery_patch;
 pub mod gallery_policy;
 
 #[cfg(windows)]

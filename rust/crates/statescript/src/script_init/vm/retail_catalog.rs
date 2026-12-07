@@ -102,6 +102,7 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_02C1DDC9",
     "STU_03426D92",
     "STU_064D4DE7",
+    "STU_06AB2ECE",
     "STU_083A7613",
     "STU_09A38079",
     "STU_0B22A48A",
@@ -113,8 +114,10 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_109D2FB6",
     "STU_109F9DE0",
     "STU_15497AFF",
+    "STU_160F2578",
     "STU_1623C620",
     "STU_17CDBE5B",
+    "STU_194D744E",
     "STU_1973FD2E",
     "STU_1A74D480",
     "STU_1CDC2903",
@@ -136,6 +139,7 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_2AA4FC1E",
     "STU_2D3E64AB",
     "STU_2E36F25D",
+    "STU_2F07848F",
     "STU_2F0CC570",
     "STU_30004D04",
     "STU_30667BB6",
@@ -157,6 +161,7 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_42C34CF9",
     "STU_4326B1D9",
     "STU_434D6E7F",
+    "STU_441B50E4",
     "STU_44C8FAB7",
     "STU_44EA779A",
     "STU_459580F2",
@@ -188,6 +193,7 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_67A51ED0",
     "STU_68788689",
     "STU_6A13CBBC",
+    "STU_6A926B21",
     "STU_6ABFF948",
     "STU_6B68FD65",
     "STU_6C945453",
@@ -231,8 +237,10 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_8E18E35D",
     "STU_8FD62912",
     "STU_911594B2",
+    "STU_96333BBE",
     "STU_967857A2",
     "STU_96B5129D",
+    "STU_96F1DBCF",
     "STU_96F571ED",
     "STU_98C7D67E",
     "STU_9D36688A",
@@ -275,9 +283,11 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_CAD56283",
     "STU_CB8D36F7",
     "STU_CC5AF32A",
+    "STU_CD46AF93",
     "STU_CD9F4EA5",
     "STU_CE7CF545",
     "STU_CF9B25C2",
+    "STU_D040C3EF",
     "STU_D06FC89B",
     "STU_D0806FE4",
     "STU_D1F74E0E",
@@ -291,18 +301,23 @@ const FIELD_DRIVEN_STATES: &[&str] = &[
     "STU_D65A9824",
     "STU_D6A91ABA",
     "STU_D9498E7C",
+    "STU_D9843704",
     "STU_DB7F4E37",
+    "STU_DC80F7E6",
     "STU_E0079489",
     "STU_E14079AA",
     "STU_E178B0DC",
     "STU_E1EB5746",
     "STU_E20E50B3",
+    "STU_E3CEF6B9",
     "STU_E5ACB014",
     "STU_E5DD45F9",
     "STU_E71BCE43",
     "STU_E88BA88B",
+    "STU_E8D976BE",
     "STU_E9B7223A",
     "STU_EAA31A76",
+    "STU_ECAEE401",
     "STU_ED09C88C",
     "STU_ED306913",
     "STU_ED66C5C8",
@@ -384,8 +399,10 @@ const FIELD_DRIVEN_ACTIONS: &[&str] = &[
     "STU_3BD1EC99",
     "STU_3C1C95C7",
     "STU_3CEFDC40",
+    "STU_3D419B63",
     "STU_41A88B94",
     "STU_42160CA6",
+    "STU_42578342",
     "STU_42F803C7",
     "STU_47454DD1",
     "STU_4823DCB6",
@@ -489,6 +506,7 @@ const FIELD_DRIVEN_ACTIONS: &[&str] = &[
     "STU_C35B2B28",
     "STU_C3BF50A1",
     "STU_C3E6F225",
+    "STU_C43F9944",
     "STU_C521DC6E",
     "STU_C5DD163C",
     "STU_C69F7E38",
@@ -610,5 +628,152 @@ mod tests {
             Some(RetailActionBehavior::SendGameMessage)
         );
         assert_eq!(classify_retail_action("STU_SYNTHETIC_UNKNOWN_ACTION"), None);
+    }
+
+    #[test]
+    #[ignore = "requires prepared 104319 graph pack in ORPHEUS_RUNTIME_DIR"]
+    fn prepared_all_retail_graphs_have_zero_unhandled_state_or_action_classes() {
+        use std::{
+            collections::{BTreeMap, BTreeSet},
+            path::PathBuf,
+        };
+
+        use indexmap::IndexMap;
+
+        use crate::{
+            script_graph::GraphStore,
+            script_init::{
+                machine::{Machine, StateKey},
+                types::{Instance, InstanceScope, Issue},
+                vm::Vm,
+                world::{Site, World},
+            },
+            script_wire::{Value, Variables},
+        };
+
+        struct GenericRuntimeProbeWorld;
+        impl World for GenericRuntimeProbeWorld {
+            fn entity_variable(&mut self, _entity: u32, _id: u32) -> Option<Value> {
+                None
+            }
+
+            fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+                Some([0.0, 0.0, 0.0])
+            }
+
+            fn admits_generic_player_runtime(&self, _site: Site) -> bool {
+                true
+            }
+
+            fn player_stats_available(&self, _site: Site) -> Option<bool> {
+                Some(true)
+            }
+
+            fn player_stats_service_available(&self, _site: Site) -> Option<bool> {
+                Some(true)
+            }
+
+            fn player_stats_sink_ready(&self, _site: Site) -> bool {
+                true
+            }
+        }
+
+        fn make_probe_machine(graph_index: u32) -> Machine {
+            let mut machine = Machine::new(0xA000_0001, Variables::default(), 1, 2_000)
+                .expect("create strict probe machine");
+            machine.snapshot.instances.insert(
+                1,
+                Instance {
+                    graph: graph_index,
+                    revision: 0,
+                    start_ms: 0,
+                    retire_after_frame: None,
+                    scope: InstanceScope::Projected,
+                    parent: None,
+                    variables: Variables::default(),
+                    states: IndexMap::new(),
+                    join_inputs: BTreeMap::new(),
+                },
+            );
+            machine
+        }
+
+        let root = PathBuf::from(
+            std::env::var_os("ORPHEUS_RUNTIME_DIR")
+                .expect("set ORPHEUS_RUNTIME_DIR to a prepared 104319 runtime pack"),
+        );
+        let data_path = root.join("data/game_graphs_174.json.gz");
+        let graph_path = if data_path.exists() {
+            data_path
+        } else {
+            root.join("game_graphs_174.json.gz")
+        };
+        let store = GraphStore::load(&graph_path)
+            .unwrap_or_else(|err| panic!("failed to load {}: {err}", graph_path.display()));
+        let graph_indexes: Vec<u32> = store.graph_indexes().collect();
+        assert!(
+            graph_indexes.len() >= 700,
+            "expected full retail 104319 graph pack (>= 700 graphs), found {}",
+            graph_indexes.len()
+        );
+
+        let mut unhandled_states = BTreeSet::new();
+        let mut unhandled_actions = BTreeSet::new();
+
+        for graph_index in graph_indexes {
+            let Some(graph) = store.graph(graph_index) else {
+                continue;
+            };
+            // Probe every non-client_only state node in this graph.
+            for raw in 0..graph.states.len() {
+                let Some(node) = graph.state(raw) else {
+                    continue;
+                };
+                if node.client_only || node.class.starts_with("STUStatescriptEntry") {
+                    continue;
+                }
+                let mut machine = make_probe_machine(graph_index);
+                let mut world = GenericRuntimeProbeWorld;
+                let mut vm = Vm::new(&store, &mut world, &mut machine);
+                let _ = vm.begin(
+                    StateKey {
+                        instance: 1,
+                        raw: raw as u16,
+                    },
+                    0,
+                );
+                for diag in &machine.snapshot.diagnostics {
+                    if let Issue::UnsupportedState(cls) = &diag.issue {
+                        unhandled_states.insert(cls.clone());
+                    }
+                }
+            }
+
+            // Probe every non-client_only action node in this graph.
+            for node in &graph.nodes {
+                if node.client_only
+                    || !node.is_action()
+                    || node.class.starts_with("STUStatescriptEntry")
+                {
+                    continue;
+                }
+                let mut machine = make_probe_machine(graph_index);
+                let mut world = GenericRuntimeProbeWorld;
+                let mut vm = Vm::new(&store, &mut world, &mut machine);
+                let _ = vm.run_node(1, node, None, 0);
+                for diag in &machine.snapshot.diagnostics {
+                    if let Issue::UnsupportedAction(cls) = &diag.issue {
+                        unhandled_actions.insert(cls.clone());
+                    }
+                }
+            }
+        }
+
+        assert!(
+            unhandled_states.is_empty() && unhandled_actions.is_empty(),
+            "Unhandled retail 104319 StateScript classes found!\nStates ({}): {unhandled_states:?}\nActions ({}): {unhandled_actions:?}",
+            unhandled_states.len(),
+            unhandled_actions.len()
+        );
     }
 }

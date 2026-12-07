@@ -3,13 +3,6 @@ name: Public source checks
 on:
   push:
     branches: [rust]
-    # Normal merges already passed the required checks on the up-to-date PR.
-    # Refresh branch-wide caches when the toolchain or build inputs change.
-    paths:
-      - '.github/workflows/public-checks.yml'
-      - '**/Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain*'
   pull_request:
     branches: [rust]
   workflow_dispatch:
@@ -71,9 +64,12 @@ jobs:
       - name: Lint optional Lua debug override
         if: matrix.features == 'lua-debug'
         run: cargo +stable clippy --locked --workspace --all-targets --features lua-debug -- -D warnings
-      - name: Run Inspector + Lua Mods library tests
+      - name: Run Inspector + Lua Mods library and unified CLI tests
         if: matrix.features == 'inspector-lua-mods'
-        run: cargo +stable test --locked -p orpheus-sim -p orpheus --features "inspector,lua-mods" --lib --quiet
+        run: |
+          cargo +stable test --locked -p orpheus-sim -p orpheus -p orpheus-workshop -p orpheus-lua-mod -p orpheus-inspector --features "inspector,lua-mods" --lib --quiet
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked -p orpheus --features "inspector,lua-mods" --test cli_unified --quiet
       - name: Run optional Lua debug override regressions
         if: matrix.features == 'lua-debug'
         run: cargo +stable test --locked -p orpheus-sim -p orpheus --features lua-debug --lib --quiet
@@ -82,6 +78,11 @@ jobs:
         run: |
           cargo +stable test --locked -p orpheus-relay
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable build --locked --release -p orpheus-relay
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "target/release/owwfd_relay.dll")) {
+            throw "Expected release relay DLL at target/release/owwfd_relay.dll"
+          }
           cargo +stable test --locked --color never --workspace --all-targets |
             Tee-Object -FilePath "$env:RUNNER_TEMP/orpheus-workspace-tests.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -180,7 +181,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/rust' }}
       - name: Check workspace on minimum supported Rust
-        run: cargo +1.85.0 check --locked --workspace --all-targets --features inspector
+        run: cargo +1.85.0 check --locked --workspace --all-targets --features "inspector,lua-mods"
 
   rust-portable-tests:
     runs-on: ubuntu-latest
@@ -189,17 +190,29 @@ jobs:
       - uses: actions/checkout@v6.0.2
         with:
           persist-credentials: false
+      - name: Install MinGW-w64 cross-linker for owwfd_relay.dll
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
       - name: Install Rust tools
-        run: rustup toolchain install stable --profile minimal
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-pc-windows-gnu --toolchain stable
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: linux-workspace
           save-if: ${{ github.ref == 'refs/heads/rust' }}
-      - name: Check default workspace build on Linux
-        run: cargo +stable check --locked --workspace
-      - name: Test Linux filesystem and UDP worker behavior
+      - name: Check workspace build on Linux (with inspector & lua-mods)
+        run: cargo +stable check --locked --workspace --features "inspector,lua-mods"
+      - name: Cross-compile pure-Rust owwfd_relay.dll for Windows
+        run: |
+          cargo +stable build --locked --release -p orpheus-relay --target x86_64-pc-windows-gnu
+          test -f target/x86_64-pc-windows-gnu/release/owwfd_relay.dll
+      - name: Run portable crate and Linux UDP recovery tests
         run: |
           set -o pipefail
+          cargo +stable test --locked -p orpheus-relay -p orpheus-workshop -p orpheus-lua-mod -p orpheus-inspector -p orpheus-statescript --lib --quiet
+          cargo +stable test --locked -p orpheus --features "inspector,lua-mods" --test cli_unified --quiet
           cargo +stable test --locked --color never -p orpheus-lobby --lib -- --exact \
             accounts::tests::accounts_keep_nicknames_and_identity_across_restarts \
             | tee "$RUNNER_TEMP/linux-lobby-tests.txt"

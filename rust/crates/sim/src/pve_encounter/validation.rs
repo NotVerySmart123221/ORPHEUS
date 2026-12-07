@@ -37,6 +37,10 @@ impl JunkensteinValidation {
     pub fn protects(self, hero: Option<u64>) -> bool {
         self.invulnerable_cassidy && hero == Some(CASSIDY)
     }
+
+    pub fn protected_hero(self) -> Option<u64> {
+        self.invulnerable_cassidy.then_some(CASSIDY)
+    }
 }
 
 #[cfg(test)]
