@@ -38,6 +38,7 @@ enum MessageDestination {
     },
     BodyDeath,
     Room(u64),
+    AuthoredEntity(u64),
     Host(HostEventKind),
 }
 
@@ -47,7 +48,8 @@ impl MessageDestination {
             Self::Ordinary(_, message)
             | Self::Command(message, _)
             | Self::SettledDamage { message, .. }
-            | Self::Room(message) => EntryTopic::Message(message),
+            | Self::Room(message)
+            | Self::AuthoredEntity(message) => EntryTopic::Message(message),
             Self::Host(kind) => EntryTopic::Host(kind),
             Self::BodyDeath => EntryTopic::Message(0x0240_0000_0000_003e),
         }
@@ -792,6 +794,23 @@ impl Machine {
         )
     }
 
+    pub(super) fn queue_authored_entity_entries_from(
+        &mut self,
+        graphs: &GraphStore,
+        sender: u32,
+        message: RoomMessage,
+        due_ms: u64,
+    ) -> Result<usize, InitFault> {
+        self.queue_message_entries(
+            graphs,
+            MessageDestination::AuthoredEntity(message.id),
+            Some(sender),
+            message.parameters,
+            due_ms,
+            HostHealthContext::default(),
+        )
+    }
+
     pub(super) fn queue_host_entries(
         &mut self,
         graphs: &GraphStore,
@@ -847,6 +866,7 @@ impl Machine {
                             || node.accepts_directed_numeric_message(&parameters)
                     }
                     MessageDestination::Ordinary(_, _)
+                    | MessageDestination::AuthoredEntity(_)
                     | MessageDestination::BodyDeath
                     | MessageDestination::Command(_, _)
                     | MessageDestination::SettledDamage { .. } => {
@@ -882,7 +902,10 @@ impl Machine {
                     parameters: Arc::clone(&parameters),
                     health_context: health_context.clone(),
                     settled_damage: matches!(destination, MessageDestination::SettledDamage { .. }),
-                    room_directed: matches!(destination, MessageDestination::Room(_)),
+                    room_directed: matches!(
+                        destination,
+                        MessageDestination::Room(_) | MessageDestination::AuthoredEntity(_)
+                    ),
                 },
                 origin,
             )?;

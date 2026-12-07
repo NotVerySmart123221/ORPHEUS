@@ -742,7 +742,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.retain_target_children(key, &[])?;
             }
             StateKind::SubScript { child: Some(child) } => self.destroy(child)?,
-            StateKind::MessageIdle | StateKind::BossPauseReceiver { .. } => {
+            StateKind::PersistentMessageSend => self.clear_persistent_sender(key, node),
+            StateKind::MessageIdle
+            | StateKind::PersistentReceive { .. }
+            | StateKind::BossPauseReceiver { .. } => {
                 self.exit_subgraph(id, node, "m_33DA5163", depth + 1)?;
                 self.exit_subgraph(id, node, "m_452862E6", depth + 1)?;
             }

@@ -277,6 +277,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.state_mut(key).expect("active subscript").kind =
                     StateKind::SubScript { child };
             }
+            StateKind::PersistentMessageSend => self.begin_persistent_sender(key, node)?,
+            StateKind::PersistentReceive { .. } => {
+                self.refresh_persistent_receiver(key, node, true, depth)?;
+                self.register_tick(key, self.machine.now_ms);
+            }
             StateKind::MessageIdle | StateKind::BossPauseReceiver { .. } => {
                 self.follow(id, node, "m_33DA5163", Some(key), depth)?;
             }

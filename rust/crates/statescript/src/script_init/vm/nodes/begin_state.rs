@@ -522,6 +522,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             {
                 StateKind::BossPauseReceiver { receiving: false }
             }
+            "STUStatescriptStateGameMessageEntry"
+                if self
+                    .world
+                    .persistent_message_policy(self.site(id, node))
+                    .is_some()
+                    && crate::script_init::vm::message_state::receiver_shape(node) =>
+            {
+                StateKind::PersistentReceive { sender: 0 }
+            }
             "STUStatescriptStateGameMessageEntry" => StateKind::MessageIdle,
             "STUStatescriptStateWait" if registration.shape(is_elapsed_wait(node)) => {
                 StateKind::Wait
@@ -806,6 +815,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     return Some(None);
                 }
                 StateKind::ProjectedSelfSend
+            }
+            "STU_38EE1100"
+                if self
+                    .world
+                    .persistent_message_policy(self.site(id, node))
+                    .is_some()
+                    && crate::script_init::vm::message_state::sender_shape(node) =>
+            {
+                StateKind::PersistentMessageSend
             }
             "STU_38EE1100" => StateKind::SendMessage,
             // The hook line's presentation attachment state (remote mirror;
