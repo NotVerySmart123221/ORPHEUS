@@ -40,13 +40,12 @@ Optional local checks matching the other GitHub Actions lanes:
 cargo test --locked -p orpheus --features lua-debug --lib
 
 # MSRV check (if toolchain 1.85.0 is installed)
-cargo +1.85.0 check --locked --workspace --all-targets --features inspector
+cargo +1.85.0 check --locked --workspace --all-targets --features "inspector,lua-mods"
 
-# Portable crates, pure-Rust relay, & automated code-quality guardrails
+# Portable crates, pure-Rust relay, & 14 automated code-quality guardrails
 cargo test --locked --test code_quality_gates
 cargo test --locked -p orpheus-relay
 cargo test --locked --all-targets -p orpheus-collision -p orpheus-golden-trace -p orpheus-runtime -p orpheus-statescript -p orpheus-wire
-python -B -m unittest discover -s scripts/tests -p "test_*.py" -v
 ```
 
 The Windows default lane runs the full workspace (including `code_quality_gates` enforcing `< 1,500`-line non-test `.rs` files, zero `*partN.rs`, zero production `.unwrap()`, strict crate DAG boundaries, `#![forbid(unsafe_code)]` outside `launcher`/`relay`, and valid relative Markdown links) and verifies that all named shared Rust contracts passed. The Inspector, `inspector,lua-mods`, and Lua debug lanes cover their optional features. Linux runs the portable crate checks and `code_quality_gates`. Public checks run on pull requests to `rust`. Use `ORPHEUS_LOG=debug` or `--log-level debug` for structured server/room diagnostics.

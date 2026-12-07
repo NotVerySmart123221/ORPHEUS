@@ -33,6 +33,8 @@ use orpheus_launcher::{
     LaunchOptions, detect_tank_locale, find_existing_relay_dll, launch_and_inject_client,
 };
 
+const BUILD_VERSION: &str = env!("ORPHEUS_BUILD_VERSION");
+
 const ROOT_USAGE: &str = "ORPHEUS 1.74.0.0.104319 Unified CLI
 
 Usage:
@@ -54,7 +56,8 @@ const PLAY_USAGE: &str =
        [--account <name>] [--second-account <name>] [--host <ipv4>]
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
-       [--debug-control] [--log-level <level>] [--mod-script <lua-file>] [--ai-script <lua-file>]
+       [--debug-control] [--log-level <level>] [--workshop-script <ow-file>]
+       [--mod-script <lua-file>] [--ai-script <lua-file>]
 
 Automatically derives and caches the 104319 runtime pack on first run (validated
 via ORPHEUS_DERIVATIONS_KEY), starts the native server in-process, resolves or
@@ -104,8 +107,7 @@ fn main() -> ExitCode {
         }
         Some("--version" | "-V") => {
             println!(
-                "orpheus {} (build 1.74.0.0.{BUILD}, derivations {DERIVATIONS_KEY})",
-                env!("CARGO_PKG_VERSION")
+                "orpheus {BUILD_VERSION} (target 1.74.0.0.{BUILD}, derivations {DERIVATIONS_KEY})"
             );
             Ok(true)
         }
@@ -548,7 +550,7 @@ fn cmd_doctor(mut args: impl Iterator<Item = OsString>) -> io::Result<bool> {
         }
     }
 
-    println!("=== ORPHEUS Doctor (1.74.0.0.{BUILD} / key {DERIVATIONS_KEY}) ===");
+    println!("=== ORPHEUS Doctor v{BUILD_VERSION} (1.74.0.0.{BUILD} / key {DERIVATIONS_KEY}) ===");
     let mut ok = true;
 
     // 1. Game installation check
@@ -690,7 +692,7 @@ pub(crate) fn print_server_banner(
     ai_script_configured: bool,
 ) -> io::Result<()> {
     println!(
-        "ORPHEUS native lobby {} · game {} · Battle.net {} / {}",
+        "ORPHEUS v{BUILD_VERSION} · native lobby {} · game {} · Battle.net {} / {}",
         server.lobby_addr(),
         server.game_addr(),
         server.stall_addr(),

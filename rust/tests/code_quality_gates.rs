@@ -1,6 +1,6 @@
 //! Automated architectural & industrial code-quality guardrails.
 //!
-//! Enforces thirteen repository-wide invariants on every test run:
+//! Enforces fourteen repository-wide invariants on every test run:
 //! 1. Every non-test `.rs` source file under `rust/` stays strictly below 1,500 physical lines.
 //! 2. Zero mechanical `*_partN.rs` / `partN.rs` files remain anywhere under `rust/`.
 //! 3. Zero `.unwrap()` calls appear in production (non-`#[cfg(test)]`) non-test `.rs` code.
@@ -14,6 +14,7 @@
 //! 11. Zero static `hero_ability_rules` tables or hero-specific combat bypass helpers remain.
 //! 12. Zero placement tuples, hardcoded graph-ID lookups, or PvP HUD `0x0580...` graph GUID literals remain.
 //! 13. Zero decimal graph IDs or specific `0x02e0...` hero GUID literals appear in runtime code, and inline `#[cfg(test)]` items cannot hide subsequent production code.
+//! 14. Zero legacy non-Rust scripts or retired `scripts/` / `relay/` directories remain anywhere in the repository.
 
 use std::{
     fs,
@@ -1287,5 +1288,60 @@ fn prod_after() { Some(3).unwrap(); }
         violations.is_empty(),
         "Decimal graph IDs and specific 0x02e0 hero GUID literals are forbidden in runtime code:\n{}",
         violations.join("\n")
+    );
+}
+
+fn collect_forbidden_ext_files(dir: &Path, forbidden_exts: &[&str], out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path
+                .file_name()
+                .is_some_and(|n| n == "target" || n == ".git")
+            {
+                continue;
+            }
+            collect_forbidden_ext_files(&path, forbidden_exts, out);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            let lower = ext.to_ascii_lowercase();
+            if forbidden_exts.iter().any(|&f| f == lower) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_legacy_non_rust_scripts_remain() {
+    let root = repo_root();
+    for retired in ["scripts", "relay"] {
+        assert!(
+            !root.join(retired).exists(),
+            "Retired non-Rust directory must stay physically deleted: {retired}/"
+        );
+    }
+
+    let forbidden_exts = [
+        "py", "pyc", "ps1", "sh", "cmd", "bat", "cpp", "c", "cc", "cxx", "h", "hpp", "cs",
+    ];
+    let mut hits = Vec::new();
+    collect_forbidden_ext_files(root, &forbidden_exts, &mut hits);
+    let mut rels: Vec<String> = hits
+        .into_iter()
+        .map(|p| {
+            p.strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    rels.sort();
+    assert!(
+        rels.is_empty(),
+        "Legacy non-Rust scripts/sources are forbidden in the pure-Rust repository:\n{}",
+        rels.join("\n")
     );
 }

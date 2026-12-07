@@ -10,6 +10,22 @@ fn orpheus_bin() -> Command {
 }
 
 #[test]
+fn version_flag_prints_synced_semver_and_git_build_revision() {
+    let out = orpheus_bin().arg("--version").output().unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let prefix = format!("orpheus {}", env!("CARGO_PKG_VERSION"));
+    assert!(
+        stdout.starts_with(&prefix),
+        "expected stdout to start with `{prefix}`, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("+r"),
+        "expected synchronized git build revision (`+r<count>.<sha>`), got: {stdout}"
+    );
+}
+
+#[test]
 fn unified_cli_help_lists_all_nine_subcommands() {
     let out = orpheus_bin().arg("--help").output().unwrap();
     assert!(out.status.success());
