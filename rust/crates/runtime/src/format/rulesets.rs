@@ -115,6 +115,42 @@ impl ModeRulesets {
     }
 }
 
+/// Global `.0C6` ruleset schema defaults per hero GUID (`0x02E0...`).
+#[derive(Debug, Default)]
+pub struct HeroRulesetDefaults(BTreeMap<u64, BTreeMap<u32, RuleValue>>);
+
+impl<'de> Deserialize<'de> for HeroRulesetDefaults {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let raw = BTreeMap::<String, BTreeMap<String, Box<RawValue>>>::deserialize(decoder)?;
+        let mut out = BTreeMap::new();
+        for (hero_key, rules) in raw {
+            let hero = nonzero_guid(&Json::String(hero_key)).ok_or_else(|| {
+                serde::de::Error::custom("hero ruleset default requires a nonzero canonical GUID")
+            })?;
+            let mut table = BTreeMap::new();
+            for (id_str, val) in rules {
+                let id = id_str
+                    .parse::<u32>()
+                    .map_err(|_| serde::de::Error::custom("invalid ruleset id"))?;
+                let parsed = rule_value(&val).ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "hero ruleset {hero:016X}:{id} has unsupported value"
+                    ))
+                })?;
+                table.insert(id, parsed);
+            }
+            out.insert(hero, table);
+        }
+        Ok(Self(out))
+    }
+}
+
+impl HeroRulesetDefaults {
+    pub fn value(&self, hero: u64, id: u32) -> Option<RuleValue> {
+        self.0.get(&hero)?.get(&id).copied()
+    }
+}
+
 fn compile_engine_settings(
     mode: u64,
     settings: Vec<EngineSettingDefinition>,

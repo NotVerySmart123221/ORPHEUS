@@ -290,6 +290,12 @@ pub struct Component {
 }
 
 impl Component {
+    /// Rebind the VM's owner wire entity ID when transferring a live entity
+    /// between player possession and an unpossessed room entity (e.g. D.Va MEKA).
+    pub fn rebind_owner(&mut self, entity: u32) {
+        self.machine.snapshot.entity = entity;
+    }
+
     /// Release host effects and queued work, including after a fatal VM fault.
     pub fn teardown(&mut self, world: &mut impl World) -> Result<(), InitFault> {
         let notify_observers = !self.halted;

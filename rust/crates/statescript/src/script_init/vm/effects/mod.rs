@@ -32,6 +32,7 @@ use crate::script_init::{
 
 mod kinematics_status;
 mod motion_waves;
+mod placement_cast;
 mod tracking_ai;
 mod weapons_stacks;
 
@@ -802,17 +803,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let id = key.instance;
         let site = self.site(id, node);
         let effect = field(&node.fields, "m_modifyHealth");
-        let mut amount = self
-            .evaluate(id, node, field(effect, "m_amount"), None)
-            .and_then(pool_number)
-            .filter(|amount| amount.is_finite() && *amount > 0.0)
-            .unwrap_or(0.0);
-        if let Some(ms) = elapsed_ms {
-            amount = f64::from((amount * (ms as f64 / 1000.0)) as f32);
-            if !amount.is_finite() || amount <= 0.0 {
-                return Ok(());
-            }
-        }
+        let target_lvalue = script_expr::lvalue(field(&node.fields, "m_FA3ECC43"))
+            .ok()
+            .flatten()
+            .map(|var| source_key(id, var));
         let direct_knockback = if elapsed_ms.is_none() {
             match self.evaluate(id, node, field(effect, "m_1376B4DF"), None) {
                 Some(Value::Vector(v))
@@ -837,15 +831,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         } else {
             None
         };
-        if amount <= 0.0 && knockback.is_none() && direct_knockback.is_none() {
-            return Ok(());
-        }
         let damage = field(effect, "m_93CDFD2F").as_u64() == Some(1);
-        let delta = if amount > 0.0 {
-            if damage { -amount } else { amount }
-        } else {
-            0.0
-        };
         let kb_origin = if knockback.is_some() {
             let origin_field = field(effect, "m_C0139FA6");
             if origin_field.is_null() {
@@ -869,23 +855,64 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 _ => None,
             })
         };
-        let mut hit_tags = crate::script_init::HitTags::EMPTY;
-        for row in array_field(effect, "m_148F3152") {
-            let tag_cfg = field(row, "m_EE3055BD");
-            if let Some(guid) = asset_guid(field(tag_cfg, "m_identifier")).or_else(|| {
-                match self.evaluate(id, node, tag_cfg, None) {
-                    Some(Value::Asset(g)) if g != 0 => Some(g),
-                    _ => None,
-                }
-            }) {
-                let _ = hit_tags.push(guid);
-            }
-        }
         let instigator = match self.evaluate(id, node, field(effect, "m_instigator"), None) {
             Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => Some(entity),
             _ => None,
         };
         for &target in targets {
+            if let Some(tk) = target_lvalue {
+                self.machine
+                    .links
+                    .entry(tk)
+                    .or_default()
+                    .push(VariableLink {
+                        state: key,
+                        priority: crate::script_expr::StackPriority {
+                            level: i8::MAX,
+                            above_equals: true,
+                        },
+                        output: LinkValue::Fixed(Value::Entity(target)),
+                        stack: false,
+                    });
+            }
+            let mut amount = self
+                .evaluate(id, node, field(effect, "m_amount"), None)
+                .and_then(pool_number)
+                .filter(|amount| amount.is_finite() && *amount > 0.0)
+                .unwrap_or(0.0);
+            if let Some(ms) = elapsed_ms {
+                amount = f64::from((amount * (ms as f64 / 1000.0)) as f32);
+                if !amount.is_finite() || amount <= 0.0 {
+                    amount = 0.0;
+                }
+            }
+            let delta = if amount > 0.0 {
+                if damage { -amount } else { amount }
+            } else {
+                0.0
+            };
+            let mut hit_tags = crate::script_init::HitTags::EMPTY;
+            for row in array_field(effect, "m_148F3152") {
+                let tag_cfg = field(row, "m_EE3055BD");
+                if let Some(guid) =
+                    asset_guid(field(tag_cfg, "m_identifier")).or_else(|| {
+                        match self.evaluate(id, node, tag_cfg, None) {
+                            Some(Value::Asset(g)) if g != 0 => Some(g),
+                            _ => None,
+                        }
+                    })
+                {
+                    let _ = hit_tags.push(guid);
+                }
+            }
+            if let Some(tk) = target_lvalue {
+                if let Some(list) = self.machine.links.get_mut(&tk) {
+                    list.pop();
+                    if list.is_empty() {
+                        self.machine.links.remove(&tk);
+                    }
+                }
+            }
             let impulse = direct_knockback.or_else(|| {
                 let kb = knockback.as_ref()?;
                 let origin = kb_origin?;

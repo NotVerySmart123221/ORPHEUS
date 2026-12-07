@@ -12,7 +12,7 @@ use std::{
 use flate2::bufread::MultiGzDecoder;
 pub use orpheus_runtime::format::asset_guid;
 use orpheus_runtime::format::{
-    MAX_GRAPH_BYTES, ModeRulesets, RuleValue, TARGET_TAG_TYPE, parse_guid,
+    HeroRulesetDefaults, MAX_GRAPH_BYTES, ModeRulesets, RuleValue, TARGET_TAG_TYPE, parse_guid,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};

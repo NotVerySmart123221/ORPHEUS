@@ -380,6 +380,7 @@ impl GraphStore {
                     ai_weapon_identifiers: Map::new(),
                     component92_present: Some(false),
                     target_tags: Some(target_tags),
+                    components: BTreeSet::new(),
                     model_hardpoints: BTreeMap::new(),
                 },
             );
@@ -412,6 +413,7 @@ impl GraphStore {
                 .collect::<io::Result<_>>()?,
             mode_scripts: keyed_by_guid(bundle.mode_scripts)?,
             mode_rulesets: bundle.mode_rulesets,
+            hero_ruleset_defaults: bundle.hero_ruleset_defaults,
             static_ray_profiles,
             enemies: bundle.junkenstein.validate()?,
             missing: bundle.missing,
@@ -611,14 +613,18 @@ impl GraphStore {
         self.mode_variables.get(&mode)
     }
 
-    /// Authored per-body overrides take precedence over mode defaults.
+    /// Authored per-body overrides take precedence over mode defaults,
+    /// falling back to global `.0C6` hero schema defaults when a mode has no entry.
     pub fn mode_ruleset_value(
         &self,
         mode: u64,
         body: u64,
         id: u32,
     ) -> Option<crate::script_wire::Value> {
-        self.mode_rulesets.value(mode, body, id).map(rule_value)
+        self.mode_rulesets
+            .value(mode, body, id)
+            .or_else(|| self.hero_ruleset_defaults.value(body, id))
+            .map(rule_value)
     }
 
     /// Returns `None` when this mode has no authored engine setting table.

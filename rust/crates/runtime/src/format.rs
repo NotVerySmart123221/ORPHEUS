@@ -4,7 +4,7 @@ use serde_json::Value;
 
 mod rulesets;
 
-pub use rulesets::{ModeRulesets, RuleValue};
+pub use rulesets::{HeroRulesetDefaults, ModeRulesets, RuleValue};
 
 pub const MAX_GRAPH_BYTES: u64 = 128 * 1024 * 1024;
 pub const TARGET_TAG_TYPE: u64 = 0x0d60;

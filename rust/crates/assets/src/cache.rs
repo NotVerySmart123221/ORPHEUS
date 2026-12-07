@@ -19,7 +19,7 @@ use crate::{
 /// Target retail build number.
 pub const BUILD: &str = "104319";
 /// Monotonic format version for documentation/changelogs.
-pub const DERIVATIONS_VERSION: u32 = 2;
+pub const DERIVATIONS_VERSION: u32 = 3;
 /// SHA-256 prefix over the library sources of `assets`, `casc`, and `stu`.
 pub const DERIVATIONS_KEY: &str = env!("ORPHEUS_DERIVATIONS_KEY");
 pub const STAMP: &str = "derived.txt";

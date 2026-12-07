@@ -69,6 +69,23 @@ pub(super) fn collect_graph_guids_in_json(value: &Json, out: &mut BTreeSet<u64>)
     }
 }
 
+pub(super) fn entity_component_names(asset: &Asset) -> Vec<String> {
+    let Some(root) = asset.root() else {
+        return Vec::new();
+    };
+    let Some(Value::Map(entries)) = field(root, "m_componentMap") else {
+        return Vec::new();
+    };
+    let mut names: BTreeSet<String> = entries
+        .iter()
+        .filter_map(|(_, idx)| asset.instances.get((*idx)?)?.as_ref())
+        .map(|obj| class_name(obj).to_owned())
+        .collect();
+    // Preserve deterministic sorted order.
+    let _ = &mut names;
+    names.into_iter().collect()
+}
+
 pub(super) fn body_record(
     assets: &Assets<'_>,
     asset: &Asset,
@@ -127,6 +144,7 @@ pub(super) fn body_record(
     record.insert("manager".into(), manager);
     record.insert("weapons".into(), Json::Array(weapons));
     record.insert("script_component".into(), script_component);
+    record.insert("components".into(), json!(entity_component_names(asset)));
 
     if include_ai_weapons {
         record.insert("target_tags".into(), json!(target_tags_u64(asset)?));
@@ -808,6 +826,74 @@ pub(super) fn import_persistent_entities(
     Ok(())
 }
 
+/// Fixed-point transitive closure over all `0x0400...` (`.003`) entity definitions
+/// referenced anywhere in the loaded graphs, importing their `.003` records and
+/// all `.01B` StateScript graphs they mount or reference.
+pub(super) fn import_referenced_entities(
+    assets: &Assets<'_>,
+    bodies: &Map<String, Json>,
+    entities: &mut Map<String, Json>,
+    graphs: &mut BTreeMap<u64, Json>,
+    missing: &mut BTreeSet<u64>,
+) -> Result<()> {
+    let mut pending_entities = BTreeSet::new();
+    for graph in graphs.values() {
+        collect_entity_guids_in_json(graph, &mut pending_entities);
+    }
+    let mut attempted = BTreeSet::new();
+    while let Some(guid) = pending_entities.pop_first() {
+        if !attempted.insert(guid) {
+            continue;
+        }
+        let key = guid_hex(guid);
+        if bodies.contains_key(&key) || entities.contains_key(&key) {
+            continue;
+        }
+        let index = guid & INDEX;
+        let Ok(asset) = assets.entity(index) else {
+            continue;
+        };
+        let Ok((record, refs)) = body_record(
+            assets,
+            &asset,
+            Json::Null,
+            format!("entity {index:04X}").into(),
+            false,
+        ) else {
+            continue;
+        };
+        let mut pending_graphs = record_roots(&record);
+        pending_graphs.extend(refs);
+        entities.insert(key, Json::Object(record));
+
+        let mut added_graphs = Vec::new();
+        while let Some(g_idx) = pending_graphs.pop_first() {
+            if graphs.contains_key(&g_idx) || missing.contains(&g_idx) {
+                continue;
+            }
+            let Some(g_asset) = assets.graph(g_idx) else {
+                missing.insert(g_idx);
+                continue;
+            };
+            let g_asset = g_asset?;
+            let view = GraphView::new(&g_asset);
+            for child in view.graph_refs() {
+                if !graphs.contains_key(&child) {
+                    pending_graphs.insert(child);
+                }
+            }
+            let rec = view.record(g_idx)?;
+            added_graphs.push(rec.clone());
+            graphs.insert(g_idx, rec);
+            missing.remove(&g_idx);
+        }
+        for rec in &added_graphs {
+            collect_entity_guids_in_json(rec, &mut pending_entities);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn prepare_junkenstein(
     assets: &Assets<'_>,
     bodies: &Map<String, Json>,
@@ -1026,7 +1112,10 @@ pub(super) fn load_wheel_assets(install: &Install) -> Result<(Json, Json)> {
     Ok((cats["assets"].clone(), tex["assets"].clone()))
 }
 
-pub(super) fn collect_rulesets(install: &Install, heroes: &Map<String, Json>) -> Result<Vec<Json>> {
+pub(super) fn collect_rulesets(
+    install: &Install,
+    heroes: &Map<String, Json>,
+) -> Result<(Vec<Json>, Map<String, Json>)> {
     let mut schema_cache: HashMap<u64, BTreeMap<u64, Json>> = HashMap::new();
     let mut load_schema = |schema_guid: u64| -> Result<BTreeMap<u64, Json>> {
         if let Some(cached) = schema_cache.get(&schema_guid) {
@@ -1124,24 +1213,51 @@ pub(super) fn collect_rulesets(install: &Install, heroes: &Map<String, Json>) ->
         hero_defaults.insert(canonical, vals);
     }
 
-    let mut profiles = Vec::with_capacity(RULESET_MODES.len());
-    for mode_guid in RULESET_MODES {
+    let mut hero_defaults_json = Map::new();
+    for (hero_key, vals) in &hero_defaults {
+        let mut map = Map::new();
+        for (k, v) in vals {
+            map.insert(k.to_string(), v.clone());
+        }
+        hero_defaults_json.insert(hero_key.clone(), Json::Object(map));
+    }
+
+    let primary_modes: BTreeSet<u64> = RULESET_MODES.into_iter().collect();
+    let mut all_modes: BTreeSet<u64> = primary_modes.clone();
+    for guid in install.guids(MODE) {
+        all_modes.insert(guid & 0x0FFF_FFFF_FFFF_FFFF);
+    }
+
+    let mut profiles = Vec::with_capacity(all_modes.len());
+    for mode_guid in all_modes {
         let canonical = guid_hex(mode_guid);
-        let mode_vals = defaults_of(guid_from_parts(MODE, mode_guid & INDEX), "STUGameMode")?;
+        let Ok(mode_vals) = defaults_of(guid_from_parts(MODE, mode_guid & INDEX), "STUGameMode")
+        else {
+            if primary_modes.contains(&mode_guid) {
+                return Err(asset_error(format!(
+                    "failed to load primary mode ruleset {canonical}"
+                )));
+            }
+            continue;
+        };
         let mut rows: Vec<Json> = mode_vals
             .iter()
             .map(|(k, v)| json!({"id": k, "value": v}))
             .collect();
-        for (hero_key, vals) in &hero_defaults {
-            for (k, v) in vals {
-                if !mode_vals.contains_key(k) {
-                    rows.push(json!({"id": k, "body": hero_key, "value": v}));
+        if primary_modes.contains(&mode_guid) {
+            for (hero_key, vals) in &hero_defaults {
+                for (k, v) in vals {
+                    if !mode_vals.contains_key(k) {
+                        rows.push(json!({"id": k, "body": hero_key, "value": v}));
+                    }
                 }
             }
         }
-        profiles.push(json!({"mode": canonical, "rules": rows}));
+        if !rows.is_empty() || primary_modes.contains(&mode_guid) {
+            profiles.push(json!({"mode": canonical, "rules": rows}));
+        }
     }
-    Ok(profiles)
+    Ok((profiles, hero_defaults_json))
 }
 
 pub(super) fn apply_target_tags_and_component92(

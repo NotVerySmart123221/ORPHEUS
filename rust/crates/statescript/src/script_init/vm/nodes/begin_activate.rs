@@ -506,11 +506,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.register_tick(key, self.machine.now_ms);
             }
             StateKind::WeaponVolley { .. } => self.begin_volley(key, node, depth)?,
+            StateKind::ClientPulse { .. } => {
+                if self
+                    .world
+                    .admits_generic_player_runtime(self.site(id, node))
+                {
+                    self.follow(id, node, "m_B6A27F9A", Some(key), depth)?;
+                }
+            }
             StateKind::Plain
             | StateKind::ProjectedSelfSend
             | StateKind::PersistentSend(_)
             | StateKind::Effect
-            | StateKind::ClientPulse { .. }
             | StateKind::EmptyTargets
             | StateKind::ActiveQuery
             | StateKind::RollMovementParameter

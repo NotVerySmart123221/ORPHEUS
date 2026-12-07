@@ -44,6 +44,9 @@ pub struct Body {
     /// An omitted list means the source definition was unavailable.
     #[serde(default, deserialize_with = "body_target_tags")]
     pub target_tags: Option<BTreeSet<u64>>,
+    /// Sorted STU component class names from `.003` `m_componentMap`.
+    #[serde(default)]
+    pub components: BTreeSet<String>,
     #[serde(default, deserialize_with = "body_model_hardpoints")]
     model_hardpoints: ModelHardpointsBySkin,
 }
@@ -502,6 +505,8 @@ pub(super) struct Bundle {
     #[serde(default)]
     mode_rulesets: ModeRulesets,
     #[serde(default)]
+    hero_ruleset_defaults: HeroRulesetDefaults,
+    #[serde(default)]
     static_ray_profiles: BTreeMap<String, u16>,
     #[serde(default)]
     junkenstein: EnemyCatalog,
@@ -633,6 +638,7 @@ pub struct GraphStoreInner {
     pub(super) mode_variables: BTreeMap<u64, BTreeMap<u32, ModeValue>>,
     pub(super) mode_scripts: BTreeMap<u64, ModeScripts>,
     pub(super) mode_rulesets: ModeRulesets,
+    pub(super) hero_ruleset_defaults: HeroRulesetDefaults,
     pub(super) static_ray_profiles: BTreeMap<u64, u16>,
     pub(super) enemies: EnemyCatalog,
     pub(super) missing: Vec<u32>,

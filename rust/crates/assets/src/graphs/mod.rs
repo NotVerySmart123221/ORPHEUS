@@ -268,6 +268,9 @@ pub fn derive_with_progress(
     progress.report(4, 8, "encounter overlays");
     let junkenstein = prepare_junkenstein(&assets, &bodies, &mut graphs, &mut missing)?;
 
+    // 9b. Transitive closure of all 0x0400... (.003) entities & .01B graphs referenced by graphs
+    import_referenced_entities(&assets, &bodies, &mut entities, &mut graphs, &mut missing)?;
+
     // 10. Stock model hardpoints & reference bone transforms on the 32 bodies
     progress.report(5, 8, "32 model skeletons");
     attach_stock_models(install, &mut bodies)?;
@@ -276,8 +279,8 @@ pub fn derive_with_progress(
     progress.report(6, 8, "wheel & rulesets");
     let (asset_categories, asset_textures) = load_wheel_assets(install)?;
 
-    // 12. Mode rulesets (7 modes from .0C5 / .075 / .0C6)
-    let mode_rulesets = collect_rulesets(install, heroes)?;
+    // 12. Mode rulesets (all .0C5 modes + .075 / .0C6 hero defaults)
+    let (mode_rulesets, hero_ruleset_defaults) = collect_rulesets(install, heroes)?;
 
     // 13. Target tags (`["0x0D60...", ...]`) & `component92_present` on bodies, entities, junkenstein.entities
     let mut bundle = Map::new();
@@ -295,6 +298,10 @@ pub fn derive_with_progress(
     bundle.insert("mode_variables".into(), Json::Object(mode_variables));
     bundle.insert("mode_scripts".into(), Json::Object(mode_scripts));
     bundle.insert("mode_rulesets".into(), Json::Array(mode_rulesets));
+    bundle.insert(
+        "hero_ruleset_defaults".into(),
+        Json::Object(hero_ruleset_defaults),
+    );
     bundle.insert("status_graph_dependencies".into(), json!(status_edges));
     bundle.insert(
         "possessable_graph_dependencies".into(),
