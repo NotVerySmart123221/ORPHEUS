@@ -768,12 +768,12 @@ mod tests {
             .mul(&Mat4::translation(t));
         let inv = m.invert().unwrap();
         let prod = m.mul(&inv);
-        for i in 0..16 {
+        for (i, value) in prod.0.iter().enumerate() {
             let expected = Mat4::IDENTITY.0[i];
             assert!(
-                (prod.0[i] - expected).abs() < 1e-5,
+                (value - expected).abs() < 1e-5,
                 "index {i}: {} vs {expected}",
-                prod.0[i]
+                value
             );
         }
 
