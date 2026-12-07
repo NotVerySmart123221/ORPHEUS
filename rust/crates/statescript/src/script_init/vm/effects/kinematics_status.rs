@@ -343,6 +343,26 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
+        // a source scope retains the originating entity for its health effects.
+        // its children can outlive that entity, as a burn outlives its projectile.
+        let source = field(&node.fields, "m_source");
+        if node.class == "STU_85124386"
+            && script_expr::native_shape(source, "STU_111DA905", Some("m_81A364DE"))
+        {
+            if let Some(Value::Entity(entity)) = self.creation_scalar(
+                id,
+                node,
+                field(source, "m_81A364DE"),
+                Value::Entity(site.entity),
+            )? {
+                if let Some(output) = script_expr::lvalue(field(&node.fields, "m_B049E822"))
+                    .map_err(|_| InitFault::InvalidRoot(id))?
+                {
+                    self.write(source_key(id, output), Value::Entity(entity))?;
+                }
+            }
+            return Ok(());
+        }
         let mut target = 0u32;
         for fname in [
             "m_target",

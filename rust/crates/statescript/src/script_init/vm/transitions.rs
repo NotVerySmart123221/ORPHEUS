@@ -151,6 +151,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     Some(StateKind::GenericModifyHealth {
                         continuous: true, ..
                     }) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("generic modify health state");
+                        if super::effects::timed_health_spread(node) {
+                            // over-time effects stop applying when their period
+                            // elapses, then finish so `m_onFinishedPlug` runs.
+                            let period_ms = (self.modify_health_period(id, node) * 1000.0) as u64;
+                            let start = self.state(key).map_or(now, |state| state.start_ms);
+                            let end = start.saturating_add(period_ms);
+                            if now >= end || elapsed_ms >= 48 {
+                                let from = now.saturating_sub(elapsed_ms).max(start);
+                                let span = end.min(now).saturating_sub(from);
+                                if span > 0 {
+                                    self.apply_generic_modify_health(key, node, Some(span))?;
+                                }
+                                if now >= end {
+                                    self.post(id, Event::Finish(raw))?;
+                                }
+                                continue;
+                            }
+                        }
                         // Retail continuous beams (Winston Tesla, Zarya, Symmetra, Moira)
                         // settle at 20 Hz (~48 ms) rather than flooding 62.5 Hz hit notices.
                         if elapsed_ms < 48 {
@@ -164,10 +186,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             }
                             continue;
                         }
-                        let node = self
-                            .graph(id)
-                            .state(usize::from(raw))
-                            .expect("generic modify health state");
                         self.apply_generic_modify_health(key, node, Some(elapsed_ms))?;
                     }
                     Some(StateKind::GenericModifyHealth { on_enter: true, .. }) => {

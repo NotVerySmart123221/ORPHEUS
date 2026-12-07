@@ -880,7 +880,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             && !field(field(&node.fields, "m_modifyHealth"), "m_loadout")
                                 .is_null())) =>
             {
-                let continuous = field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1);
+                let continuous = field(&node.fields, "m_7B2B3F5C").as_u64() == Some(1)
+                    || crate::script_init::vm::effects::timed_health_spread(node);
                 let on_enter = !continuous
                     && matches!(field(&node.fields, "m_DD792FF0").as_u64(), Some(1 | 3));
                 StateKind::GenericModifyHealth {
