@@ -115,8 +115,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.report(site, Issue::UnsupportedField("target tag effect"));
             return Ok(());
         }
+        let target_generation = self.world.room_body_generation(entity);
         self.state_mut(key).expect("active target tag").kind = StateKind::TargetTag {
             effect: Some(effect),
+            target_generation,
         };
         Ok(())
     }

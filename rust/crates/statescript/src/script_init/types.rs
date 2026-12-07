@@ -86,6 +86,7 @@ pub enum StateKind {
     },
     TargetTag {
         effect: Option<TargetTagEffect>,
+        target_generation: Option<u64>,
     },
     DisplayName {
         binding: Option<(u32, u64)>,
@@ -722,6 +723,29 @@ pub struct FrameAction {
 }
 
 impl Snapshot {
+    pub fn foreign_target_tag_effects<'a>(
+        &'a self,
+        generation: impl Fn(u32) -> Option<u64> + 'a,
+    ) -> impl Iterator<Item = TargetTagEffect> + 'a {
+        self.instances
+            .values()
+            .flat_map(|instance| instance.states.values())
+            .filter_map(move |state| {
+                if !state.active {
+                    return None;
+                }
+                let StateKind::TargetTag {
+                    effect: Some(effect),
+                    target_generation: Some(captured),
+                } = state.kind
+                else {
+                    return None;
+                };
+                (effect.entity != self.entity && generation(effect.entity) == Some(captured))
+                    .then_some(effect)
+            })
+    }
+
     /// Dispatch-target evidence, when compiled with node observations enabled.
     pub fn node_observations(&self) -> Option<&NodeObservations> {
         #[cfg(feature = "node-observations")]

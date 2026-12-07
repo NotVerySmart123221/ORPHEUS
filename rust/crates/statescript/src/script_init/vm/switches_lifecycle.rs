@@ -661,6 +661,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             StateKind::TargetTag {
                 effect: Some(effect),
+                ..
             } => {
                 self.world
                     .set_target_tag_effect(self.site(id, node), effect, false);
@@ -802,7 +803,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             state.kind = StateKind::DisplayName { binding: None };
         }
         if matches!(kind, StateKind::TargetTag { .. }) {
-            state.kind = StateKind::TargetTag { effect: None };
+            state.kind = StateKind::TargetTag {
+                effect: None,
+                target_generation: None,
+            };
         }
         if matches!(kind, StateKind::AiWeaponOverride { .. }) {
             state.kind = StateKind::AiWeaponOverride { record: None };
@@ -1003,7 +1007,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                                 | StateKind::ModifierControl { blocks_input: true }
                                 | StateKind::EntityStatus { mode: 1 }
                                 | StateKind::DisplayName { binding: Some(_) }
-                                | StateKind::TargetTag { effect: Some(_) }
+                                | StateKind::TargetTag {
+                                    effect: Some(_),
+                                    ..
+                                }
                                 | StateKind::AiWeaponOverride { record: Some(_) }
                                 | StateKind::AiControlOverride { record: Some(_) }
                                 | StateKind::AiFacing(Some(_))
@@ -1103,6 +1110,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         .set_display_name(self.site(id, node), entity, name, false);
                 } else if let StateKind::TargetTag {
                     effect: Some(effect),
+                    ..
                 } = kind
                 {
                     let node = self.graph(id).state(usize::from(raw)).expect("target tag");
