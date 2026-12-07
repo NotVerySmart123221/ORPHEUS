@@ -50,6 +50,7 @@ mod static_trace;
 mod switches_lifecycle;
 mod target_tracking;
 mod transitions;
+mod wall_climb;
 
 pub(super) struct Vm<'graph, 'world, 'machine> {
     pub(super) graphs: &'graph GraphStore,
@@ -295,6 +296,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Result<(), InitFault> {
         self.machine.frame = frame;
         self.machine.now_ms = frame_start(frame);
+        self.observe_wall_climb_lifetime();
         if let Some(command) = command {
             self.queue_buttons(command)?;
         }

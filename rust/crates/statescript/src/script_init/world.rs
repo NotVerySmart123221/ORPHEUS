@@ -827,6 +827,12 @@ pub trait World {
         None
     }
 
+    /// Register a controller's physical wall contact. A host may aggregate
+    /// simultaneous controllers and return the resulting body contact state.
+    fn set_wall_contact_state(&mut self, _site: Site, _contact: bool) -> Option<bool> {
+        None
+    }
+
     /// The implicit owner's pose flags and air duration, if the host can read them.
     fn movement_sample(&self, _site: Site) -> Option<MovementSample> {
         None

@@ -692,6 +692,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     0,
                 );
             }
+            StateKind::WallClimb => {
+                if !(node.class == "STU_798B41F4"
+                    && configured(node, "m_BA4F8248")
+                    && configured(node, "m_24680BA9"))
+                {
+                    self.clear_wall_climb(key, node)?;
+                }
+            }
             StateKind::Grapple => {
                 if let Some(state) = self.state_mut(key) {
                     state.grapple = None;

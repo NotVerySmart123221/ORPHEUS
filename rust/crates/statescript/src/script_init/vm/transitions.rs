@@ -226,7 +226,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             .graph(id)
                             .state(usize::from(raw))
                             .expect("wall climb state");
-                        self.tick_wall_climb(key, node, elapsed_ms)?;
+                        if node.class == "STU_798B41F4"
+                            && configured(node, "m_BA4F8248")
+                            && configured(node, "m_24680BA9")
+                        {
+                            self.tick_wall_ride_legacy(key, node, elapsed_ms)?;
+                        } else {
+                            self.tick_wall_climb(key, node)?;
+                        }
                     }
                     Some(StateKind::Grapple) => {
                         let node = self
