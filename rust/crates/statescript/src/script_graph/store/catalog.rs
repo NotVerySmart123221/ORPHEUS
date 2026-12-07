@@ -668,6 +668,17 @@ impl GraphStore {
         &self.bodies
     }
 
+    pub fn hero_gameplay_entity(&self, hero: u64) -> Option<u64> {
+        let mut bodies = self
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.hero.as_deref().and_then(parse_guid) == Some(hero));
+        match (bodies.next(), bodies.next()) {
+            (Some((&guid, _)), None) => Some(guid),
+            _ => None,
+        }
+    }
+
     pub fn bone_reference_point(
         &self,
         body: u64,

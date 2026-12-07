@@ -452,6 +452,10 @@ pub trait Context {
         None
     }
 
+    fn hero_gameplay_entity(&mut self, _hero: u64) -> Option<u64> {
+        None
+    }
+
     fn entity_knockback_scale(&mut self, _entity: u32) -> f64 {
         1.0
     }
