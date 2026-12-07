@@ -9,9 +9,9 @@ This is a single-shot developer CLI, not a background daemon or one-click launch
 | Requirement | Version / Notes | Check command |
 | --- | --- | --- |
 | Rust toolchain | `>= 1.85.0` | `rustc --version` |
-| MinGW-w64 C++ (Linux) | x86_64 target for `owwfd_inject.exe` | `x86_64-w64-mingw32-g++ --version` |
-| Steam + Proton | Verified on Proton 10.0, 11.0, Experimental, Hotfix | Steam compatibility settings |
-| Retail client & relay DLL | Build `1.74.0.0.104319` + local x64 `owwfd_relay.dll` | Local runtime directory |
+| MinGW-w64 C++ (Linux) | x86_64 target for `owwfd_inject.exe` and `owwfd_relay.dll` | `x86_64-w64-mingw32-g++ --version` |
+| Steam + Proton | Verified to main-menu login on Proton 10.0, 11.0, Experimental, Hotfix | Steam compatibility settings |
+| Retail client & relay DLL | Build `1.74.0.0.104319` + local x64 `owwfd_relay.dll` built from `relay/owwfd_relay.cpp` | Local runtime directory |
 
 ## Build
 
@@ -41,6 +41,25 @@ cargo build --locked --bin orpheus_proton
   ```
 
 Place `owwfd_inject.exe` outside version control and pass its path with `--inject-exe` or `ORPHEUS_INJECT_EXE`.
+
+### 3. Build the x64 relay DLL (`owwfd_relay.dll`)
+
+- **Linux (MinGW-w64 — verified to compile and reach main-menu login under Proton):**
+
+  ```sh
+  x86_64-w64-mingw32-g++ -O2 -Wall -Wextra -shared -static \
+    -o /path/outside/repo/owwfd_relay.dll relay/owwfd_relay.cpp -lws2_32
+  ```
+
+  Run from the repository root so `relay/gallery_roster.h` and `relay/gallery_preview.h` resolve alongside `relay/owwfd_relay.cpp`. `-lws2_32` links Winsock2, and `-static` avoids missing MinGW runtime DLLs (`libwinpthread-1.dll`, `libgcc_s_seh-1.dll`, `libstdc++-6.dll`) inside Wine.
+
+- **Windows (MSVC x64 Native Tools Command Prompt — not verified on a Windows host after the MinGW/Wine changes):**
+
+  ```bat
+  relay\build.bat
+  ```
+
+Place `owwfd_relay.dll` outside version control and pass its path with `--relay-dll`.
 
 ## Step-by-step usage
 
@@ -78,8 +97,8 @@ Place `owwfd_inject.exe` outside version control and pass its path with `--injec
    Loaded Z:\path\to\owwfd_relay.dll into win_pid=316 at base=0x... (target process alive at check; verify relay readiness in game/logs).
    ```
 
-   - Pass `--start-worker` if you are using a relay DLL build that exports `worker` (such as builds from `main` PR #22) and Wine's loader lock delays the `DllMain` thread. Omit `--start-worker` for DLLs built from unmodified `rust` `relay/owwfd_relay.cpp` (where `worker` is `static`).
-   - Confirm relay readiness in the relay log (`wfd.log` next to `owwfd_relay.dll`) and by logging into the main menu in-game. Exit code `0` confirms the DLL loaded while the bound process was alive; it does not prove socket hook readiness by itself.
+   - Omit `--start-worker` for `owwfd_relay.dll` built from `rust` `relay/owwfd_relay.cpp` (where `worker` is `static` and starts from `DllMain`). Pass `--start-worker` only for a separate relay DLL build that exports `worker` (such as builds from `main` PR #22) if Wine's loader lock delays the `DllMain` thread.
+   - **DLL load vs. working connection:** exit code `0` and the `Loaded ...` line confirm that the DLL was found loaded in the bound process, which was alive at the final check. If the DLL was already loaded, the helper does not call `LoadLibraryW` again. This does **not** prove that the relay installed its socket hooks or connected to `orpheus_server`. Confirm relay readiness separately by checking `log/wfd.log` relative to the DLL directory for hook/swap entries and by logging into the main menu in-game. For a non-default `ORPHEUS_RELAY_RPC_PORT`, the log is `log/wfd-<port>.log`. Logs are appended, so check the current process's startup entry rather than relying on old entries. In the tested setup (MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix`), `gallery_preview` logged `error=87`; main-menu login still succeeded. Other Proton versions and environments were not verified.
 
 ## CLI reference
 
@@ -126,12 +145,19 @@ Confirm exit code `0` and output containing `win_pid=`, `creation_time=`, and `p
 | Wine exits with code `53` | `owwfd_inject.exe` was linked dynamically against `libwinpthread-1.dll` | Rebuild with `-static` as shown in Build step 2. |
 | `none of the STEAM_COMPAT_TOOL_PATHS candidates are mapped` | Target PID is not running under any listed Proton tool or `/proc/<pid>/maps` is unreadable | Verify `--runtime-pid` points to the live `Overwatch.exe` process. |
 | `creation time ... does not match expected` | Original process exited and Windows/Wine reused its PID | Re-run `--list` and pass the new process identity. |
-| `export 'worker' not found in relay DLL` | `--start-worker` passed with a DLL whose `worker` is `static` | Re-run without `--start-worker`. |
+| `export 'worker' not found in relay DLL` | `--start-worker` passed with `rust` `owwfd_relay.dll` (whose `worker` is `static`) | Re-run without `--start-worker`. |
+| `gallery_preview` logs `error=87` in `wfd.log` | Observed in the tested setup (MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix`) when `VirtualProtect` failed with `ERROR_INVALID_PARAMETER` | Main-menu login still succeeded in that setup; `gallery_preview` did not install there. Other Proton versions and environments were not verified. |
 | `timed out; outcome unknown` (exit `3`) | Loader thread did not finish before deadline | Do not retry automatically; check `wfd.log` or restart the game client cleanly. |
 
-## Scope and verification status
+## Scope, verification status, and known risks
 
 - **Manual selection only:** `--runtime-pid` resolves the Wine environment only and does not assert Linux-to-Windows PID identity.
-- **Verified in isolated Wine prefixes:** `Proton 10.0` (`proton-10.0-4b`) and `Proton 11.0` (`proton-11.0-2e-x86_64`), including live PID-reuse rejection via `creation_time`.
-- **Verified live to main-menu login (`1.74.0.0.104319`, `enUS`, native `orpheus_server`):** `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` with `--start-worker`, plus `Proton Experimental` without `--start-worker` (starting `worker` from `DllMain`).
-- **Not verified:** MSVC-built relay DLL from unmodified `rust` `relay/owwfd_relay.cpp` (uses MSVC SEH), Windows MSVC build of `owwfd_inject.cpp`, Steam Deck, `Proton GE`, `CachyOS Proton`, and non-default container-isolated Steam runtimes.
+- **Verified in isolated Wine prefixes (`owwfd_inject.exe`):** `Proton 10.0` (`proton-10.0-4b`) and `Proton 11.0` (`proton-11.0-2e-x86_64`), including live PID-reuse rejection via `creation_time`.
+- **Verified live with current `rust` `relay/owwfd_relay.cpp` (MinGW-w64 build, PR #209):** manual login to the main menu (`1.74.0.0.104319`, `enUS`, native `orpheus_server`) on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` **without `--start-worker`**. The runtime directory used for this matrix was a diagnostic copy with an unverified manifest; full in-match gameplay was not verified as part of this matrix, and `gallery_preview` returned `error=87`.
+- **Earlier verification with a different relay build:** an earlier check reached main-menu login on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` with `--start-worker` (plus `Proton Experimental` without `--start-worker`) using a separate relay DLL build that exported `worker`. Treat that result separately from the current `rust` MinGW relay build.
+- **Observed limitation in the tested setup:** the MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix` logged `gallery_preview` `error=87`; main-menu login still succeeded, while `gallery_preview` did not install in those runs. The NPC roster extension is only attempted after preview installation succeeds, so it was not installed in those runs either. Other Proton versions and environments were not verified.
+- **Open residual risks (not resolved):**
+  - *Wine heap address gap:* `inHeap()` does not admit addresses from `0x80000000` inclusive to `0x10000000000` exclusive, including for scanning and outbound-buffer checks. Relevant Wine allocations in this range have not been observed in the tested runs.
+  - *Object lifecycle races in the scanner:* on non-MSVC builds, scanner probes use `ReadProcessMemory`/`WriteProcessMemory` to handle inaccessible memory without directly dereferencing it. This does not protect every relay memory access or make the read-verify-write sequence atomic with respect to game threads mutating or freeing socket/stream objects.
+  - *Partial network hook installation:* if only a subset of hooks installs or another hook fails at runtime, there is no atomic rollback or unified degradation signal.
+- **Not verified:** Windows MSVC compilation or runtime of updated `relay/owwfd_relay.cpp` (`relay/build.bat`), Windows MSVC build of `relay/owwfd_inject.cpp`, Steam Deck / SteamOS, `GE-Proton`, `CachyOS Proton`, non-default container-isolated Steam runtimes, other relay builds, and full gameplay acceptance under Proton.
