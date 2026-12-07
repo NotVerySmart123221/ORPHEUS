@@ -1073,25 +1073,99 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             };
             candidates
         };
-        let mut targets = Vec::with_capacity(candidates.len());
+        // The host supplies ranked spatial candidates. Apply the authored
+        // count only after masks, relationship, tags and the target predicate.
+        let limit_config = field(&node.fields, "m_C39691D9");
+        let limit = if limit_config.is_null() {
+            usize::MAX
+        } else {
+            let Some(limit) = self
+                .evaluate(id, node, limit_config, None)
+                .and_then(|value| match value {
+                    Value::Integer(n) => usize::try_from(n).ok(),
+                    _ => None,
+                })
+            else {
+                self.report(site, Issue::UnsupportedField("tracked target limit"));
+                return self.publish_tracked_targets(key, node, Vec::new());
+            };
+            limit
+        };
+        let mut targets = Vec::with_capacity(candidates.len().min(limit));
         let condition = field(filter, "m_condition");
         let masks = script_expr::entity_masks(filter);
-        for sample in candidates {
+        let team_mode = filter["m_27CF71D5"].as_u64().unwrap_or(0);
+        let source_team = (team_mode == 1)
+            .then(|| self.world.entity_team(site, site.entity))
+            .flatten()
+            .filter(|team| *team >= 0);
+        for sample in candidates
+            .into_iter()
+            .take(if limit == 0 { 0 } else { usize::MAX })
+        {
             let candidate = sample.entity;
             self.spend("generic tracked target condition")?;
             if !script_expr::valid_entity(candidate) {
                 continue;
             }
-            // The host has already filtered its spatial candidates; when it supplies
-            // native flags too, enforce the same mask contract as an entity filter operand.
-            if self
-                .world
-                .entity_filter_flags(site, candidate)
-                .is_some_and(|flags| {
+            // Reuse the native OR/AND/exclusion composition after spatial admission;
+            // a relationship-any clause can admit a class-any miss.
+            let relationships = ["m_27CF71D5", "m_66747E7D", "m_89831602"]
+                .map(|field| filter[field].as_u64().unwrap_or(0));
+            let flags = self.world.entity_filter_flags(site, candidate);
+            let hostile = (candidate == site.entity).then_some(false).or_else(|| {
+                self.world
+                    .entities_hostile(site, site.entity, candidate, false)
+            });
+            let native = relationships.iter().any(|&mask| mask != 0)
+                && flags.is_some()
+                && masks.is_some()
+                && hostile.is_some();
+            if native {
+                if relationships.iter().any(|&mask| mask & !7 != 0)
+                    || !script_expr::matches_native_filter_masks(
+                        flags.unwrap(),
+                        masks.unwrap(),
+                        relationships,
+                        hostile.unwrap(),
+                        candidate == site.entity,
+                    )
+                {
+                    continue;
+                }
+            } else {
+                if flags.is_some_and(|flags| {
                     !masks.is_some_and(|masks| script_expr::matches_entity_masks(masks, flags))
-                })
-            {
-                continue;
+                }) {
+                    continue;
+                }
+                let eligible = match team_mode {
+                    1 => source_team
+                        .is_some_and(|team| self.world.entity_team(site, candidate) == Some(team)),
+                    2 => {
+                        self.world
+                            .entities_hostile(site, site.entity, candidate, false)
+                            == Some(true)
+                    }
+                    _ => true,
+                };
+                if !eligible {
+                    continue;
+                }
+            }
+            match script_expr::excluded_tags_admit(field(filter, "m_8B2A4DF3"), |tag| {
+                self.world.has_target_tag(site, candidate, tag)
+            }) {
+                Ok(Some(true)) => (),
+                Ok(Some(false)) => continue,
+                Ok(None) => {
+                    self.report(site, Issue::ObservationUnavailable);
+                    continue;
+                }
+                Err(error) => {
+                    self.report(site, Issue::Expression(error));
+                    continue;
+                }
             }
             let accepted = if condition.is_null() {
                 true
@@ -1105,6 +1179,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             };
             if accepted {
                 targets.push(sample);
+                if targets.len() == limit {
+                    break;
+                }
             }
         }
         self.publish_tracked_samples(key, node, targets)

@@ -207,6 +207,24 @@ pub struct SceneFilterPolicy {
     pub predicate: FilterPredicate,
 }
 
+/// Native 104319 BCAAE0 combines class and relationship clauses in parallel.
+/// Relationship bits are friendly (1), hostile (2), and the source itself (4).
+pub fn matches_native_filter_masks(
+    flags: u64,
+    entity_masks: [u64; 3],
+    relationship_masks: [u64; 3],
+    hostile: bool,
+    same: bool,
+) -> bool {
+    let relation = if hostile && !same { 2 } else { 1 } | if same { 4 } else { 0 };
+    let [any, all, exclude] = entity_masks;
+    let [relation_any, relation_all, relation_exclude] = relationship_masks;
+    let any_match = any == 0x3fff_ffff || flags & any != 0 || relation & relation_any != 0;
+    let all_match = flags & all == all && relation & relation_all == relation_all;
+    let excluded = flags & exclude != 0 || relation & relation_exclude != 0;
+    any_match && all_match && !excluded
+}
+
 /// Priority assets documented by the 104319 reference evaluator.
 pub fn stack_priority(config: &Json) -> Result<StackPriority, EvalError> {
     let asset = child(config, "m_priority");
@@ -689,6 +707,20 @@ pub(crate) fn evaluate_with_initial(
     initial: Value,
 ) -> Result<Value, EvalError> {
     evaluate_with_budget_and_initial(config, context, MAX_EXPRESSION_STEPS, initial)
+}
+
+/// The candidate parameter is local to one filter invocation, including
+/// nested lookups of that candidate's entity variables.
+pub(crate) fn evaluate_target_condition(
+    config: &Json,
+    target: u32,
+    context: &mut impl Context,
+) -> Result<bool, EvalError> {
+    let mut evaluator = Evaluator::new(MAX_EXPRESSION_STEPS, context);
+    evaluator.scoped_parameters.push((8, Value::Entity(target)));
+    evaluator
+        .scalar_config(config, context, 0, Value::Bool(true))
+        .map(|value| truthy(&value))
 }
 
 pub(crate) fn evaluate_compiled_with_initial(

@@ -206,6 +206,7 @@ fn frozen_view_query_only_reports_empty_when_no_other_actor_can_match() {
         source: 9,
         offset: [0.0; 3],
         eye_heading: None,
+        eye_pitch: None,
         range: 10.0,
         aperture: 22.0,
         limit: 4,
