@@ -88,6 +88,7 @@ fn watch_git_metadata(root: &Path) {
             ".git/index",
             ".git/packed-refs",
             ".git/refs/heads",
+            ".git/refs/tags",
         ] {
             if root.join(rel).exists() {
                 println!("cargo:rerun-if-changed={rel}");
@@ -109,25 +110,59 @@ fn main() {
     println!("cargo:rustc-env=ORPHEUS_BUILD_VERSION={build_ver}");
 }
 
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn resolve_base_semver(git: &Path, root: &Path, pkg_ver: &str) -> String {
+    let mut best = parse_semver(pkg_ver);
+    if let Some(tags) = run_git(
+        git,
+        root,
+        &["tag", "-l", "v[0-9]*.[0-9]*.[0-9]*", "--merged", "HEAD"],
+    ) {
+        for line in tags.lines() {
+            if let Some(candidate) = parse_semver(line) {
+                if best.is_none_or(|cur| candidate > cur) {
+                    best = Some(candidate);
+                }
+            }
+        }
+    }
+    match best {
+        Some((major, minor, patch)) => format!("{major}.{minor}.{patch}"),
+        None => pkg_ver.to_owned(),
+    }
+}
+
 fn compute_build_version(root: &Path, pkg_ver: &str) -> String {
     let Some(git) = find_git_executable() else {
         return pkg_ver.to_owned();
     };
+    let base_ver = resolve_base_semver(&git, root, pkg_ver);
     let Some(rev_raw) = run_git(&git, root, &["rev-list", "--count", "HEAD"]) else {
-        return pkg_ver.to_owned();
+        return base_ver;
     };
     let Some(sha_raw) = run_git(&git, root, &["rev-parse", "--short=8", "HEAD"]) else {
-        return pkg_ver.to_owned();
+        return base_ver;
     };
     let rev = rev_raw.trim();
     let sha = sha_raw.trim();
     if rev.is_empty() || sha.is_empty() {
-        return pkg_ver.to_owned();
+        return base_ver;
     }
 
     let porcelain = run_git(&git, root, &["status", "--porcelain"]).unwrap_or_default();
     if porcelain.trim().is_empty() {
-        return format!("{pkg_ver}+r{rev}.{sha}");
+        return format!("{base_ver}+r{rev}.{sha}");
     }
 
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -157,5 +192,5 @@ fn compute_build_version(root: &Path, pkg_ver: &str) -> String {
             }
         }
     }
-    format!("{pkg_ver}+r{rev}.{sha}.dev.{:08x}", hash as u32)
+    format!("{base_ver}+r{rev}.{sha}.dev.{:08x}", hash as u32)
 }

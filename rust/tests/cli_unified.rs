@@ -14,7 +14,7 @@ fn version_flag_prints_synced_semver_and_git_build_revision() {
     let out = orpheus_bin().arg("--version").output().unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let prefix = format!("orpheus {}", env!("CARGO_PKG_VERSION"));
+    let prefix = format!("orpheus {}", env!("ORPHEUS_BUILD_VERSION"));
     assert!(
         stdout.starts_with(&prefix),
         "expected stdout to start with `{prefix}`, got: {stdout}"
