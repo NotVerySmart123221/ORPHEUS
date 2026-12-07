@@ -185,10 +185,7 @@ pub(crate) fn queue_enemy_result_in_world(world: &mut World, parameters: &Variab
     *world = sim.world;
 }
 
-pub(crate) fn queue_defender_message_in_world(
-    world: &mut World,
-    message: DefenderMessage,
-) -> bool {
+pub(crate) fn queue_defender_message_in_world(world: &mut World, message: DefenderMessage) -> bool {
     let mut sim = RoomSimulation {
         world: std::mem::take(world),
     };

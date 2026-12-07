@@ -120,8 +120,7 @@ impl RoomScriptWorld<'_> {
         let radius = settings.stand_radius.max(0.02);
         Some(HookPullGeometry {
             radius,
-            segment: (settings.stand_height - settings.stand_pogo - 2.0 * radius)
-                .max(0.1 * radius),
+            segment: (settings.stand_height - settings.stand_pogo - 2.0 * radius).max(0.1 * radius),
             step_down: settings.step_down,
             slope_cos: settings.max_slope.to_radians().cos(),
         })
@@ -171,9 +170,11 @@ impl RoomScriptWorld<'_> {
         let Some(frame) = self.spatial_frame() else {
             return LandingSelection::Point(pose.position);
         };
-        let origin = pose
-            .eye_position
-            .unwrap_or([pose.position[0], pose.position[1] + 1.5, pose.position[2]]);
+        let origin = pose.eye_position.unwrap_or([
+            pose.position[0],
+            pose.position[1] + 1.5,
+            pose.position[2],
+        ]);
         let raw_dir = direction_for_angles(pose.movement.yaw, pose.movement.pitch);
         let dir = if raw_dir[1] > -0.08 {
             let hlen = raw_dir[0].hypot(raw_dir[2]).max(1e-4);
@@ -260,7 +261,11 @@ impl RoomScriptWorld<'_> {
                 LandingSelection::Unhandled | LandingSelection::Invalid => {
                     let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
                     let (sin_y, cos_y) = rad.sin_cos();
-                    [own_pos[0] + sin_y * 6.0, own_pos[1], own_pos[2] + cos_y * 6.0]
+                    [
+                        own_pos[0] + sin_y * 6.0,
+                        own_pos[1],
+                        own_pos[2] + cos_y * 6.0,
+                    ]
                 }
             };
             pos = aimed;
@@ -390,9 +395,8 @@ impl RoomScriptWorld<'_> {
         if !self.is_owner_site(site) || !valid_entity(entity) {
             return false;
         }
-        let Some((own_entity, body_def)) = self
-            .subject_comp()
-            .map(|s| (s.entity, s.body_definition))
+        let Some((own_entity, body_def)) =
+            self.subject_comp().map(|s| (s.entity, s.body_definition))
         else {
             return false;
         };
@@ -420,9 +424,7 @@ impl RoomScriptWorld<'_> {
         if !self.is_owner_site(site) || !valid_entity(target) {
             return false;
         }
-        let Some((entity, body_def)) = self
-            .subject_comp()
-            .map(|s| (s.entity, s.body_definition))
+        let Some((entity, body_def)) = self.subject_comp().map(|s| (s.entity, s.body_definition))
         else {
             return false;
         };
@@ -459,7 +461,9 @@ impl RoomScriptWorld<'_> {
         let rules = crate::hero_ability_rules::HeroAbilityRules::defaults();
         let frame = self.env().spatial_frame.clone();
         if targets.is_empty() {
-            let removed = self.tags_mods_mut().and_then(|t| t.active_auras.remove(&site));
+            let removed = self
+                .tags_mods_mut()
+                .and_then(|t| t.active_auras.remove(&site));
             if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
                 if let Some((prev, prev_effect, _)) = removed {
                     for prev_target in prev {
@@ -498,9 +502,12 @@ impl RoomScriptWorld<'_> {
         };
         for &prev_target in &previously_latched {
             if valid_entity(prev_target) && !targets.contains(&prev_target) {
-                let _ = outbox
-                    .script_requests
-                    .queue_detach_aura_status(frame, prev_target, site, effect);
+                let _ = outbox.script_requests.queue_detach_aura_status(
+                    frame,
+                    prev_target,
+                    site,
+                    effect,
+                );
             }
         }
         let dt = (elapsed_ms as f64 / 1000.0).min(0.05);
@@ -524,7 +531,9 @@ impl RoomScriptWorld<'_> {
             if is_ally {
                 if dt > 0.0 && rules.is_heal_aura_effect(effect) {
                     if let Some(rate) = param.filter(|r| r.is_finite() && *r > 1.0 && *r <= 300.0) {
-                        let _ = outbox.script_requests.queue_health(frame, target, rate * dt);
+                        let _ = outbox
+                            .script_requests
+                            .queue_health(frame, target, rate * dt);
                     }
                 }
             } else if effect == rules.sombra_hack.effect && !previously_latched.contains(&target) {
@@ -643,7 +652,8 @@ impl RoomScriptWorld<'_> {
         let graphs = std::sync::Arc::clone(&self.env().graphs);
         let frame = self.env().spatial_frame.clone();
         if target != entity && valid_entity(target) {
-            if let Some(ticks) = crate::game_combat::extract_play_script_stun_ticks(&graphs, &request)
+            if let Some(ticks) =
+                crate::game_combat::extract_play_script_stun_ticks(&graphs, &request)
             {
                 if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
                     let _ = outbox.script_requests.queue_stun(frame, target, ticks);
@@ -652,10 +662,12 @@ impl RoomScriptWorld<'_> {
             if graphs.graph(request.graph).is_some() && !graphs.is_client_only_graph(request.graph)
             {
                 if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                    if outbox
-                        .script_requests
-                        .queue_play_script(frame, site, target, request.clone())
-                    {
+                    if outbox.script_requests.queue_play_script(
+                        frame,
+                        site,
+                        target,
+                        request.clone(),
+                    ) {
                         return true;
                     }
                 }
@@ -702,7 +714,9 @@ impl RoomScriptWorld<'_> {
         entity: u32,
     ) -> Option<u32> {
         let sub = self.subject_comp()?;
-        if !self.is_owner_site(site) || !valid_entity(sub.controller) || sub.controller == sub.entity
+        if !self.is_owner_site(site)
+            || !valid_entity(sub.controller)
+            || sub.controller == sub.entity
         {
             return None;
         }
@@ -895,9 +909,7 @@ impl RoomScriptWorld<'_> {
                 Some(Value::Null)
             }
             "STU_A77AC2AC"
-                if is_owner
-                    && self.mode() != 0
-                    && native_shape(config, "STU_A77AC2AC", None) =>
+                if is_owner && self.mode() != 0 && native_shape(config, "STU_A77AC2AC", None) =>
             {
                 Some(Value::Bool(self.mode() == TUTORIAL_MODE))
             }

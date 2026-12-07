@@ -42,7 +42,8 @@ impl RoomScriptWorld<'_> {
         filter: &Json,
     ) -> Option<GenericBeamContact> {
         if self.owner_input().is_some() {
-            return self.owner_generic_beam_contact(site, origin, direction, length, radius, filter);
+            return self
+                .owner_generic_beam_contact(site, origin, direction, length, radius, filter);
         }
         let sub = self.subject_comp()?;
         if !sub.admits_generic_beam || site.entity != sub.entity {
@@ -51,8 +52,11 @@ impl RoomScriptWorld<'_> {
         let frame = self.spatial_frame()?;
         let pose = self.pose()?;
         let start = origin.unwrap_or_else(|| {
-            pose.eye_position
-                .unwrap_or([pose.position[0], pose.position[1] + 1.0, pose.position[2]])
+            pose.eye_position.unwrap_or([
+                pose.position[0],
+                pose.position[1] + 1.0,
+                pose.position[2],
+            ])
         });
         let dir = direction.unwrap_or(pose.forward);
         let len = length.unwrap_or(15.0).max(0.0);
@@ -323,8 +327,12 @@ impl RoomScriptWorld<'_> {
                 filter,
             );
         }
-        let sub = self.subject_comp()?;
-        (site.entity == sub.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
+        Some(
+            self.ecs_tracked_targets(site, origin, start_offset, radius, filter)?
+                .into_iter()
+                .map(TrackedTarget::from)
+                .collect(),
+        )
     }
 
     pub(super) fn ecs_view_targets(
@@ -399,8 +407,14 @@ impl RoomScriptWorld<'_> {
         max_distance: f64,
         targets: &[u32],
     ) -> Option<Option<SpatialActorRayHit>> {
-        self.spatial_frame()?
-            .actor_ray_cast(site, vm_frame, origin, direction, max_distance, targets)
+        self.spatial_frame()?.actor_ray_cast(
+            site,
+            vm_frame,
+            origin,
+            direction,
+            max_distance,
+            targets,
+        )
     }
 
     pub(super) fn ecs_hook_pull_geometry(&self, site: Site) -> Option<HookPullGeometry> {

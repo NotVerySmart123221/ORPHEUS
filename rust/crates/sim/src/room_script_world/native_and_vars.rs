@@ -112,18 +112,52 @@ impl RoomScriptWorld<'_> {
         }
         if let Some(sub) = self.subject_comp() {
             if site.entity == sub.entity {
-                if sub.owner != 0 {
-                    return match config.get("$").and_then(Json::as_str)? {
-                        "STU_1FF67CA6" => Some(Value::Entity(sub.entity)),
-                        "STU_37F20D24" => Some(Value::Asset(self.mode())),
-                        "STU_A3DEF368" if self.graphs().mode_variables(self.mode()).is_some() => {
-                            Some(Value::Entity(GAME_MODE_ENTITY))
+                if let Some(class) = config.get("$").and_then(Json::as_str) {
+                    match class {
+                        "STU_1FF67CA6" => return Some(Value::Entity(sub.entity)),
+                        "STU_37F20D24" => return Some(Value::Asset(self.mode())),
+                        "STU_A77AC2AC" => {
+                            return Some(Value::Bool(
+                                self.mode() == crate::game_content::TUTORIAL_MODE,
+                            ));
                         }
-                        "STU_4A101787" | "STU_A77AC2AC" | "STU_D3EB8D87" => {
-                            Some(Value::Bool(false))
+                        "STU_4A101787" | "STU_D3EB8D87" => return Some(Value::Bool(false)),
+                        "STU_E72F6348"
+                            if sub.owner == 0
+                                && self.ecs_entity_exists(GAME_MODE_ENTITY) == Some(false)
+                                && native_shape(config, class, Some("m_entity"))
+                                && config.get("m_entity").is_some_and(|mode| {
+                                    native_shape(mode, "STU_A3DEF368", None)
+                                }) =>
+                        {
+                            return Some(Value::Bool(false));
                         }
-                        _ => None,
-                    };
+                        "STU_295D117D" if sub.owner == 0 => return Some(Value::Null),
+                        "STU_ED45C5E8"
+                            if sub.owner == 0
+                                && (crate::script_expr::is_zeroed_owner_selector(config)
+                                    || crate::script_expr::native_fields(
+                                        config,
+                                        &[
+                                            "m_B2ABF4FF",
+                                            "m_2BA6230F",
+                                            "m_5912C8DF",
+                                            "m_5A72EEF5",
+                                            "m_C9E6F46B",
+                                        ],
+                                    )) =>
+                        {
+                            return Some(Value::Null);
+                        }
+                        "STU_A3DEF368" if sub.owner != 0 => {
+                            return self
+                                .graphs()
+                                .mode_variables(self.mode())
+                                .map(|_| Value::Entity(GAME_MODE_ENTITY));
+                        }
+                        _ if sub.owner != 0 => return None,
+                        _ => {}
+                    }
                 }
                 if native_shape(config, "STU_A3DEF368", None) {
                     return Some(Value::Entity(GAME_MODE_ENTITY));
@@ -289,17 +323,37 @@ impl RoomScriptWorld<'_> {
             return crate::game_combat::encounter_possessor_in_world(self.world, entity);
         }
         let sub = self.subject_comp()?;
-        if site.entity != sub.entity || entity != sub.entity {
+        if site.entity != sub.entity {
             return None;
         }
         if sub.owner != 0 {
+            if entity != sub.entity {
+                return None;
+            }
             return match relation {
                 EntityRelation::CreatorBody | EntityRelation::OwningController => Some(sub.owner),
                 _ => None,
             };
         }
         match relation {
-            EntityRelation::OwningController if sub.controller != 0 => Some(sub.controller),
+            EntityRelation::PossessedBody
+                if entity == sub.entity && sub.placement_graphs.contains(&site.graph) =>
+            {
+                Some(sub.entity)
+            }
+            EntityRelation::OwningController
+            | EntityRelation::CurrentPossessor
+            | EntityRelation::AiControlEntity
+                if entity == sub.entity =>
+            {
+                Some(sub.controller)
+            }
+            EntityRelation::PossessedBody | EntityRelation::ControllerBodyField if entity == 0 => {
+                Some(0)
+            }
+            EntityRelation::PossessedBody if sub.controller != 0 && entity == sub.controller => {
+                Some(sub.entity)
+            }
             _ => None,
         }
     }
@@ -387,10 +441,12 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity {
             return None;
         }
-        self.env()
-            .anim_timing
-            .as_deref()?
-            .duration(sub.body_definition, blend_tree, alias, category)
+        self.env().anim_timing.as_deref()?.duration(
+            sub.body_definition,
+            blend_tree,
+            alias,
+            category,
+        )
     }
 
     pub(super) fn ecs_local_command_present(&self, site: Site) -> Option<bool> {
@@ -475,7 +531,7 @@ impl RoomScriptWorld<'_> {
                 .map(|activity| activity.allows_body_activity() && !dead);
         }
         let sub = self.subject_comp()?;
-        (site.entity == sub.entity).then_some(!sub.dead)
+        (sub.owner == 0 && site.entity == sub.entity).then_some(true)
     }
 
     pub(super) fn ecs_room_actor_identity(&self, entity: u32) -> Option<u64> {
@@ -490,10 +546,8 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return Some(false);
         }
-        if self.owner_input().is_some() {
-            return self.is_owner_site(site).then_some(false);
-        }
-        None
+        let sub = self.subject_comp()?;
+        (crate::script_expr::valid_entity(sub.entity) && site.entity == sub.entity).then_some(false)
     }
 
     pub(super) fn ecs_supports_static_model_protection(&self, site: Site) -> bool {
@@ -504,17 +558,13 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_spatial_binding_owner_available(&self, site: Site) -> Option<bool> {
-        if self.owner_input().is_some() {
-            return self.is_owner_site(site).then_some(false);
-        }
-        None
+        let sub = self.subject_comp()?;
+        (crate::script_expr::valid_entity(sub.entity) && site.entity == sub.entity).then_some(false)
     }
 
     pub(super) fn ecs_voice_category_service_available(&self, site: Site) -> Option<bool> {
-        if self.owner_input().is_some() {
-            return self.is_owner_site(site).then_some(false);
-        }
-        None
+        let sub = self.subject_comp()?;
+        (crate::script_expr::valid_entity(sub.entity) && site.entity == sub.entity).then_some(false)
     }
 
     pub(super) fn ecs_player_stats_available(&self, site: Site) -> Option<bool> {
@@ -524,7 +574,8 @@ impl RoomScriptWorld<'_> {
         if self.owner_input().is_some() {
             return self.is_owner_site(site).then_some(true);
         }
-        None
+        let sub = self.subject_comp()?;
+        (crate::script_expr::valid_entity(sub.entity) && site.entity == sub.entity).then_some(false)
     }
 
     pub(super) fn ecs_player_stats_service_available(&self, site: Site) -> Option<bool> {
@@ -534,7 +585,11 @@ impl RoomScriptWorld<'_> {
         if self.owner_input().is_some() {
             return self.is_owner_site(site).then_some(true);
         }
-        None
+        let sub = self.subject_comp()?;
+        (sub.owner == 0
+            && crate::script_expr::valid_entity(sub.entity)
+            && site.entity == sub.entity)
+            .then_some(false)
     }
 
     pub(super) fn ecs_player_stats_sink_ready(&self, site: Site) -> bool {

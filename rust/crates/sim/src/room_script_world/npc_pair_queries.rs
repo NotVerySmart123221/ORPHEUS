@@ -11,9 +11,7 @@ use crate::{
     game_hitscan::direction_for_angles,
     mover::sample_movement_flags,
     pve_encounter::voice::{IntroCue, VoiceRequest},
-    script_expr::{
-        EntityRelation, HealthQuery, OnFire, SceneFilterPolicy, native_shape,
-    },
+    script_expr::{EntityRelation, HealthQuery, OnFire, SceneFilterPolicy, native_shape},
     script_graph::asset_guid,
     script_init::{
         AiControlOverride, AiFacing, AiWeaponOverride, MAX_INIT_WORK, MovementSample, RoomCue,
@@ -78,8 +76,9 @@ impl RoomScriptWorld<'_> {
         if self.npc_voice_context(site).is_none() {
             return Ok(None);
         }
-        let Some((body, controller, hero)) =
-            self.subject_comp().map(|s| (s.entity, s.controller, s.hero))
+        let Some((body, controller, hero)) = self
+            .subject_comp()
+            .map(|s| (s.entity, s.controller, s.hero))
         else {
             return Ok(None);
         };
@@ -257,10 +256,7 @@ impl RoomScriptWorld<'_> {
             .is_some_and(|v| v.vitals.death().is_some());
         let npc = self.npc_pair_mut()?;
         if active {
-            if record.target != body
-                || dead
-                || crate::facing::angles(record.direction).is_none()
-            {
+            if record.target != body || dead || crate::facing::angles(record.direction).is_none() {
                 return Some(false);
             }
             npc.control_records.facing.insert(site, record);
@@ -302,7 +298,9 @@ impl RoomScriptWorld<'_> {
         active: bool,
     ) -> Option<bool> {
         let (body, controller) = self.subject_comp().map(|s| (s.entity, s.controller))?;
-        if record.target != body || ![body, controller].contains(&site.entity) || site.node.is_none()
+        if record.target != body
+            || ![body, controller].contains(&site.entity)
+            || site.node.is_none()
         {
             return None;
         }
@@ -379,11 +377,7 @@ impl RoomScriptWorld<'_> {
         })
     }
 
-    pub(super) fn npc_queue_health_changes(
-        &mut self,
-        site: Site,
-        changes: &[(u32, f64)],
-    ) -> bool {
+    pub(super) fn npc_queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
         let Some(body) = self.subject_comp().map(|s| s.entity) else {
             return false;
         };
@@ -445,12 +439,7 @@ impl RoomScriptWorld<'_> {
         })
     }
 
-    pub(super) fn npc_queue_room_cue(
-        &mut self,
-        site: Site,
-        targets: &[u32],
-        cue: RoomCue,
-    ) -> bool {
+    pub(super) fn npc_queue_room_cue(&mut self, site: Site, targets: &[u32], cue: RoomCue) -> bool {
         let Some(body) = self.subject_comp().map(|s| s.entity) else {
             return false;
         };
@@ -728,11 +717,7 @@ impl RoomScriptWorld<'_> {
         self.graphs().enemy_body(definition)?.component92_present
     }
 
-    pub(super) fn npc_related_entity(
-        &self,
-        relation: EntityRelation,
-        entity: u32,
-    ) -> Option<u32> {
+    pub(super) fn npc_related_entity(&self, relation: EntityRelation, entity: u32) -> Option<u32> {
         let sub = self.subject_comp()?;
         let pose = self.pose()?;
         let host = crate::entity_script_host::EntityHostIdentity {

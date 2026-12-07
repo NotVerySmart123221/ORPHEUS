@@ -952,11 +952,11 @@ impl RoomSimulation {
             let Some(owner) = self.world.get::<RoomPet>(entity).map(|p| p.owner) else {
                 continue;
             };
-            if let Some(mut outbox) = self
-                .world
-                .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
-                    entity,
-                )
+            if let Some(mut outbox) =
+                self.world
+                    .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                        entity,
+                    )
             {
                 let reqs = outbox.script_requests.take();
                 if !reqs.is_empty() {
@@ -974,11 +974,11 @@ impl RoomSimulation {
             let Some(owner) = self.world.get::<RoomDeployable>(entity).map(|d| d.owner) else {
                 continue;
             };
-            if let Some(mut outbox) = self
-                .world
-                .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
-                    entity,
-                )
+            if let Some(mut outbox) =
+                self.world
+                    .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                        entity,
+                    )
             {
                 let reqs = outbox.script_requests.take();
                 if !reqs.is_empty() {

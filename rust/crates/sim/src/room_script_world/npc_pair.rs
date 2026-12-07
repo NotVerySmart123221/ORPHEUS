@@ -13,9 +13,7 @@ use crate::{
         BOSS_INTRO_ENDED, BOSS_INTRO_STARTED, DefenderMessage, DefenderSighting, SIGHTING,
         SIGHTING_TAGS, SightingSource,
     },
-    script_enemy::{
-        EnemyDamage, LocalHealthChange, OutgoingDamageFilter, PairDelivery, PairInput,
-    },
+    script_enemy::{EnemyDamage, LocalHealthChange, OutgoingDamageFilter, PairDelivery, PairInput},
     script_expr::{AngleQuery, BodyAngle, VelocityQuery},
     script_graph::asset_guid,
     script_init::{
@@ -61,7 +59,9 @@ impl RoomScriptWorld<'_> {
             return false;
         };
         let team = sub.team.unwrap_or(0);
-        npc.control_records.witch_staff_sources.contains_key(&source)
+        npc.control_records
+            .witch_staff_sources
+            .contains_key(&source)
             && npc.roster.as_ref().is_some_and(|roster| {
                 roster
                     .iter()
@@ -107,12 +107,7 @@ impl RoomScriptWorld<'_> {
             .then_some(false)
     }
 
-    pub(super) fn npc_cap_horizontal_velocity(
-        &mut self,
-        site: Site,
-        frame: u32,
-        cap: f64,
-    ) -> bool {
+    pub(super) fn npc_cap_horizontal_velocity(&mut self, site: Site, frame: u32, cap: f64) -> bool {
         let Some(body) = self.subject_comp().map(|s| s.entity) else {
             return false;
         };
@@ -308,11 +303,9 @@ impl RoomScriptWorld<'_> {
             return VelocityQuery::Unavailable;
         };
         if entity == sub.entity {
-            return self
-                .pose()
-                .map_or(VelocityQuery::Unavailable, |p| {
-                    VelocityQuery::Present(p.movement.velocity)
-                });
+            return self.pose().map_or(VelocityQuery::Unavailable, |p| {
+                VelocityQuery::Present(p.movement.velocity)
+            });
         }
         self.npc_pair()
             .and_then(|npc| npc.roster.as_ref())
@@ -350,12 +343,7 @@ impl RoomScriptWorld<'_> {
         .then_some(true)
     }
 
-    pub(super) fn npc_emit_contact_effect(
-        &self,
-        site: Site,
-        source: u32,
-        targets: &[u32],
-    ) -> bool {
+    pub(super) fn npc_emit_contact_effect(&self, site: Site, source: u32, targets: &[u32]) -> bool {
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -435,12 +423,7 @@ impl RoomScriptWorld<'_> {
         }
     }
 
-    pub(super) fn npc_explosion_damage(
-        &mut self,
-        site: Site,
-        target: u32,
-        amount: f64,
-    ) -> bool {
+    pub(super) fn npc_explosion_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
         let Some(body) = self.subject_comp().map(|s| s.entity) else {
             return false;
         };
@@ -670,9 +653,7 @@ impl RoomScriptWorld<'_> {
         }
         let tags = SIGHTING_TAGS.map(|tag| self.npc_has_target_tag(site, site.entity, tag));
         let filter_flags = self.npc_entity_filter_flags(site.entity);
-        let position = self
-            .pose()
-            .map_or([0.0; 3], |p| p.movement.position);
+        let position = self.pose().map_or([0.0; 3], |p| p.movement.position);
         if let Some(npc) = self.npc_pair_mut() {
             npc.control_records.sightings.push(DefenderSighting {
                 target,

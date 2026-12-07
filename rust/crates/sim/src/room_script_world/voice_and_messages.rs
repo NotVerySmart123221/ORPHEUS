@@ -7,12 +7,14 @@ use super::RoomScriptWorld;
 use crate::{
     game_bots::BotWalk,
     game_combat::{
-        ActorVoiceQuery, RoomEventsOutboxResource, ENCOUNTER_INSTANCE,
+        ActorVoiceQuery, ENCOUNTER_INSTANCE, RoomEventsOutboxResource,
         extract_play_script_stun_ticks,
     },
     pve_encounter::{
         messages::{DefenderMessage, ENCOUNTER_RESULT, POST_MATCH_COMPLETE},
-        voice::{VICTORY_CUE, VoiceRequest, gate_cue, gate_lines, select_line, victory_cue, victory_line},
+        voice::{
+            VICTORY_CUE, VoiceRequest, gate_cue, gate_lines, select_line, victory_cue, victory_line,
+        },
     },
     script_enemy::{EnemyGate, EnemySpawn, SceneMessage},
     script_expr::valid_entity,
@@ -214,20 +216,13 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_encounter_body_alive(&self, entity: u32) -> Option<bool> {
-        if self.encounter().is_none() {
-            return None;
-        }
+        self.encounter()?;
         Some(crate::game_combat::encounter_body_alive_in_world(
             self.world, entity,
         ))
     }
 
-    pub(super) fn ecs_play_script(
-        &mut self,
-        site: Site,
-        target: u32,
-        request: PlayScript,
-    ) -> bool {
+    pub(super) fn ecs_play_script(&mut self, site: Site, target: u32, request: PlayScript) -> bool {
         if self.npc_pair().is_some() {
             return self.npc_play_script(site, target, request);
         }
@@ -274,8 +269,10 @@ impl RoomScriptWorld<'_> {
         let Some(frame) = frame.as_deref() else {
             return false;
         };
-        self.requests_mut()
-            .is_some_and(|o| o.script_requests.queue_play_script(frame, site, target, request))
+        self.requests_mut().is_some_and(|o| {
+            o.script_requests
+                .queue_play_script(frame, site, target, request)
+        })
     }
 
     pub(super) fn ecs_queue_room_message(
@@ -315,8 +312,10 @@ impl RoomScriptWorld<'_> {
         let Some(frame) = frame.as_deref() else {
             return false;
         };
-        self.requests_mut()
-            .is_some_and(|o| o.script_requests.queue_cue(frame, site.entity, targets, cue))
+        self.requests_mut().is_some_and(|o| {
+            o.script_requests
+                .queue_cue(frame, site.entity, targets, cue)
+        })
     }
 
     pub(super) fn ecs_queue_equipped_voice(
@@ -386,9 +385,13 @@ impl RoomScriptWorld<'_> {
             choose,
         ) {
             let queued = self.requests_mut().is_some_and(|outbox| {
-                outbox
-                    .script_requests
-                    .queue_speaker_cue(frame, site.entity, speaker, &listeners, cue)
+                outbox.script_requests.queue_speaker_cue(
+                    frame,
+                    site.entity,
+                    speaker,
+                    &listeners,
+                    cue,
+                )
             });
             if queued && tick > 0 {
                 if let Some(sub) = self.subject_comp_mut() {
@@ -485,7 +488,9 @@ impl RoomScriptWorld<'_> {
         }) else {
             return Ok(Some(0));
         };
-        Ok(Some(u32::from(self.ecs_queue_room_cue(site, &listeners, cue))))
+        Ok(Some(u32::from(
+            self.ecs_queue_room_cue(site, &listeners, cue),
+        )))
     }
 
     pub(super) fn ecs_voice_duration(
@@ -568,13 +573,12 @@ impl RoomScriptWorld<'_> {
         attacker: Option<u32>,
     ) -> Option<u64> {
         let gate_entity = self.gate()?.entity;
-        if site.entity != gate_entity
-            || self.gate()?.voice_requests.len() >= MAX_INIT_WORK
-        {
+        if site.entity != gate_entity || self.gate()?.voice_requests.len() >= MAX_INIT_WORK {
             return None;
         }
-        let attacker_hero = attacker
-            .and_then(|entity| crate::game_combat::encounter_enemy_hero_in_world(self.world, entity));
+        let attacker_hero = attacker.and_then(|entity| {
+            crate::game_combat::encounter_enemy_hero_in_world(self.world, entity)
+        });
         let gate = self.gate_mut()?;
         let (line, duration_ms) = select_line(
             gate_lines(stimulus, attacker_hero),

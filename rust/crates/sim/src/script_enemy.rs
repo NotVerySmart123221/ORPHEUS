@@ -249,6 +249,7 @@ pub struct EnemyBinding {
     pub game_params: Option<Arc<crate::game_params::GameParamsCatalog>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_npc_ecs_world(
     graphs: Arc<GraphStore>,
     binding: &EnemyBinding,

@@ -23,10 +23,7 @@ use crate::{
     combat_voice::CombatVoiceCatalog,
     contact_world::ContactWorld,
     game_bots::{Bot, BotCatalog, BotWalk},
-    game_combat::{
-        ENCOUNTER_INSTANCE, EncounterRegistration, GateState,
-        RoomSimulation,
-    },
+    game_combat::{ENCOUNTER_INSTANCE, EncounterRegistration, GateState, RoomSimulation},
     game_content::{
         GameMap, JUNKENSTEIN_GATE, JunkensteinCard, PRACTICE_RANGE_MAP, PRACTICE_RANGE_MODE,
     },

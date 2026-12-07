@@ -807,9 +807,7 @@ fn shared_self_damage_clock_contract() {
             },
             10_000.0
         ));
-        fn get_vitals<'a>(
-            world: &'a crate::room_script_world::RoomScriptWorld<'_>,
-        ) -> &'a Vitals {
+        fn get_vitals<'a>(world: &'a crate::room_script_world::RoomScriptWorld<'_>) -> &'a Vitals {
             &world
                 .world
                 .get::<crate::room_script_world::components::ScriptVitalsComponent>(world.subject)
@@ -2411,9 +2409,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         assert_eq!(world.health_pool_current(invalid, 3), None);
         assert_eq!(world.remove_health_pool(invalid, 3), None);
     }
-    fn vitals_ref<'a>(
-        world: &'a crate::room_script_world::RoomScriptWorld<'_>,
-    ) -> &'a Vitals {
+    fn vitals_ref<'a>(world: &'a crate::room_script_world::RoomScriptWorld<'_>) -> &'a Vitals {
         &world
             .world
             .get::<crate::room_script_world::components::ScriptVitalsComponent>(world.subject)
@@ -2479,13 +2475,13 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         .unwrap()
         .vitals
         .damage(
-        1000.0,
-        crate::vitals::Death {
-            time: 0.0,
-            frame: 1,
-            killer: 999,
-        },
-    );
+            1000.0,
+            crate::vitals::Death {
+                time: 0.0,
+                frame: 1,
+                killer: 999,
+            },
+        );
     assert_eq!(
         world.entity_filter_flags(source, binding.body),
         Some(0x1000011)

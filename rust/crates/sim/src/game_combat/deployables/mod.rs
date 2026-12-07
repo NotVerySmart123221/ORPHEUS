@@ -1,4 +1,4 @@
-﻿//! Generic room-authoritative pets (`STUStatescriptStatePet`) and projectile
+//! Generic room-authoritative pets (`STUStatescriptStatePet`) and projectile
 //! impact deployables (`ImpactSpawn` / `m_49CBA3BC`) driven directly by retail
 //! 1.74 entity definitions and StateScript graphs.
 
@@ -194,10 +194,8 @@ impl RoomSimulation {
             .enumerate()
             .map(|(idx, gid)| Root::new((idx + 1) as u16, gid))
             .collect();
-        let mut env = crate::room_script_world::components::ScriptEnvResource::new(
-            Arc::clone(&graphs),
-            mode,
-        );
+        let mut env =
+            crate::room_script_world::components::ScriptEnvResource::new(Arc::clone(&graphs), mode);
         env.spatial_frame = spatial_frame;
         env.frame = tick;
         env.free_for_all = self.config().free_for_all;
@@ -539,11 +537,11 @@ fn queue_deployable_volley_hits(
             best = Some((dist, candidate.entity));
         }
         if let Some((_, target)) = best {
-            if let Some(mut outbox) = host
-                .world
-                .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
-                    host.subject,
-                )
+            if let Some(mut outbox) =
+                host.world
+                    .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                        host.subject,
+                    )
             {
                 if amount < 0.0 {
                     let _ = outbox.script_requests.queue_contact_damage(

@@ -14,6 +14,7 @@ use indexmap::IndexMap;
 
 use crate::{
     anim_timing::AnimationTiming,
+    deadeye::DeadeyeScene,
     game_combat::{DeathSourceFacts, RoomScriptRequests, RoomSpatialFrame},
     game_heroes::HeroCatalog,
     game_instance::TeamMemberCounts,
@@ -34,7 +35,6 @@ use crate::{
         AiControlOverride, AiFacing, AiWeaponOverride, BeamContact, CombatModEntry, DeflectState,
         MovementSample, PlayScript, ScriptedMotion, Site, SurfaceTargetMode, TargetTagEffects,
     },
-    deadeye::DeadeyeScene,
     script_wire::Variables,
     static_ray::Vec3,
     vitals::Vitals,
@@ -289,8 +289,7 @@ pub(crate) struct ScriptNpcPairComponent {
     pub(crate) body_variables: Variables,
     pub(crate) controller_variables: Variables,
     pub(crate) control_records: crate::script_enemy::AiControlRecords,
-    pub(crate) behavior_records:
-        IndexMap<(u32, u16, u16), crate::script_init::AiBehaviorRequest>,
+    pub(crate) behavior_records: IndexMap<(u32, u16, u16), crate::script_init::AiBehaviorRequest>,
     pub(crate) messages: VecDeque<crate::script_enemy::PairDelivery>,
     pub(crate) retirement_requested: bool,
 }

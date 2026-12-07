@@ -217,11 +217,9 @@ impl RoomScriptWorld<'_> {
             return VelocityQuery::Unavailable;
         };
         if entity == sub.entity {
-            return self
-                .pose()
-                .map_or(VelocityQuery::Unavailable, |p| {
-                    VelocityQuery::Present(p.movement.velocity)
-                });
+            return self.pose().map_or(VelocityQuery::Unavailable, |p| {
+                VelocityQuery::Present(p.movement.velocity)
+            });
         }
         if let Some(source) = self
             .vitals_comp()
@@ -321,7 +319,8 @@ impl RoomScriptWorld<'_> {
         let sub = self.subject_comp()?;
         if entity == sub.entity
             || self.tags_mods().is_some_and(|t| {
-                t.spawned_possessables.contains_key(&entity) || t.pet_positions.contains_key(&entity)
+                t.spawned_possessables.contains_key(&entity)
+                    || t.pet_positions.contains_key(&entity)
             })
         {
             let yaw = f64::from(self.pose()?.movement.yaw) * std::f64::consts::TAU / 65_536.0;
@@ -508,7 +507,11 @@ impl RoomScriptWorld<'_> {
                 })?
             };
             (
-                [base[0] + offset[0], base[1] + offset[1], base[2] + offset[2]],
+                [
+                    base[0] + offset[0],
+                    base[1] + offset[1],
+                    base[2] + offset[2],
+                ],
                 yaw,
             )
         };
@@ -532,24 +535,23 @@ impl RoomScriptWorld<'_> {
             _ => 0,
         };
         let owner = self.owner_input()?;
-        let ids = if owner.deadeye_scene.collision.is_some()
-            || !owner.deadeye_scene.targets.is_empty()
-        {
-            owner
-                .deadeye_scene
-                .select(origin_pos, forward, radius, angle, visible)
-        } else {
-            self.spatial_frame()?.cone_targets(
-                site.entity,
-                origin_pos,
-                forward,
-                radius,
-                angle,
-                cylinder_radius,
-                visible,
-                relation,
-            )?
-        };
+        let ids =
+            if owner.deadeye_scene.collision.is_some() || !owner.deadeye_scene.targets.is_empty() {
+                owner
+                    .deadeye_scene
+                    .select(origin_pos, forward, radius, angle, visible)
+            } else {
+                self.spatial_frame()?.cone_targets(
+                    site.entity,
+                    origin_pos,
+                    forward,
+                    radius,
+                    angle,
+                    cylinder_radius,
+                    visible,
+                    relation,
+                )?
+            };
         Some(
             ids.into_iter()
                 .map(|entity| TrackedTarget {
@@ -937,9 +939,8 @@ impl RoomScriptWorld<'_> {
                 {
                     return Some(health);
                 }
-                if let Some(&(_, health)) = self
-                    .tags_mods()
-                    .and_then(|t| t.pet_positions.get(&other))
+                if let Some(&(_, health)) =
+                    self.tags_mods().and_then(|t| t.pet_positions.get(&other))
                 {
                     return Some(health);
                 }
@@ -985,10 +986,7 @@ impl RoomScriptWorld<'_> {
         {
             return Some(health);
         }
-        if let Some(&(_, health)) = self
-            .tags_mods()
-            .and_then(|t| t.pet_positions.get(&entity))
-        {
+        if let Some(&(_, health)) = self.tags_mods().and_then(|t| t.pet_positions.get(&entity)) {
             return Some(health);
         }
         if let Some(owner) = self.owner_input() {

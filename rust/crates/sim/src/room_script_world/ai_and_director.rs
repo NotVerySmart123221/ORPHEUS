@@ -123,6 +123,9 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity {
             return None;
         }
+        if self.owner_input().is_none() && sub.owner == 0 {
+            return (record.target == sub.entity && site.node.is_some()).then_some(false);
+        }
         let ai = self.ai_control_mut()?;
         let key = (site.instance, site.node.unwrap_or(0));
         if active {
@@ -149,7 +152,9 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_selects_ai_behavior(site);
         }
-        None
+        let sub = self.subject_comp()?;
+        (self.owner_input().is_none() && sub.owner == 0 && site.entity == sub.entity)
+            .then(|| sub.placement_graphs.contains(&site.graph))
     }
 
     pub(super) fn ecs_set_ai_control_setting(

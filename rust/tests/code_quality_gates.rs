@@ -1,6 +1,6 @@
 //! Automated architectural & industrial code-quality guardrails.
 //!
-//! Enforces eight repository-wide invariants on every test run:
+//! Enforces ten repository-wide invariants on every test run:
 //! 1. Every non-test `.rs` source file under `rust/` stays strictly below 1,500 physical lines.
 //! 2. Zero mechanical `*_partN.rs` / `partN.rs` files remain anywhere under `rust/`.
 //! 3. Zero `.unwrap()` calls appear in production (pre-`#[cfg(test)]`) non-test `.rs` code.
@@ -9,6 +9,8 @@
 //! 6. Relative Markdown links across top-level docs and `docs/**/*.md` resolve to existing files.
 //! 7. Zero hardcoded graph-ID, `(site.graph, site.node)`, or runtime hero-GUID branch guards remain in `statescript`, `sim`, or root `rust/src`.
 //! 8. Exactly two production `impl World` hosts exist across the entire workspace (`EmptyWorld` and `RoomScriptWorld`).
+//! 9. Zero legacy world host files, names, or actor-flavor enum wrappers exist anywhere under `rust/`.
+//! 10. `RoomSimulation` holds strictly 1 field (`world: World`) with all gameplay entities derived as `bevy_ecs::Component`.
 
 use std::{
     fs,
@@ -556,4 +558,227 @@ fn single_production_statescript_world_host() {
         ],
         "Expected exactly two production StateScript `impl World` hosts (RoomScriptWorld and EmptyWorld)"
     );
+}
+
+#[test]
+fn zero_legacy_world_hosts_or_enum_wrappers() {
+    let root = repo_root();
+
+    // 1. Legacy dual-track world host directories/files must stay physically deleted.
+    for forbidden_path in [
+        "rust/crates/sim/src/script_player/world",
+        "rust/crates/sim/src/script_enemy/world",
+        "rust/crates/sim/src/game_combat/encounter/world.rs",
+    ] {
+        let full = root.join(forbidden_path);
+        assert!(
+            !full.exists(),
+            "Legacy world host path must remain physically deleted: {forbidden_path}"
+        );
+    }
+
+    // 2. Zero occurrences of retired legacy world host names anywhere under rust/ (except this gate file).
+    let forbidden_names = [
+        concat!("Body", "World"),
+        concat!("Enemy", "World"),
+        concat!("StockBot", "World"),
+        concat!("Deployable", "World"),
+        concat!("Gate", "World"),
+        concat!("Encounter", "World"),
+        concat!("SceneScript", "World"),
+        concat!("EcsScript", "World"),
+    ];
+    let mut rs_files = Vec::new();
+    collect_files_with_ext(&root.join("rust"), "rs", &mut rs_files);
+    let mut violations = Vec::new();
+    for path in &rs_files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "rust/tests/code_quality_gates.rs" {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            for &name in &forbidden_names {
+                if line.contains(name) {
+                    violations.push(format!(
+                        "{rel}:{}: contains retired host name `{name}`",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Retired legacy world host names found in codebase:\n{}",
+        violations.join("\n")
+    );
+
+    // 3. RoomScriptWorld must be a non-enum struct directly backed by (&mut EcsWorld, Entity).
+    let host_path = root.join("rust/crates/sim/src/room_script_world/mod.rs");
+    let host_content = fs::read_to_string(&host_path).expect("read room_script_world/mod.rs");
+    let mut stripped = String::new();
+    for line in host_content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        stripped.push_str(line.split("//").next().unwrap_or(""));
+        stripped.push('\n');
+    }
+    assert!(
+        stripped.contains("struct RoomScriptWorld"),
+        "RoomScriptWorld must be declared as a struct in room_script_world/mod.rs"
+    );
+    assert!(
+        !stripped.contains("enum RoomScriptWorld"),
+        "RoomScriptWorld must NEVER be an enum wrapper"
+    );
+    assert!(
+        stripped.contains("world:") && stripped.contains("subject:"),
+        "RoomScriptWorld must carry direct ECS `(world, subject)` fields"
+    );
+
+    // 4. Zero actor-flavor enum world wrappers anywhere under room_script_world/.
+    let mut rsw_files = Vec::new();
+    collect_files_with_ext(
+        &root.join("rust/crates/sim/src/room_script_world"),
+        "rs",
+        &mut rsw_files,
+    );
+    let forbidden_variants = [
+        "Player(",
+        "Enemy(",
+        "StockBot(",
+        "Deployable(",
+        "Gate(",
+        "Encounter(",
+    ];
+    for path in &rsw_files {
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = fs::read_to_string(path).expect("read room_script_world file");
+        let mut in_enum = false;
+        let mut brace_depth = 0i32;
+        for (idx, line) in content.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("").trim();
+            if code.starts_with("enum ") || code.contains(" enum ") {
+                in_enum = true;
+                brace_depth = 0;
+            }
+            if in_enum {
+                brace_depth += code.matches('{').count() as i32;
+                brace_depth -= code.matches('}').count() as i32;
+                for &variant in &forbidden_variants {
+                    assert!(
+                        !code.contains(variant),
+                        "{rel}:{}: actor-flavor enum wrapper `{variant}` is forbidden in room_script_world",
+                        idx + 1
+                    );
+                }
+                if brace_depth <= 0 && code.contains('}') {
+                    in_enum = false;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn room_simulation_is_pure_single_ecs_world() {
+    let root = repo_root();
+
+    // 1. Parse `pub struct RoomSimulation { ... }` in game_combat/mod.rs and assert strictly 1 field (`world: World`).
+    let combat_mod = fs::read_to_string(root.join("rust/crates/sim/src/game_combat/mod.rs"))
+        .expect("read game_combat/mod.rs");
+    let start = combat_mod
+        .find("pub struct RoomSimulation")
+        .expect("pub struct RoomSimulation declaration");
+    let after = &combat_mod[start..];
+    let open = after.find('{').expect("opening brace for RoomSimulation");
+    let close = after[open + 1..]
+        .find('}')
+        .expect("closing brace for RoomSimulation");
+    let body = &after[open + 1..open + 1 + close];
+    let fields: Vec<String> = body
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect();
+    assert_eq!(
+        fields.len(),
+        1,
+        "RoomSimulation must have strictly 1 field (`world: World`), found: {fields:?}"
+    );
+    assert!(
+        fields[0].contains("world:") && fields[0].contains("World"),
+        "RoomSimulation's sole field must be `world: World`, found: {}",
+        fields[0]
+    );
+
+    // 2. Assert core gameplay entities are real `#[derive(..., Component, ...)]` ECS components.
+    let mut sim_files = Vec::new();
+    collect_files_with_ext(&root.join("rust/crates/sim/src"), "rs", &mut sim_files);
+    let mut component_structs = std::collections::BTreeSet::new();
+    for path in &sim_files {
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed
+                .strip_prefix("pub struct ")
+                .or_else(|| trimmed.strip_prefix("pub(crate) struct "))
+                .or_else(|| trimmed.strip_prefix("pub(super) struct "))
+                .or_else(|| trimmed.strip_prefix("struct "))
+            {
+                let name = rest
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if name.is_empty() {
+                    continue;
+                }
+                let attr_start = i.saturating_sub(6);
+                let has_component_derive = lines[attr_start..i].iter().any(|prev| {
+                    let p = prev.trim();
+                    p.starts_with("#[derive(") && p.contains("Component")
+                });
+                if has_component_derive {
+                    component_structs.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    for required in [
+        "PlayerBodyState",
+        "BotState",
+        "AdmittedFlight",
+        "ObservedFlight",
+        "EnemyProjectile",
+        "DeployedMineComponent",
+        "ActiveStatusScriptComponent",
+        "SelfDestructBombComponent",
+        "HealthPackComponent",
+        "RoomDeployable",
+        "RoomPet",
+        "GateComponent",
+        "EncounterComponent",
+    ] {
+        assert!(
+            component_structs.contains(required),
+            "Gameplay entity `{required}` must derive `bevy_ecs::component::Component`"
+        );
+    }
 }

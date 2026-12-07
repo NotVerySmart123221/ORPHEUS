@@ -319,7 +319,8 @@ impl RoomScriptWorld<'_> {
         let Some(tags) = self.tags_mods_mut() else {
             return false;
         };
-        tags.ball_roll_speed = (active && max_speed.is_finite() && max_speed > 0.0).then_some(max_speed);
+        tags.ball_roll_speed =
+            (active && max_speed.is_finite() && max_speed > 0.0).then_some(max_speed);
         true
     }
 
@@ -565,7 +566,9 @@ impl RoomScriptWorld<'_> {
                         // Deployable/pet facing towards nearest hostile if available.
                         if let Some(frame) = self.spatial_frame() {
                             if let Some(target) = frame.candidates().iter().find(|c| {
-                                c.entity != sub.entity && c.entity != sub.owner && c.team != sub.team
+                                c.entity != sub.entity
+                                    && c.entity != sub.owner
+                                    && c.team != sub.team
                             }) {
                                 let dx = target.position[0] - pose.position[0];
                                 let dy = (target.position[1] + 1.0) - (pose.position[1] + 0.8);
@@ -635,7 +638,11 @@ impl RoomScriptWorld<'_> {
         self.spatial_frame()?.actor_eye_position(entity)
     }
 
-    pub(super) fn ecs_body_hardpoint_position(&self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
+    pub(super) fn ecs_body_hardpoint_position(
+        &self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 3]> {
         let sub = self.subject_comp()?;
         if entity != sub.entity
             || self

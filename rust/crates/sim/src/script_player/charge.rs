@@ -199,11 +199,17 @@ impl PlayerBodyRuntime {
                 .set_entity_variable(
                     binding.admission,
                     enabled,
-                    &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut self.ecs,
+                        self.subject,
+                    ),
                 )
                 .map_err(unsupported)?;
             self.component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut self.ecs,
+                    self.subject,
+                ))
                 .map_err(unsupported)?;
         }
         Ok(())
@@ -285,7 +291,10 @@ impl PlayerBodyRuntime {
             )
             .map_err(unsupported)?;
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                &mut self.ecs,
+                self.subject,
+            ))
             .map_err(unsupported)
     }
 
@@ -329,7 +338,10 @@ impl PlayerBodyRuntime {
             .map_err(unsupported)?;
         if queued > 0 {
             self.component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut self.ecs,
+                    self.subject,
+                ))
                 .map_err(unsupported)?;
         }
         Ok(())
@@ -399,7 +411,10 @@ impl PlayerBodyRuntime {
             .component
             .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                &mut self.ecs,
+                self.subject,
+            ))
             .map_err(unsupported)
     }
 
@@ -430,7 +445,10 @@ impl PlayerBodyRuntime {
             .component
             .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                &mut self.ecs,
+                self.subject,
+            ))
             .map_err(unsupported)
     }
 }
@@ -454,7 +472,8 @@ mod tests {
         let mut runtime = factory.start(spawn).unwrap();
         runtime.env_mut().mode = PRACTICE_RANGE_MODE;
         runtime.subject_comp_mut().body_filter = 1 << 23;
-        let world = &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject);
+        let world =
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject);
         let site = Site {
             entity: spawn.entity,
             instance: 2,

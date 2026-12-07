@@ -323,14 +323,26 @@ fn cassidy_fan_rules_follow_junkenstein_and_practice_range_defaults() {
     let mut runtime = factory.start(spawn).unwrap();
     runtime.subject_comp_mut().hero = CASSIDY;
     runtime.env_mut().mode = crate::game_content::JUNKENSTEIN_REVENGE;
-    assert_eq!(runtime.script_world().ruleset(0x2819), Some(Value::Float(1.0)));
-    assert_eq!(runtime.script_world().ruleset(0x290c), Some(Value::Bool(true)));
+    assert_eq!(
+        runtime.script_world().ruleset(0x2819),
+        Some(Value::Float(1.0))
+    );
+    assert_eq!(
+        runtime.script_world().ruleset(0x290c),
+        Some(Value::Bool(true))
+    );
     assert_eq!(runtime.script_world().ruleset(0x290b), None);
     runtime.subject_comp_mut().hero = SOLDIER;
-    assert_eq!(runtime.script_world().ruleset(0x290c), Some(Value::Bool(true)));
+    assert_eq!(
+        runtime.script_world().ruleset(0x290c),
+        Some(Value::Bool(true))
+    );
     runtime.subject_comp_mut().hero = CASSIDY;
     runtime.env_mut().mode = PRACTICE_RANGE_MODE;
-    assert_eq!(runtime.script_world().ruleset(0x290c), Some(Value::Bool(true)));
+    assert_eq!(
+        runtime.script_world().ruleset(0x290c),
+        Some(Value::Bool(true))
+    );
     assert_eq!(runtime.script_world().ruleset(0x290b), None);
 }
 
@@ -838,7 +850,10 @@ fn declared_charge_root_uses_settled_health_events_without_legacy_credit() {
         .component
         .advance_frame(
             spawn.frame + 1,
-            &mut crate::room_script_world::RoomScriptWorld::new(&mut authored.ecs, authored.subject),
+            &mut crate::room_script_world::RoomScriptWorld::new(
+                &mut authored.ecs,
+                authored.subject,
+            ),
         )
         .unwrap();
     let snapshot = authored.snapshot().unwrap();
@@ -952,11 +967,12 @@ fn roll_velocity_bridge_preserves_sampled_delta_and_rejects_foreign_owners() {
         Value::Vector([0.0; 3]),
         false
     ));
-    assert!(
-        !runtime
-            .script_world()
-            .edit_velocity(site, 10, Value::Vector([f64::INFINITY; 3]), false)
-    );
+    assert!(!runtime.script_world().edit_velocity(
+        site,
+        10,
+        Value::Vector([f64::INFINITY; 3]),
+        false
+    ));
     assert!(
         !runtime
             .script_world()
@@ -993,8 +1009,16 @@ fn shared_horizontal_cap_queues_on_a_live_player_without_a_roll_profile() {
         entity: spawn.entity + 1,
         ..site
     };
-    assert!(!body.script_world().cap_horizontal_velocity(foreign_site, 12, 4.0));
-    assert!(!body.script_world().cap_horizontal_velocity(site, 12, f64::INFINITY));
+    assert!(
+        !body
+            .script_world()
+            .cap_horizontal_velocity(foreign_site, 12, 4.0)
+    );
+    assert!(
+        !body
+            .script_world()
+            .cap_horizontal_velocity(site, 12, f64::INFINITY)
+    );
     assert!(!body.script_world().cap_horizontal_velocity(site, 12, -1.0));
     assert!(body.script_world().cap_horizontal_velocity(site, 12, 4.0));
     assert_eq!(
@@ -1030,9 +1054,20 @@ fn authored_impulse_queues_only_for_its_live_body() {
         ..site
     };
     let delta = [2.0, 7.0, -0.5];
-    assert!(!body.script_world().apply_velocity_impulse(foreign, 12, 1.0, delta));
-    assert!(!body.script_world().apply_velocity_impulse(site, 12, f64::MAX, delta));
-    assert!(body.script_world().apply_velocity_impulse(site, 12, 1.0, delta));
+    assert!(
+        !body
+            .script_world()
+            .apply_velocity_impulse(foreign, 12, 1.0, delta)
+    );
+    assert!(
+        !body
+            .script_world()
+            .apply_velocity_impulse(site, 12, f64::MAX, delta)
+    );
+    assert!(
+        body.script_world()
+            .apply_velocity_impulse(site, 12, 1.0, delta)
+    );
     assert_eq!(
         body.take_velocity_changes(),
         [(
@@ -1084,7 +1119,8 @@ fn swept_displacement_requests_belong_to_the_live_player_body() {
         Some(true)
     );
     assert_eq!(
-        body.script_world().queue_scripted_motion(site, 32, alternate),
+        body.script_world()
+            .queue_scripted_motion(site, 32, alternate),
         Some(false)
     );
     assert_eq!(
@@ -1093,7 +1129,8 @@ fn swept_displacement_requests_belong_to_the_live_player_body() {
     );
     assert_eq!(body.take_scripted_motion(), None);
     assert_eq!(
-        body.script_world().queue_scripted_motion(site, 32, alternate),
+        body.script_world()
+            .queue_scripted_motion(site, 32, alternate),
         Some(true)
     );
     assert!(
@@ -1110,7 +1147,8 @@ fn swept_displacement_requests_belong_to_the_live_player_body() {
     );
     assert_eq!(body.take_scripted_motion(), None);
     assert_eq!(
-        body.script_world().queue_scripted_motion(site, 33, alternate),
+        body.script_world()
+            .queue_scripted_motion(site, 33, alternate),
         Some(false)
     );
 }
@@ -1145,7 +1183,10 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
             .set_entity_variable(
                 31_210,
                 value,
-                &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                &mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ),
             )
             .unwrap();
         assert_eq!(
@@ -1165,7 +1206,10 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
             .set_entity_variable(
                 400,
                 Value::Entity(entity),
-                &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                &mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ),
             )
             .unwrap();
         assert_eq!(
@@ -1255,7 +1299,9 @@ fn target_tag_effects_restore_authored_tags_and_remaining_grants() {
         graph: 42,
         node: Some(1),
     };
-    let read = |world: &crate::room_script_world::RoomScriptWorld<'_>, tag| world.has_target_tag(site, spawn.entity, tag);
+    let read = |world: &crate::room_script_world::RoomScriptWorld<'_>, tag| {
+        world.has_target_tag(site, spawn.entity, tag)
+    };
     let grant = TargetTagEffect {
         entity: spawn.entity,
         tag,
@@ -1339,12 +1385,13 @@ fn foreign_target_tags_read_the_frozen_body_generation() {
 
     let mut observer = factory.start(spawn).unwrap();
     let mut target = factory.start(other).unwrap();
-    target.tags_mods_mut().base_target_tags = Some(BTreeSet::from([tag("base"), tag("suppressed")]));
-    assert!(
-        target
-            .script_world()
-            .set_target_tag_effect(target_site, effect(tag("grant"), true), true)
-    );
+    target.tags_mods_mut().base_target_tags =
+        Some(BTreeSet::from([tag("base"), tag("suppressed")]));
+    assert!(target.script_world().set_target_tag_effect(
+        target_site,
+        effect(tag("grant"), true),
+        true
+    ));
     let suppression = effect(tag("suppressed"), false);
     assert!(
         target
@@ -1444,7 +1491,11 @@ fn target_tag_effects_keep_unknown_tags_and_replacement_independent() {
         graph: 42,
         node: Some(1),
     };
-    let read = |runtime: &mut PlayerBodyRuntime| runtime.script_world().has_target_tag(site, spawn.entity, tag);
+    let read = |runtime: &mut PlayerBodyRuntime| {
+        runtime
+            .script_world()
+            .has_target_tag(site, spawn.entity, tag)
+    };
     let effect = TargetTagEffect {
         entity: spawn.entity,
         tag,
@@ -1456,11 +1507,21 @@ fn target_tag_effects_keep_unknown_tags_and_replacement_independent() {
         entity: spawn.controller,
         ..effect
     };
-    assert!(!runtime.script_world().set_target_tag_effect(site, foreign, true));
-    assert!(runtime.script_world().set_target_tag_effect(site, effect, true));
+    assert!(
+        !runtime
+            .script_world()
+            .set_target_tag_effect(site, foreign, true)
+    );
+    assert!(
+        runtime
+            .script_world()
+            .set_target_tag_effect(site, effect, true)
+    );
     assert_eq!(read(&mut runtime), Some(true));
     assert_eq!(
-        runtime.script_world().has_target_tag(site, spawn.entity, tag + 1),
+        runtime
+            .script_world()
+            .has_target_tag(site, spawn.entity, tag + 1),
         None
     );
 
@@ -1471,7 +1532,11 @@ fn target_tag_effects_keep_unknown_tags_and_replacement_independent() {
         })
         .unwrap();
     assert_eq!(read(&mut replacement), None);
-    assert!(runtime.script_world().set_target_tag_effect(site, effect, false));
+    assert!(
+        runtime
+            .script_world()
+            .set_target_tag_effect(site, effect, false)
+    );
     assert_eq!(read(&mut runtime), None);
 }
 
@@ -1528,7 +1593,10 @@ fn health_queries_read_the_authoritative_vitals() {
             .set_entity_variable(
                 400,
                 Value::Entity(entity),
-                &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                &mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ),
             )
             .unwrap();
         assert_eq!(evaluate(&mut runtime, &current), expected);
@@ -1720,7 +1788,10 @@ fn entity_relations_resolve_only_the_active_player_pair() {
             .set_entity_variable(
                 400,
                 target,
-                &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                &mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ),
             )
             .unwrap();
         runtime.component.evaluate_state_config(
@@ -1971,17 +2042,25 @@ fn player_host_team_counts_are_available_before_body_start_and_refresh_afterward
         expected.updated
     );
     runtime.set_team_member_counts(TeamMemberCounts::from_teams(false, []));
-    assert_eq!(runtime.script_world().team_members(input.query_team), expected.empty);
+    assert_eq!(
+        runtime.script_world().team_members(input.query_team),
+        expected.empty
+    );
     runtime.set_team_member_counts(TeamMemberCounts::from_teams(true, input.free_for_all_teams));
     assert_eq!(
         runtime.script_world().team_members(input.query_team),
         expected.free_for_all_query_team
     );
-    assert_eq!(runtime.script_world().team_members(4), expected.free_for_all_pool);
+    assert_eq!(
+        runtime.script_world().team_members(4),
+        expected.free_for_all_pool
+    );
 
     let mut without_snapshot = fixture_body_factory().0.start(spawn).unwrap();
     assert_eq!(
-        without_snapshot.script_world().team_members(input.query_team),
+        without_snapshot
+            .script_world()
+            .team_members(input.query_team),
         expected.without_snapshot
     );
 }
@@ -2616,7 +2695,10 @@ fn model_hardpoint_query_uses_selected_skin_and_current_owner_pose() {
     runtime.pose_mut().model_hardpoints = body.model_geometry(0);
     for (yaw, expected) in [(0, [3.25, 4.75, 4.5]), (16384, [2.5, 4.75, 4.75])] {
         runtime.pose_mut().movement.yaw = yaw;
-        let point = runtime.script_world().body_hardpoint_position(spawn.entity, key).unwrap();
+        let point = runtime
+            .script_world()
+            .body_hardpoint_position(spawn.entity, key)
+            .unwrap();
         assert!(
             point
                 .iter()
@@ -2624,11 +2706,24 @@ fn model_hardpoint_query_uses_selected_skin_and_current_owner_pose() {
                 .all(|(value, target)| (value - target).abs() < 1e-6)
         );
     }
-    assert_eq!(runtime.script_world().body_hardpoint_position(spawn.entity, key + 1), None);
-    assert_eq!(runtime.script_world().body_hardpoint_position(spawn.entity + 1, key), None);
+    assert_eq!(
+        runtime
+            .script_world()
+            .body_hardpoint_position(spawn.entity, key + 1),
+        None
+    );
+    assert_eq!(
+        runtime
+            .script_world()
+            .body_hardpoint_position(spawn.entity + 1, key),
+        None
+    );
     for (yaw, expected) in [(0, [7.0, 12.0, 19.0]), (16384, [17.0, 12.0, 1.0])] {
         runtime.pose_mut().movement.yaw = yaw;
-        let point = runtime.script_world().body_bone_point(spawn.entity, bone, local).unwrap();
+        let point = runtime
+            .script_world()
+            .body_bone_point(spawn.entity, bone, local)
+            .unwrap();
         assert!(
             point
                 .iter()
@@ -2636,15 +2731,37 @@ fn model_hardpoint_query_uses_selected_skin_and_current_owner_pose() {
                 .all(|(a, b)| (a - b).abs() < 1e-6)
         );
     }
-    assert_eq!(runtime.script_world().body_bone_point(spawn.entity, bone + 1, local), None);
-    assert_eq!(runtime.script_world().body_bone_point(spawn.entity + 1, bone, local), None);
+    assert_eq!(
+        runtime
+            .script_world()
+            .body_bone_point(spawn.entity, bone + 1, local),
+        None
+    );
+    assert_eq!(
+        runtime
+            .script_world()
+            .body_bone_point(spawn.entity + 1, bone, local),
+        None
+    );
     let skin = orpheus_core::parse_guid(input["selections"][1].as_str().unwrap()).unwrap();
     runtime.pose_mut().model_hardpoints = body.model_geometry(skin);
-    assert_eq!(runtime.script_world().body_hardpoint_position(spawn.entity, key), None);
-    assert_eq!(runtime.script_world().body_bone_point(spawn.entity, bone, local), None);
+    assert_eq!(
+        runtime
+            .script_world()
+            .body_hardpoint_position(spawn.entity, key),
+        None
+    );
+    assert_eq!(
+        runtime
+            .script_world()
+            .body_bone_point(spawn.entity, bone, local),
+        None
+    );
     runtime.pose_mut().movement.yaw = 0;
     assert_eq!(
-        runtime.script_world().body_bone_point(spawn.entity, 0, local),
+        runtime
+            .script_world()
+            .body_bone_point(spawn.entity, 0, local),
         Some([4.0, 6.0, 8.0])
     );
 }
@@ -2783,7 +2900,9 @@ fn authored_player_facing_claims_seed_the_mover_and_release_with_runtime() {
         },
     };
     assert_eq!(
-        runtime.script_world().set_facing_claim(second, record, true),
+        runtime
+            .script_world()
+            .set_facing_claim(second, record, true),
         Some(true)
     );
     assert_eq!(runtime.authored_facing(), Some([16_384, 0]));
@@ -2806,7 +2925,9 @@ fn authored_player_facing_claims_seed_the_mover_and_release_with_runtime() {
     );
     assert_eq!(runtime.authored_facing(), Some([0, -16_384]));
     assert_eq!(
-        runtime.script_world().set_facing_claim(second, later, false),
+        runtime
+            .script_world()
+            .set_facing_claim(second, later, false),
         Some(true)
     );
     assert_eq!(runtime.authored_facing(), Some([-16_384, 0]));
@@ -2990,8 +3111,14 @@ fn authored_player_facing_claims_seed_the_mover_and_release_with_runtime() {
         &crate::script_init::HitTags::EMPTY,
     );
     assert_eq!(dead.authored_facing(), None);
-    assert_eq!(dead.script_world().set_facing_claim(second, east, true), Some(false));
-    assert_eq!(dead.script_world().set_facing_claim(first, east, false), Some(true));
+    assert_eq!(
+        dead.script_world().set_facing_claim(second, east, true),
+        Some(false)
+    );
+    assert_eq!(
+        dead.script_world().set_facing_claim(first, east, false),
+        Some(true)
+    );
     assert!(dead.motion_outbox().facing_claims.is_empty());
 }
 
@@ -3004,15 +3131,27 @@ fn authored_pose_queries_read_live_player_position_and_aim_outside_encounter_mod
     runtime_tmp.pose_mut().position = current;
     runtime_tmp.pose_mut().movement.yaw = 16_384;
     runtime_tmp.pose_mut().movement.pitch = -8_192;
-    assert_eq!(runtime_tmp.script_world().known_position(spawn.entity), Some(current));
-    assert_eq!(runtime_tmp.script_world().position(spawn.entity), Some(current));
-    assert_eq!(runtime_tmp.script_world().authored_position(spawn.entity), Some(current));
+    assert_eq!(
+        runtime_tmp.script_world().known_position(spawn.entity),
+        Some(current)
+    );
+    assert_eq!(
+        runtime_tmp.script_world().position(spawn.entity),
+        Some(current)
+    );
+    assert_eq!(
+        runtime_tmp.script_world().authored_position(spawn.entity),
+        Some(current)
+    );
     let heading = runtime_tmp.script_world().forward(spawn.entity).unwrap();
     for (actual, expected) in heading.into_iter().zip([1.0, 0.0, 0.0]) {
         assert!((actual - expected).abs() < 1e-12);
     }
     let axis = std::f64::consts::FRAC_1_SQRT_2;
-    let direction = runtime_tmp.script_world().authored_forward(spawn.entity).unwrap();
+    let direction = runtime_tmp
+        .script_world()
+        .authored_forward(spawn.entity)
+        .unwrap();
     for (actual, expected) in direction.into_iter().zip([axis, axis, 0.0]) {
         assert!((actual - expected).abs() < 1e-12);
     }
@@ -3020,19 +3159,39 @@ fn authored_pose_queries_read_live_player_position_and_aim_outside_encounter_mod
     let foreign = spawn.entity + 1;
     let static_position = [12.0, 4.0, -2.0];
     let static_forward = [0.0, 0.0, 1.0];
-    runtime_tmp.owner_input_mut().deadeye_scene.view_subjects.insert(
-        foreign,
-        crate::deadeye::ViewSubject {
-            position: static_position,
-            forward: static_forward,
-            tags: Default::default(),
-        },
-    );
+    runtime_tmp
+        .owner_input_mut()
+        .deadeye_scene
+        .view_subjects
+        .insert(
+            foreign,
+            crate::deadeye::ViewSubject {
+                position: static_position,
+                forward: static_forward,
+                tags: Default::default(),
+            },
+        );
     assert_eq!(runtime_tmp.script_world().known_position(foreign), None);
-    assert_eq!(runtime_tmp.script_world().authored_position(foreign), Some(static_position));
-    assert_eq!(runtime_tmp.script_world().authored_forward(foreign), Some(static_forward));
-    assert_eq!(runtime_tmp.script_world().authored_position(spawn.controller), None);
-    assert_eq!(runtime_tmp.script_world().authored_forward(spawn.controller), None);
+    assert_eq!(
+        runtime_tmp.script_world().authored_position(foreign),
+        Some(static_position)
+    );
+    assert_eq!(
+        runtime_tmp.script_world().authored_forward(foreign),
+        Some(static_forward)
+    );
+    assert_eq!(
+        runtime_tmp
+            .script_world()
+            .authored_position(spawn.controller),
+        None
+    );
+    assert_eq!(
+        runtime_tmp
+            .script_world()
+            .authored_forward(spawn.controller),
+        None
+    );
 }
 
 #[test]
@@ -3041,15 +3200,26 @@ fn body_world_queries_only_expose_its_body_and_available_mode_variable_table() {
 
     let (factory, spawn) = fixture_body_factory();
     let mut runtime_tmp = factory.start(spawn).unwrap();
-    assert_eq!(runtime_tmp.script_world().position(spawn.entity), Some(spawn.pose.position));
+    assert_eq!(
+        runtime_tmp.script_world().position(spawn.entity),
+        Some(spawn.pose.position)
+    );
     runtime_tmp.pose_mut().position = [0.0; 3];
-    assert_eq!(runtime_tmp.script_world().position(spawn.entity), Some([0.0; 3]));
+    assert_eq!(
+        runtime_tmp.script_world().position(spawn.entity),
+        Some([0.0; 3])
+    );
     for foreign in [0, spawn.controller, spawn.entity + 1, GAME_MODE_ENTITY] {
         assert_eq!(runtime_tmp.script_world().position(foreign), None);
     }
     // The initial fixture has no mode table; it cannot claim an unset
     // value for a mode it knows nothing about.
-    assert_eq!(runtime_tmp.script_world().entity_variable(GAME_MODE_ENTITY, 1), None);
+    assert_eq!(
+        runtime_tmp
+            .script_world()
+            .entity_variable(GAME_MODE_ENTITY, 1),
+        None
+    );
     let current_mode = runtime_tmp.env().mode;
     runtime_tmp.env_mut().graphs = Arc::new(
         GraphStore::from_json(
@@ -3062,18 +3232,27 @@ fn body_world_queries_only_expose_its_body_and_available_mode_variable_table() {
         .unwrap(),
     );
     assert_eq!(
-        runtime_tmp.script_world().entity_variable(GAME_MODE_ENTITY, 1),
+        runtime_tmp
+            .script_world()
+            .entity_variable(GAME_MODE_ENTITY, 1),
         Some(Value::Integer(42))
     );
     assert_eq!(
-        runtime_tmp.script_world().entity_variable(GAME_MODE_ENTITY, 2),
+        runtime_tmp
+            .script_world()
+            .entity_variable(GAME_MODE_ENTITY, 2),
         Some(Value::Null)
     );
     for foreign in [0, spawn.controller, spawn.entity, spawn.entity + 1] {
         assert_eq!(runtime_tmp.script_world().entity_variable(foreign, 1), None);
     }
     runtime_tmp.env_mut().mode += 1;
-    assert_eq!(runtime_tmp.script_world().entity_variable(GAME_MODE_ENTITY, 1), None);
+    assert_eq!(
+        runtime_tmp
+            .script_world()
+            .entity_variable(GAME_MODE_ENTITY, 1),
+        None
+    );
 }
 
 #[test]
@@ -3416,7 +3595,10 @@ fn authored_flashbang_duration_follows_both_mode_branches() {
                 1,
                 1,
                 config,
-                &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                &mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ),
             )
             .unwrap();
         assert_eq!(
@@ -3787,7 +3969,7 @@ fn unsupported_projectile_modes_do_not_become_hitscan_or_straight_damage() {
     );
 }
 
-
+#[allow(clippy::too_many_arguments)]
 fn spawn_test_ecs(
     graphs: Arc<GraphStore>,
     mode: u64,
@@ -4019,7 +4201,9 @@ fn prepared_shared_combat_graph_projects_hit_and_elimination_effects() {
         };
         assert_eq!(queued.unwrap(), 1);
         component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                &mut ecs, subject,
+            ))
             .unwrap();
         assert!(expect_effect(
             component.snapshot().unwrap(),
@@ -4047,7 +4231,9 @@ fn prepared_shared_combat_graph_projects_hit_and_elimination_effects() {
                 1,
             );
             component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut ecs, subject,
+                ))
                 .unwrap();
             assert!(!expect_effect(
                 component.snapshot().unwrap(),
@@ -4241,13 +4427,20 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             assert_eq!(
                 runtime
                     .component
-                    .queue_entity_message_from(runtime.subject_comp().entity, request.id, request.parameters)
+                    .queue_entity_message_from(
+                        runtime.subject_comp().entity,
+                        request.id,
+                        request.parameters
+                    )
                     .unwrap(),
                 2
             );
             runtime
                 .component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ))
                 .unwrap();
         }
         let snapshot = runtime.component.snapshot().unwrap();
@@ -4349,7 +4542,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             );
             runtime
                 .component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ))
                 .unwrap();
             assert!(
                 !runtime
@@ -4368,7 +4564,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 .component
                 .advance_frame(
                     FIRST_TICK + 2,
-                    &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut runtime.ecs,
+                        runtime.subject,
+                    ),
                 )
                 .unwrap();
             let snapshot = runtime.component.snapshot().unwrap();
@@ -4503,7 +4702,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 .component
                 .advance_frame(
                     FIRST_TICK + 3,
-                    &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut runtime.ecs,
+                        runtime.subject,
+                    ),
                 )
                 .unwrap();
             let during_cooldown = &runtime.component.snapshot().unwrap().instances[&spray_instance];
@@ -4527,7 +4729,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                     .component
                     .advance_frame(
                         frame,
-                        &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                        &mut crate::room_script_world::RoomScriptWorld::new(
+                            &mut runtime.ecs,
+                            runtime.subject,
+                        ),
                     )
                     .unwrap();
             }
@@ -4546,7 +4751,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 .component
                 .advance_frame(
                     next_selection + 1,
-                    &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut runtime.ecs,
+                        runtime.subject,
+                    ),
                 )
                 .unwrap();
             assert!(
@@ -4574,7 +4782,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                     spray_instance,
                     8022,
                     Value::Asset(0),
-                    &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut runtime.ecs,
+                        runtime.subject,
+                    ),
                 )
                 .unwrap();
             assert_eq!(
@@ -4596,7 +4807,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                         .component
                         .advance_frame(
                             frame,
-                            &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                            &mut crate::room_script_world::RoomScriptWorld::new(
+                                &mut runtime.ecs,
+                                runtime.subject,
+                            ),
                         )
                         .unwrap();
                 }
@@ -4643,7 +4857,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                         .component
                         .advance_frame(
                             frame,
-                            &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                            &mut crate::room_script_world::RoomScriptWorld::new(
+                                &mut runtime.ecs,
+                                runtime.subject,
+                            ),
                         )
                         .unwrap();
                 }
@@ -4718,7 +4935,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                         .component
                         .advance_frame(
                             frame,
-                            &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                            &mut crate::room_script_world::RoomScriptWorld::new(
+                                &mut runtime.ecs,
+                                runtime.subject,
+                            ),
                         )
                         .unwrap();
                 }
@@ -4772,7 +4992,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                     .component
                     .advance_frame(
                         playback_frame + 1,
-                        &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                        &mut crate::room_script_world::RoomScriptWorld::new(
+                            &mut runtime.ecs,
+                            runtime.subject,
+                        ),
                     )
                     .unwrap();
                 let stopped = runtime.component.snapshot().unwrap();
@@ -4794,7 +5017,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                         .component
                         .advance_frame(
                             frame,
-                            &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                            &mut crate::room_script_world::RoomScriptWorld::new(
+                                &mut runtime.ecs,
+                                runtime.subject,
+                            ),
                         )
                         .unwrap();
                 }
@@ -4808,7 +5034,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                     .component
                     .advance_frame(
                         replay_frame,
-                        &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                        &mut crate::room_script_world::RoomScriptWorld::new(
+                            &mut runtime.ecs,
+                            runtime.subject,
+                        ),
                     )
                     .unwrap();
                 let replayed = runtime.component.snapshot().unwrap();
@@ -4830,7 +5059,8 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             }
         }
         if with_room && graphs.has_asset_category_data() {
-            let (component, mut ecs, subject) = prepared_soldier_component(Arc::clone(&graphs), true);
+            let (component, mut ecs, subject) =
+                prepared_soldier_component(Arc::clone(&graphs), true);
             ecs.resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
                 .spatial_frame = runtime.env_mut().spatial_frame.take();
             ecs.get_mut::<crate::room_script_world::components::ScriptPoseComponent>(subject)
@@ -4851,7 +5081,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                         .component
                         .advance_frame(
                             frame,
-                            &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject),
+                            &mut crate::room_script_world::RoomScriptWorld::new(
+                                &mut runtime.ecs,
+                                runtime.subject,
+                            ),
                         )
                         .unwrap();
                     runtime.frame = frame;
@@ -5012,8 +5245,11 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
         node: Some(96),
     };
     assert_eq!(
-        crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject)
-            .has_target_tag(site, body_entity, effect.tag),
+        crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject).has_target_tag(
+            site,
+            body_entity,
+            effect.tag
+        ),
         Some(true)
     );
     assert!(
@@ -5631,7 +5867,9 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
         )
         .unwrap();
     component
-        .poll_voice(&mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject))
+        .poll_voice(&mut crate::room_script_world::RoomScriptWorld::new(
+            &mut ecs, subject,
+        ))
         .unwrap();
     let take_requests = |ecs: &mut bevy_ecs::world::World| {
         ecs.get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(subject)

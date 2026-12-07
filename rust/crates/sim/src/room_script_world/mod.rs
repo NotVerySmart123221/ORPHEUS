@@ -28,7 +28,11 @@ use serde_json::Value as Json;
 use self::components::*;
 use crate::{
     game_combat::RoomSpatialFrame,
-    script_expr::{AngleQuery, EngineSetting, EntityRelation, EquippedCosmetic, HealthQuery, OnFire, RoomEntityFacts, SceneFilterPolicy, SpatialActorRayHit, SpatialCandidate, SpatialRayHit, VelocityQuery},
+    script_expr::{
+        AngleQuery, EngineSetting, EntityRelation, EquippedCosmetic, HealthQuery, OnFire,
+        RoomEntityFacts, SceneFilterPolicy, SpatialActorRayHit, SpatialCandidate, SpatialRayHit,
+        VelocityQuery,
+    },
     script_graph::{GraphStore, Node},
     script_init::*,
     script_voice::{IntroCue, Stimulus},
@@ -702,10 +706,12 @@ impl World for RoomScriptWorld<'_> {
         self.spatial_frame().map(RoomSpatialFrame::candidates)
     }
     fn room_entities(&self) -> Option<&BTreeMap<u32, RoomEntityFacts>> {
-        self.spatial_frame().and_then(RoomSpatialFrame::entity_facts)
+        self.spatial_frame()
+            .and_then(RoomSpatialFrame::entity_facts)
     }
     fn spatial_line_clear(&self, origin: [f64; 3], target: [f64; 3]) -> Option<bool> {
-        self.spatial_frame().and_then(|f| f.line_clear(origin, target))
+        self.spatial_frame()
+            .and_then(|f| f.line_clear(origin, target))
     }
     fn ability_ground_ray(
         &self,

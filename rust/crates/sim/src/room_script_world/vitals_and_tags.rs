@@ -82,14 +82,7 @@ impl RoomScriptWorld<'_> {
         delta: f64,
         impulse: Option<[f64; 3]>,
     ) -> bool {
-        self.ecs_queue_modify_health_with_meta(
-            site,
-            target,
-            delta,
-            impulse,
-            None,
-            HitTags::EMPTY,
-        )
+        self.ecs_queue_modify_health_with_meta(site, target, delta, impulse, None, HitTags::EMPTY)
     }
 
     pub(super) fn ecs_queue_modify_health_with_meta(
@@ -258,7 +251,7 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_emit_contact_effect(
-        &mut self,
+        &self,
         site: Site,
         source: u32,
         _resource: u64,
@@ -268,9 +261,7 @@ impl RoomScriptWorld<'_> {
             return self.npc_emit_contact_effect(site, source, targets);
         }
         if self.is_owner_site(site) {
-            return self
-                .subject_comp()
-                .is_some_and(|s| source == s.entity)
+            return self.subject_comp().is_some_and(|s| source == s.entity)
                 && targets
                     .iter()
                     .all(|&target| self.ecs_authored_position(target).is_some());
@@ -377,7 +368,11 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity {
             return None;
         }
-        Some(self.vitals_comp()?.vitals.temporary_shield_current(identifier))
+        Some(
+            self.vitals_comp()?
+                .vitals
+                .temporary_shield_current(identifier),
+        )
     }
 
     pub(super) fn ecs_drain_temporary_shield(
@@ -637,10 +632,9 @@ impl RoomScriptWorld<'_> {
             return self.npc_scene_filter_policy(site, filter);
         }
         if self.is_owner_site(site) {
-            if let Some(policy) = EntityScriptHost::decode_scene_filter_policy(
-                filter,
-                self.spatial_frame().is_some(),
-            ) {
+            if let Some(policy) =
+                EntityScriptHost::decode_scene_filter_policy(filter, self.spatial_frame().is_some())
+            {
                 return Some(policy);
             }
             let source = self.vitals_comp()?.death_source.as_ref()?;
@@ -685,7 +679,9 @@ impl RoomScriptWorld<'_> {
                 return None;
             }
             if entity == sub.entity {
-                return Some(self.owner_own_filter_flags() | crate::game_combat::DAMAGEABLE_BODY_MASK);
+                return Some(
+                    self.owner_own_filter_flags() | crate::game_combat::DAMAGEABLE_BODY_MASK,
+                );
             }
             return self
                 .owner_input()

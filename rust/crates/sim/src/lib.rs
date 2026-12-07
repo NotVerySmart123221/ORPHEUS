@@ -24,8 +24,8 @@ pub use orpheus_wire::{
     bits, commands, game_link, jam_cipher, jam_codec, jam_framing, jam_handshake,
 };
 
-pub mod ecs;
 pub mod deadeye;
+pub mod ecs;
 pub mod entity_script_host;
 pub mod facing;
 pub mod hero_ability_rules;

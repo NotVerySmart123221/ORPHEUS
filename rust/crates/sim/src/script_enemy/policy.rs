@@ -384,9 +384,8 @@ impl EnemyScripts {
                 if let Some(mut npc) = world
                     .world
                     .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(
-                        world.subject,
-                    )
-                {
+                    world.subject,
+                ) {
                     npc.control_records
                         .witch_staff_sources
                         .shift_remove(&source);
@@ -685,70 +684,77 @@ impl EnemyScripts {
                     };
                     let mut evaluate =
                         |config: &Json| body.evaluate_shot_config(&shot, config, world);
-            if node
-                .field("m_projectileSpeed")
-                .is_some_and(|v| !v.is_null())
-            {
-                let Some(pattern) =
-                    projectile_pattern(&node.fields, forward, &shot, node.pos, &mut evaluate)
-                else {
-                    continue;
-                };
-                let mut projectiles = pattern.launch(binding.body, binding.team, origin, frame);
-                if let Some(transition) = node
-                    .field("m_747ECB51")
-                    .filter(|v| v["$"] == "STU_DB5FDC79")
-                {
-                    let Some(mut projectile) = projectiles.next() else {
-                        continue;
-                    };
-                    projectile.split = projectile_pattern(
-                        &transition["m_volley"],
-                        forward,
-                        &shot,
-                        node.pos,
-                        &mut evaluate,
-                    );
-                    weapons.projectiles.push(projectile);
-                } else {
-                    weapons.projectiles.extend(projectiles);
+                    if node
+                        .field("m_projectileSpeed")
+                        .is_some_and(|v| !v.is_null())
+                    {
+                        let Some(pattern) = projectile_pattern(
+                            &node.fields,
+                            forward,
+                            &shot,
+                            node.pos,
+                            &mut evaluate,
+                        ) else {
+                            continue;
+                        };
+                        let mut projectiles =
+                            pattern.launch(binding.body, binding.team, origin, frame);
+                        if let Some(transition) = node
+                            .field("m_747ECB51")
+                            .filter(|v| v["$"] == "STU_DB5FDC79")
+                        {
+                            let Some(mut projectile) = projectiles.next() else {
+                                continue;
+                            };
+                            projectile.split = projectile_pattern(
+                                &transition["m_volley"],
+                                forward,
+                                &shot,
+                                node.pos,
+                                &mut evaluate,
+                            );
+                            weapons.projectiles.push(projectile);
+                        } else {
+                            weapons.projectiles.extend(projectiles);
+                        }
+                    } else if let Some(direct) = node.field("m_6396149F").filter(|v| !v.is_null()) {
+                        let Some(reach) = node
+                            .field("m_FEC435C6")
+                            .and_then(|v| evaluate(v).ok())
+                            .map(|v| crate::script_expr::to_float(&v))
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                        else {
+                            continue;
+                        };
+                        let Ok(Some(hit)) = HitDefinition::from_authored(direct, &mut evaluate)
+                        else {
+                            continue;
+                        };
+                        let Some(directions) = crate::weapon_spread::authored_ring_directions(
+                            &node.fields,
+                            forward,
+                            &shot,
+                            node.pos,
+                            &mut evaluate,
+                        ) else {
+                            continue;
+                        };
+                        weapons.hitscan.push(EnemyHitscanVolley {
+                            damage_tags: damage_tags(direct, &mut evaluate).collect(),
+                            pellets: directions
+                                .into_iter()
+                                .map(|direction| HitscanShot {
+                                    origin,
+                                    direction,
+                                    reach,
+                                    hit,
+                                })
+                                .collect(),
+                        });
+                    }
                 }
-            } else if let Some(direct) = node.field("m_6396149F").filter(|v| !v.is_null()) {
-                let Some(reach) = node
-                    .field("m_FEC435C6")
-                    .and_then(|v| evaluate(v).ok())
-                    .map(|v| crate::script_expr::to_float(&v))
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                else {
-                    continue;
-                };
-                let Ok(Some(hit)) = HitDefinition::from_authored(direct, &mut evaluate) else {
-                    continue;
-                };
-                let Some(directions) = crate::weapon_spread::authored_ring_directions(
-                    &node.fields,
-                    forward,
-                    &shot,
-                    node.pos,
-                    &mut evaluate,
-                ) else {
-                    continue;
-                };
-                    weapons.hitscan.push(EnemyHitscanVolley {
-                        damage_tags: damage_tags(direct, &mut evaluate).collect(),
-                        pellets: directions
-                            .into_iter()
-                            .map(|direction| HitscanShot {
-                                origin,
-                                direction,
-                                reach,
-                                hit,
-                            })
-                            .collect(),
-                    });
-                }
-            }
-        });
+            },
+        );
         weapons
     }
 
@@ -1403,63 +1409,61 @@ impl EnemyScripts {
             initial.clone(),
             Variables::new(),
         );
-        let body = {
-            let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
-            Component::start_with_public_schema(
+        use crate::room_script_world::{RoomScriptWorld, components::*};
+        let startup: Result<(Component, Component), String> = (|| {
+            let mut host = RoomScriptWorld::new(&mut ecs, subject);
+            let body = Component::start_with_public_schema(
                 Arc::clone(&graphs),
                 binding.body,
                 initial.clone(),
                 roots,
                 frame,
-                &mut world,
+                &mut host,
                 MAX_INIT_WORK,
             )
-            .map_err(|error| error.to_string())?
-        };
-        let snapshot = body.snapshot().ok_or("enemy body startup halted")?;
-        if !snapshot.initialization_complete() {
-            return Err(format!("enemy body startup: {:?}", snapshot.diagnostics));
-        }
-        if let Some(mut npc) = ecs.get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(subject) {
-            npc.body_variables = snapshot.variables.clone();
-        }
-        let controller = {
-            let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
-            Component::start_with_public_schema(
+            .map_err(|e| e.to_string())?;
+            let snap = body.snapshot().ok_or("enemy body startup halted")?;
+            if !snap.initialization_complete() {
+                return Err(format!("enemy body startup: {:?}", snap.diagnostics));
+            }
+            if let Some(mut npc) = ecs.get_mut::<ScriptNpcPairComponent>(subject) {
+                npc.body_variables = snap.variables.clone();
+            }
+            let mut host = RoomScriptWorld::new(&mut ecs, subject);
+            let controller = Component::start_with_public_schema(
                 Arc::clone(&graphs),
                 binding.controller,
                 Variables::new(),
-                script_init::body_roots(control).map_err(|error| error.to_string())?,
+                script_init::body_roots(control).map_err(|e| e.to_string())?,
                 frame,
-                &mut world,
+                &mut host,
                 MAX_INIT_WORK,
             )
-            .map_err(|error| error.to_string())?
-        };
-        let snapshot = controller
-            .snapshot()
-            .ok_or("enemy controller startup halted")?;
-        if !snapshot.initialization_complete() {
-            return Err(format!(
-                "enemy controller startup: {:?}",
-                snapshot.diagnostics
-            ));
-        }
-        if let Some(mut v) = ecs.get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(subject) {
+            .map_err(|e| e.to_string())?;
+            let snap = controller
+                .snapshot()
+                .ok_or("enemy controller startup halted")?;
+            if !snap.initialization_complete() {
+                return Err(format!("enemy controller startup: {:?}", snap.diagnostics));
+            }
+            Ok((body, controller))
+        })();
+        if let Some(mut v) = ecs.get_mut::<ScriptVitalsComponent>(subject) {
             *vitals = std::mem::replace(&mut v.vitals, Vitals::empty());
         }
+        let (body, controller) = startup?;
         let target_tag_effects = ecs
-            .get_mut::<crate::room_script_world::components::ScriptTagsAndModsComponent>(subject)
+            .get_mut::<ScriptTagsAndModsComponent>(subject)
             .map(|mut t| std::mem::take(&mut t.target_tag_effects))
             .unwrap_or_default();
         let (control_records, behavior_records, messages, retirement_requested) = ecs
-            .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(subject)
-            .map(|mut npc| {
+            .get_mut::<ScriptNpcPairComponent>(subject)
+            .map(|mut n| {
                 (
-                    std::mem::take(&mut npc.control_records),
-                    std::mem::take(&mut npc.behavior_records),
-                    std::mem::take(&mut npc.messages),
-                    npc.retirement_requested,
+                    std::mem::take(&mut n.control_records),
+                    std::mem::take(&mut n.behavior_records),
+                    std::mem::take(&mut n.messages),
+                    n.retirement_requested,
                 )
             })
             .unwrap_or_default();

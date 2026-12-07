@@ -560,8 +560,9 @@ impl RoomSimulation {
             if updated_owner {
                 if let Some(mut sub) = self
                     .world
-                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(entity)
-                {
+                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(
+                    entity,
+                ) {
                     sub.owner = new_owner;
                 }
             }
@@ -583,8 +584,9 @@ impl RoomSimulation {
             if updated_owner {
                 if let Some(mut sub) = self
                     .world
-                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(entity)
-                {
+                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(
+                    entity,
+                ) {
                     sub.owner = new_owner;
                 }
             }
@@ -1118,9 +1120,11 @@ impl RoomSimulation {
                         env.frame = tick;
                         env.spatial_frame = frame.clone();
                     }
-                    if let Some(mut pose) = self
-                        .world
-                        .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(entity)
+                    if let Some(mut pose) =
+                        self.world
+                            .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(
+                                entity,
+                            )
                     {
                         pose.position = pet_pos;
                     }
@@ -1191,8 +1195,8 @@ impl RoomSimulation {
             if let Some(mut component) = component_opt.take() {
                 if let Some(mut env) = self
                     .world
-                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
-                {
+                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>(
+                ) {
                     env.frame = tick;
                     env.spatial_frame = frame.clone();
                 }
