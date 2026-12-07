@@ -622,11 +622,15 @@ impl Evaluator {
             }
             "STU_2B2E2F6D" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
-                if !native_fields(config, &["m_81A364DE", "m_7BDB02D1"])
-                    || child(config, "m_7BDB02D1").as_u64() != Some(0)
-                {
+                if !native_fields(config, &["m_81A364DE", "m_7BDB02D1"]) {
                     return Err(unsupported());
                 }
+                let relation = match child(config, "m_7BDB02D1").as_u64() {
+                    Some(0) => EntityRelation::CreatorBody,
+                    Some(1) => EntityRelation::ScriptReferenceEntity,
+                    Some(2) => EntityRelation::ScriptOriginalSourceEntity,
+                    _ => return Err(unsupported()),
+                };
                 let Value::Entity(entity) =
                     self.config(child(config, "m_81A364DE"), context, nested)?
                 else {
@@ -638,11 +642,19 @@ impl Evaluator {
                 if !valid_entity(entity) {
                     return Err(unsupported());
                 }
-                let creator = context
-                    .related_entity(EntityRelation::CreatorBody, entity)
-                    .filter(|&creator| creator == 0 || (valid_entity(creator) && creator != entity))
+                let related = context
+                    .related_entity(relation, entity)
+                    .filter(|&linked| {
+                        linked == 0
+                            || (valid_entity(linked)
+                                && (matches!(
+                                    relation,
+                                    EntityRelation::ScriptReferenceEntity
+                                        | EntityRelation::ScriptOriginalSourceEntity
+                                ) || linked != entity))
+                    })
                     .ok_or_else(unsupported)?;
-                Value::Entity(creator)
+                Value::Entity(related)
             }
             "STU_967463AB" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());

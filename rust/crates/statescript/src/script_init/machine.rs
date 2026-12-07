@@ -1,7 +1,7 @@
 //! Internal StateScript machine storage, queues, stacks, and variable links.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -357,6 +357,7 @@ pub(super) struct Machine {
     pub(super) queues: Timeline<Event>,
     pub(super) watchers: BTreeMap<VarKey, Vec<StateKey>>,
     pub(super) state_watches: BTreeMap<StateKey, Vec<VarKey>>,
+    pub(super) priority_watches: BTreeSet<(VarKey, StateKey)>,
     pub(super) foreign_watchers: BTreeMap<(u32, u32), Vec<StateKey>>,
     pub(super) state_foreign_watches: BTreeMap<StateKey, Vec<(u32, u32)>>,
     pub(super) ticking: BTreeMap<u16, IndexMap<u16, u64>>,
@@ -408,6 +409,7 @@ impl Clone for Machine {
             queues: self.queues.clone(),
             watchers: self.watchers.clone(),
             state_watches: self.state_watches.clone(),
+            priority_watches: self.priority_watches.clone(),
             foreign_watchers: self.foreign_watchers.clone(),
             state_foreign_watches: self.state_foreign_watches.clone(),
             ticking: self.ticking.clone(),
@@ -506,6 +508,7 @@ impl Machine {
             registered: IndexMap::new(),
             watchers: BTreeMap::new(),
             state_watches: BTreeMap::new(),
+            priority_watches: BTreeSet::new(),
             foreign_watchers: BTreeMap::new(),
             state_foreign_watches: BTreeMap::new(),
             ticking: BTreeMap::new(),

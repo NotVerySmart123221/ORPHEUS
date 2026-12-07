@@ -114,6 +114,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             world: self.world,
             site,
             reads: Vec::new(),
+            priority_reads: Vec::new(),
             foreign_reads: Vec::new(),
             parameters: self.parameters.as_deref(),
             cycle_candidate: None,
@@ -131,6 +132,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         };
         let result = evaluate(&mut context);
         let reads = context.reads;
+        let priority_reads = context.priority_reads;
         let foreign_reads = context.foreign_reads;
         let tolerated_configs = context.tolerated_configs;
         let needs_ticks = context.read_native || context.read_clock;
@@ -153,6 +155,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }) {
             for key in reads {
                 self.watch(key, watcher);
+            }
+            for key in priority_reads {
+                self.machine.priority_watches.insert((key, watcher));
             }
             for key in foreign_reads {
                 let watchers = self.machine.foreign_watchers.entry(key).or_default();
@@ -291,6 +296,24 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         old: &Value,
         source: Option<StateKey>,
     ) -> Result<(), InitFault> {
+        self.notify_variable(key, old, source, false)
+    }
+
+    pub(in crate::script_init) fn notify_priority_change(
+        &mut self,
+        key: VarKey,
+        old: &Value,
+    ) -> Result<(), InitFault> {
+        self.notify_variable(key, old, None, true)
+    }
+
+    fn notify_variable(
+        &mut self,
+        key: VarKey,
+        old: &Value,
+        source: Option<StateKey>,
+        priority_changed: bool,
+    ) -> Result<(), InitFault> {
         let changed = !same(old, &self.machine.value(key, None));
         let watchers = self.machine.watchers.get(&key).cloned().unwrap_or_default();
         for watcher in watchers {
@@ -313,7 +336,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         continue;
                     }
                 }
-            } else if !changed {
+            } else if !changed
+                && !(priority_changed && self.machine.priority_watches.contains(&(key, watcher)))
+            {
                 continue;
             }
             self.state_mut(watcher)
