@@ -1,7 +1,7 @@
 //! Pose, kinematics, velocity, scripted motion, recall, and aim-lock operations
-//! for [`super::ecs_host::EcsScriptWorld`].
+//! for [`super::ecs_host::RoomScriptWorld`].
 
-use super::ecs_host::EcsScriptWorld;
+use super::RoomScriptWorld;
 use crate::{
     entity_script_host::EntityScriptHost,
     game_combat::eye_height,
@@ -13,7 +13,7 @@ use crate::{
     world::GAME_MODE_ENTITY,
 };
 
-impl EcsScriptWorld<'_> {
+impl RoomScriptWorld<'_> {
     pub(super) fn ecs_edit_velocity(
         &mut self,
         site: Site,
@@ -21,6 +21,9 @@ impl EcsScriptWorld<'_> {
         value: Value,
         cap: bool,
     ) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_edit_velocity(site, frame, value, cap);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -54,6 +57,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_cap_horizontal_velocity(&mut self, site: Site, frame: u32, cap: f64) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_cap_horizontal_velocity(site, frame, cap);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_cap_horizontal_velocity(site, frame, cap);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -89,6 +98,9 @@ impl EcsScriptWorld<'_> {
         vertical: f64,
         delta: [f64; 3],
     ) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_apply_velocity_impulse(site, frame, vertical, delta);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -116,6 +128,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_admits_velocity_ops(&self, site: Site) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_admits_velocity_ops(site);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -133,6 +148,12 @@ impl EcsScriptWorld<'_> {
         frame: u32,
         ops: &[VelocityOp],
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_apply_velocity_ops(site, frame, ops);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_apply_velocity_ops(site, frame, ops);
+        }
         if !self.ecs_admits_velocity_ops(site) {
             return false;
         }
@@ -153,6 +174,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_queue_blink(&mut self, site: Site, frame: u32, distance: f64) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_queue_blink(site, frame, distance);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -208,6 +232,12 @@ impl EcsScriptWorld<'_> {
         frame: u32,
         motion: ScriptedMotion,
     ) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_queue_scripted_motion(site, frame, motion);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_queue_scripted_motion(site, frame, motion);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity || !crate::script_expr::valid_entity(site.entity) {
             return None;
@@ -294,6 +324,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_set_cinematic_aim_lock(&mut self, site: Site, active: bool) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_set_cinematic_aim_lock(site, active);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -319,6 +352,9 @@ impl EcsScriptWorld<'_> {
         site: Site,
         degrees: Option<[f64; 2]>,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_set_captured_aim_lock(site, degrees);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -385,20 +421,38 @@ impl EcsScriptWorld<'_> {
         record: AiFacing,
         active: bool,
     ) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_set_facing_claim(site, record, active);
+        }
         let sub = self.subject_comp()?;
-        if site.entity != sub.entity {
+        if site.entity != sub.entity || !crate::script_expr::valid_entity(sub.entity) {
             return None;
         }
-        let outbox = self.motion_outbox_mut()?;
         if active {
+            if record.target != sub.entity
+                || self
+                    .vitals_comp()
+                    .is_some_and(|v| v.vitals.death().is_some())
+                || crate::facing::angles(record.direction).is_none()
+            {
+                return Some(false);
+            }
+            let outbox = self.motion_outbox_mut()?;
             outbox.facing_claims.insert(site, record);
         } else {
+            let outbox = self.motion_outbox_mut()?;
             outbox.facing_claims.shift_remove(&site);
         }
         Some(true)
     }
 
     pub(super) fn ecs_entity_velocity(&self, entity: u32) -> VelocityQuery {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_velocity(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_entity_velocity(entity);
+        }
         if let Some(sub) = self.subject_comp() {
             if entity == sub.entity {
                 if let Some(pose) = self.pose() {
@@ -415,12 +469,24 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_body_angle(&self, entity: u32, axis: BodyAngle) -> AngleQuery {
+        if self.npc_pair().is_some() {
+            return self.npc_body_angle(entity, axis);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_body_angle(entity, axis);
+        }
         self.ecs_forward(entity).map_or(AngleQuery::Unbound, |fwd| {
             EntityScriptHost::forward_body_angle(fwd, axis)
         })
     }
 
     pub(super) fn ecs_entity_exists(&self, entity: u32) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_exists(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_entity_exists(entity);
+        }
         if self.gate().is_some() || self.encounter().is_some() {
             return None;
         }
@@ -442,10 +508,20 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_known_position(&self, entity: u32) -> Option<[f64; 3]> {
+        if self.npc_pair().is_some() {
+            return self.npc_known_position(entity);
+        }
         if let Some(sub) = self.subject_comp() {
-            if entity == sub.entity {
+            if entity == sub.entity
+                || self
+                    .tags_mods()
+                    .is_some_and(|t| t.spawned_possessables.contains_key(&entity))
+            {
                 return self.pose().map(|p| p.position);
             }
+        }
+        if let Some((pos, _)) = self.tags_mods().and_then(|t| t.pet_positions.get(&entity)) {
+            return Some(*pos);
         }
         let frame = self.spatial_frame()?;
         frame
@@ -458,10 +534,27 @@ impl EcsScriptWorld<'_> {
         if let Some(enc) = self.encounter() {
             return enc.anchors.position(entity);
         }
-        self.ecs_known_position(entity)
+        if let Some(pos) = self.ecs_known_position(entity) {
+            return Some(pos);
+        }
+        if let Some(owner) = self.owner_input() {
+            if let Some(source) = owner.sighting_source.filter(|s| s.entity == entity) {
+                return Some(source.position);
+            }
+            if let Some(subject) = owner.deadeye_scene.view_subjects.get(&entity) {
+                return Some(subject.position);
+            }
+        }
+        None
     }
 
     pub(super) fn ecs_forward(&self, entity: u32) -> Option<[f64; 3]> {
+        if self.npc_pair().is_some() {
+            return self.npc_forward(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_forward(entity);
+        }
         if let Some(enc) = self.encounter() {
             return enc.anchors.forward(entity);
         }
@@ -498,6 +591,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_authored_position(&self, entity: u32) -> Option<[f64; 3]> {
+        if self.npc_pair().is_some() {
+            return self.npc_authored_position(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_authored_position(entity);
+        }
         self.ecs_known_position(entity).or_else(|| {
             let pose = self.pose()?;
             self.spatial_frame()
@@ -507,10 +606,22 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_authored_forward(&self, entity: u32) -> Option<[f64; 3]> {
+        if self.npc_pair().is_some() {
+            return self.npc_authored_forward(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_authored_forward(entity);
+        }
         self.ecs_forward(entity)
     }
 
     pub(super) fn ecs_body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
+        if self.npc_pair().is_some() {
+            return self.npc_body_eye_position(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_body_eye_position(entity);
+        }
         if let Some(sub) = self.subject_comp() {
             if entity == sub.entity {
                 let pose = self.pose()?;
@@ -526,15 +637,25 @@ impl EcsScriptWorld<'_> {
 
     pub(super) fn ecs_body_hardpoint_position(&self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
         let sub = self.subject_comp()?;
-        if entity != sub.entity {
+        if entity != sub.entity
+            || self
+                .vitals_comp()
+                .is_some_and(|v| v.vitals.death().is_some())
+        {
             return None;
         }
         let pose = self.pose()?;
-        let local = pose
+        let Some(model) = pose
             .model_hardpoints
-            .as_deref()?
-            .reference_position(hardpoint)?;
-        crate::script_expr::body_space_point(pose.position, Some(pose.forward), local)
+            .as_deref()
+            .filter(|model| model.has_reference_positions())
+        else {
+            return self.ecs_body_eye_position(entity);
+        };
+        let local = model.reference_position(hardpoint)?;
+        let position = pose.position;
+        let forward = self.ecs_forward(entity);
+        crate::script_expr::body_space_point(position, forward, local)
     }
 
     pub(super) fn ecs_body_bone_point(
@@ -543,6 +664,12 @@ impl EcsScriptWorld<'_> {
         bone: u64,
         local: [f64; 3],
     ) -> Option<[f64; 3]> {
+        if self.npc_pair().is_some() {
+            return self.npc_body_bone_point(entity, bone, local);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_body_bone_point(entity, bone, local);
+        }
         if let Some(frame) = self.spatial_frame() {
             if frame.is_retired(entity) {
                 return None;
@@ -570,6 +697,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_movement_sample(&self, site: Site) -> Option<MovementSample> {
+        if self.npc_pair().is_some() {
+            return self.npc_movement_sample(site);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_movement_sample(site);
+        }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity)
             .then(|| self.pose().and_then(|p| p.movement_sample))
@@ -582,6 +715,9 @@ impl EcsScriptWorld<'_> {
         target: u32,
         override_value: &Value,
     ) -> Option<f64> {
+        if self.owner_input().is_some() {
+            return self.owner_body_scale(site, target, override_value);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;

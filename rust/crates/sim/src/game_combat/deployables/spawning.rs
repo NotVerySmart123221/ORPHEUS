@@ -1125,7 +1125,7 @@ impl RoomSimulation {
                         pose.position = pet_pos;
                     }
                     let mut host =
-                        crate::room_script_world::EcsScriptWorld::new(&mut self.world, entity);
+                        crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
                     if component.advance_unposed(tick, false, &mut host).is_ok() {
                         if let Some(shots) = component.take_reported_shots() {
                             if !shots.is_empty() {
@@ -1197,7 +1197,7 @@ impl RoomSimulation {
                     env.spatial_frame = frame.clone();
                 }
                 let mut host =
-                    crate::room_script_world::EcsScriptWorld::new(&mut self.world, entity);
+                    crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
                 if component.advance_unposed(tick, false, &mut host).is_ok() {
                     if let Some(shots) = component.take_reported_shots() {
                         if !shots.is_empty() {

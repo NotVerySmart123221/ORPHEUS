@@ -23,18 +23,18 @@ use crate::{
     mover_settings::{MoverCatalog, MoverSettings},
     npc_catalog::NpcCatalog,
     pve_encounter::{
-        messages::{DefenderMessage, DefenderSighting, SightingSource},
+        messages::{DefenderSighting, SightingSource},
         voice::VoiceRequest,
     },
     scene_assets::{JunkensteinGate, SpawnAnchors},
     script_codecs::CodecTable,
-    script_enemy::{EnemyDamage, EnemyTarget, LocalHealthChange, SceneMessage},
+    script_enemy::SceneMessage,
     script_graph::{GraphStore, ModelHardpoints},
     script_init::{
         AiControlOverride, AiFacing, AiWeaponOverride, BeamContact, CombatModEntry, DeflectState,
         MovementSample, PlayScript, ScriptedMotion, Site, SurfaceTargetMode, TargetTagEffects,
     },
-    script_player::DeadeyeScene,
+    deadeye::DeadeyeScene,
     script_wire::Variables,
     static_ray::Vec3,
     vitals::Vitals,
@@ -60,7 +60,6 @@ pub(crate) struct ScriptEnvResource {
     pub(crate) mode_voice_set: Option<u64>,
     pub(crate) mode_variables: Arc<Variables>,
     pub(crate) retired_entities: Arc<BTreeSet<u32>>,
-    pub(crate) room_boss_pause: bool,
     pub(crate) unpossess_messages: Arc<BTreeSet<u64>>,
     pub(crate) frame: u32,
     pub(crate) now_secs: f64,
@@ -79,7 +78,6 @@ impl ScriptEnvResource {
             mode_voice_set: None,
             mode_variables: Arc::default(),
             retired_entities: Arc::default(),
-            room_boss_pause: false,
             unpossess_messages: Arc::default(),
             frame: 0,
             now_secs: 0.0,
@@ -178,12 +176,11 @@ impl Default for ScriptPoseComponent {
     }
 }
 
-/// Authoritative vitals, death source facts, and local health change log.
+/// Authoritative vitals and death source facts.
 #[derive(Component, Clone)]
 pub(crate) struct ScriptVitalsComponent {
     pub(crate) vitals: Vitals,
     pub(crate) death_source: Option<DeathSourceFacts>,
-    pub(crate) local_health_changes: Vec<LocalHealthChange>,
 }
 
 /// Target tags, combat modifiers, deflect state, display names, auras, and pet/swap state.
@@ -224,23 +221,15 @@ pub(crate) struct ScriptOwnerInputComponent {
     pub(crate) has_deadeye: bool,
 }
 
-/// AI overrides, beam contacts, witch-staff tracking, and NPC script event outboxes.
+/// AI overrides, beam contacts, and pending self play-script queue.
 #[derive(Component, Clone, Default)]
 pub(crate) struct ScriptAiControlComponent {
     pub(crate) ai_control_overrides: BTreeMap<(u16, u16), AiControlOverride>,
     pub(crate) ai_weapon_overrides: BTreeMap<(u16, u16), AiWeaponOverride>,
     pub(crate) ai_facing: BTreeMap<(u16, u16), AiFacing>,
     pub(crate) summoner_rays: [BeamContact; 2],
-    pub(crate) witch_staff_sources: BTreeMap<u32, f64>,
-    pub(crate) witch_staff_targets: Vec<u32>,
-    pub(crate) roster: Option<Arc<[EnemyTarget]>>,
     pub(crate) objective_route_active: Option<bool>,
     pub(crate) retirement_requested: bool,
-    pub(crate) scripted_damage: Vec<EnemyDamage>,
-    pub(crate) scene_messages: Vec<SceneMessage>,
-    pub(crate) voice_requests: Vec<VoiceRequest>,
-    pub(crate) defender_messages: Vec<DefenderMessage>,
-    pub(crate) boss_intro_starts: Vec<Variables>,
     pub(crate) body_display_names: BTreeMap<u32, String>,
     pub(crate) pending_self_play_scripts: Vec<(Site, PlayScript)>,
 }
@@ -286,4 +275,22 @@ pub(crate) struct ScriptEncounterComponent {
     pub(crate) result_action: Option<Site>,
     pub(crate) screens_complete: bool,
     pub(crate) spawner: Option<DirectorEnemySpawner>,
+}
+
+/// Dual-entity NPC (body + controller) script state attached to encounter NPCs.
+#[derive(Component, Clone)]
+pub(crate) struct ScriptNpcPairComponent {
+    pub(crate) controller_definition: u64,
+    pub(crate) skin: Option<u64>,
+    pub(crate) gate: Option<crate::script_enemy::EnemyGate>,
+    pub(crate) roster: Option<Arc<Vec<crate::script_enemy::EnemyTarget>>>,
+    pub(crate) spawn_anchors: Option<Arc<SpawnAnchors>>,
+    pub(crate) game_params: Option<Arc<crate::game_params::GameParamsCatalog>>,
+    pub(crate) body_variables: Variables,
+    pub(crate) controller_variables: Variables,
+    pub(crate) control_records: crate::script_enemy::AiControlRecords,
+    pub(crate) behavior_records:
+        IndexMap<(u32, u16, u16), crate::script_init::AiBehaviorRequest>,
+    pub(crate) messages: VecDeque<crate::script_enemy::PairDelivery>,
+    pub(crate) retirement_requested: bool,
 }

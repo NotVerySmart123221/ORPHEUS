@@ -186,8 +186,8 @@ impl PlayerBodyRuntime {
         };
         let active = active
             && (!binding.admits_regular_room()
-                || binding.activity_allows(self.world.room_activity));
-        let enabled = Value::Bool(active && self.world.vitals.death().is_none());
+                || binding.activity_allows(self.env().room_activity));
+        let enabled = Value::Bool(active && self.vitals_comp().vitals.death().is_none());
         let variable = Variable {
             scope: Scope::Entity,
             id: binding.admission,
@@ -199,13 +199,11 @@ impl PlayerBodyRuntime {
                 .set_entity_variable(
                     binding.admission,
                     enabled,
-                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                    &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
                 )
                 .map_err(unsupported)?;
             self.component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                    &mut self.world,
-                ))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
                 .map_err(unsupported)?;
         }
         Ok(())
@@ -217,8 +215,8 @@ impl PlayerBodyRuntime {
         };
         // Old detached callers bootstrap charge even without room activity.
         // A known room phase takes precedence for live damage credit.
-        if damage.source != self.world.entity
-            || self.world.vitals.death().is_some()
+        if damage.source != self.subject_comp().entity
+            || self.vitals_comp().vitals.death().is_some()
             || !damage.amount.is_finite()
             || damage.amount <= 0.0
         {
@@ -226,7 +224,7 @@ impl PlayerBodyRuntime {
         }
         let snapshot = self.component.snapshot();
         let charge_instance = snapshot.and_then(|snapshot| binding.receiving_instance(snapshot));
-        let charge_inhibited = !binding.activity_allows(self.world.room_activity)
+        let charge_inhibited = !binding.activity_allows(self.env().room_activity)
             || binding.inhibited_by.is_some_and(|(graph, state)| {
                 snapshot.is_some_and(|snapshot| {
                     snapshot.instances.values().any(|instance| {
@@ -287,9 +285,7 @@ impl PlayerBodyRuntime {
             )
             .map_err(unsupported)?;
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported)
     }
 
@@ -305,9 +301,9 @@ impl PlayerBodyRuntime {
         let Some(heal_message) = binding.heal_message else {
             return Ok(());
         };
-        if !binding.activity_allows(self.world.room_activity)
-            || source != self.world.entity
-            || self.world.vitals.death().is_some()
+        if !binding.activity_allows(self.env().room_activity)
+            || source != self.subject_comp().entity
+            || self.vitals_comp().vitals.death().is_some()
             || !amount.is_finite()
             || amount <= 0.0
         {
@@ -333,9 +329,7 @@ impl PlayerBodyRuntime {
             .map_err(unsupported)?;
         if queued > 0 {
             self.component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                    &mut self.world,
-                ))
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
                 .map_err(unsupported)?;
         }
         Ok(())
@@ -398,16 +392,14 @@ impl PlayerBodyRuntime {
             .set_entity_variable(
                 COMMON_ULT_CHARGE_VAR,
                 Value::Float(next),
-                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
             )
             .map_err(unsupported)?;
         let _ = self
             .component
             .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported)
     }
 
@@ -431,16 +423,14 @@ impl PlayerBodyRuntime {
             .set_entity_variable(
                 COMMON_ULT_CHARGE_VAR,
                 Value::Float(cap * frac),
-                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
             )
             .map_err(unsupported)?;
         let _ = self
             .component
             .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported)
     }
 }
@@ -462,9 +452,9 @@ mod tests {
 
         let (factory, spawn) = fixture_body_factory();
         let mut runtime = factory.start(spawn).unwrap();
-        runtime.world.mode = PRACTICE_RANGE_MODE;
-        runtime.world.body_filter = 1 << 23;
-        let world = &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world);
+        runtime.env_mut().mode = PRACTICE_RANGE_MODE;
+        runtime.subject_comp_mut().body_filter = 1 << 23;
+        let world = &mut crate::room_script_world::RoomScriptWorld::new(&mut runtime.ecs, runtime.subject);
         let site = Site {
             entity: spawn.entity,
             instance: 2,

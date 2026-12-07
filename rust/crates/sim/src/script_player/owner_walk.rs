@@ -7,7 +7,7 @@ use super::PlayerBodyRuntime;
 
 impl PlayerBodyRuntime {
     pub(super) fn live_move(&self) -> Option<(MoveToKey, [f64; 3], f64)> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
         let mut requests =

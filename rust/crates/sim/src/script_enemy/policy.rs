@@ -105,35 +105,74 @@ impl EnemyScripts {
             .character_collision(settings)
     }
 
+    pub(super) fn with_npc_ecs_world<T>(
+        &mut self,
+        binding: &EnemyBinding,
+        vitals: &mut Vitals,
+        body_variables: Variables,
+        controller_variables: Variables,
+        run: impl FnOnce(
+            &mut Component,
+            &mut Component,
+            &mut crate::room_script_world::RoomScriptWorld<'_>,
+        ) -> T,
+    ) -> T {
+        use crate::room_script_world::components::*;
+        let (mut ecs, subject) = build_npc_ecs_world(
+            Arc::clone(&self.graphs),
+            binding,
+            std::mem::replace(vitals, Vitals::empty()),
+            std::mem::take(&mut self.target_tag_effects),
+            std::mem::take(&mut self.control_records),
+            std::mem::take(&mut self.behavior_records),
+            std::mem::take(&mut self.messages),
+            self.retirement_requested,
+            body_variables,
+            controller_variables,
+        );
+        let outcome = {
+            let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
+            run(&mut self.body, &mut self.controller, &mut world)
+        };
+        if let Some(mut v) = ecs.get_mut::<ScriptVitalsComponent>(subject) {
+            *vitals = std::mem::replace(&mut v.vitals, Vitals::empty());
+        }
+        if let Some(mut t) = ecs.get_mut::<ScriptTagsAndModsComponent>(subject) {
+            self.target_tag_effects = std::mem::take(&mut t.target_tag_effects);
+        }
+        if let Some(mut npc) = ecs.get_mut::<ScriptNpcPairComponent>(subject) {
+            self.control_records = std::mem::take(&mut npc.control_records);
+            self.behavior_records = std::mem::take(&mut npc.behavior_records);
+            self.messages = std::mem::take(&mut npc.messages);
+            self.retirement_requested = npc.retirement_requested;
+        }
+        outcome
+    }
+
     fn refresh_movement_modifiers(
         &mut self,
-        graphs: &GraphStore,
+        _graphs: &GraphStore,
         binding: &EnemyBinding,
         vitals: &mut Vitals,
         frame: u32,
     ) -> Result<(), String> {
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut self.retirement_requested,
-            messages: &mut self.messages,
-            target_tag_effects: &mut self.target_tag_effects,
-            behavior_records: &mut self.behavior_records,
-            control_records: &mut self.control_records,
+        let ctrl_vars = self
+            .controller
+            .snapshot()
+            .ok_or("enemy controller halted")?
+            .variables
+            .clone();
+        let modifiers = self.with_npc_ecs_world(
             binding,
-            graphs,
             vitals,
-            body_variables: &empty,
-            controller_variables: &self
-                .controller
-                .snapshot()
-                .ok_or("enemy controller halted")?
-                .variables,
-        });
-        let modifiers = self
-            .body
-            .movement_modifiers(&mut world)
-            .map_err(|error| error.to_string())?
-            .ok_or("enemy movement modifier projection is unsupported")?;
+            Variables::new(),
+            ctrl_vars,
+            |body, _controller, world| {
+                body.movement_modifiers(world)
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "enemy movement modifier projection is unsupported".to_string())
+            },
+        )?;
         self.movement_modifiers.track(frame, &modifiers);
         Ok(())
     }
@@ -143,49 +182,36 @@ impl EnemyScripts {
         binding: &EnemyBinding,
         vitals: &mut Vitals,
     ) -> Result<(), String> {
-        let empty = Variables::new();
-        {
-            let other = &self
-                .controller
-                .snapshot()
-                .ok_or("controller teardown halted")?
-                .variables;
-            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-                retirement_requested: &mut self.retirement_requested,
-                messages: &mut self.messages,
-                target_tag_effects: &mut self.target_tag_effects,
-                behavior_records: &mut self.behavior_records,
-                control_records: &mut self.control_records,
-                binding,
-                graphs,
-                vitals: &mut *vitals,
-                body_variables: &empty,
-                controller_variables: other,
-            });
-            self.body
-                .teardown(&mut world)
-                .map_err(|error| error.to_string())?;
-        }
-        let other = &self
+        let ctrl_vars = self
+            .controller
+            .snapshot()
+            .ok_or("controller teardown halted")?
+            .variables
+            .clone();
+        self.with_npc_ecs_world(
+            binding,
+            vitals,
+            Variables::new(),
+            ctrl_vars,
+            |body, _controller, world| body.teardown(world).map_err(|error| error.to_string()),
+        )?;
+        let body_vars = self
             .body
             .snapshot()
             .ok_or("body teardown halted")?
-            .variables;
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut self.retirement_requested,
-            messages: &mut self.messages,
-            target_tag_effects: &mut self.target_tag_effects,
-            behavior_records: &mut self.behavior_records,
-            control_records: &mut self.control_records,
+            .variables
+            .clone();
+        self.with_npc_ecs_world(
             binding,
-            graphs,
-            vitals: &mut *vitals,
-            body_variables: other,
-            controller_variables: &empty,
-        });
-        self.controller
-            .teardown(&mut world)
-            .map_err(|error| error.to_string())?;
+            vitals,
+            body_vars,
+            Variables::new(),
+            |_body, controller, world| {
+                controller
+                    .teardown(world)
+                    .map_err(|error| error.to_string())
+            },
+        )?;
         self.deliver_messages(graphs, binding, vitals)
     }
     pub fn take_scene_messages(&mut self) -> Vec<SceneMessage> {
@@ -355,9 +381,13 @@ impl EnemyScripts {
         self.with_body_world(graphs, binding, vitals, |body, world| {
             if let Some((source, instance)) = detach {
                 body.detach_witch_staff(instance, world)?;
-                if let crate::room_script_world::RoomScriptWorld::Enemy(enemy) = world {
-                    enemy
-                        .control_records
+                if let Some(mut npc) = world
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(
+                        world.subject,
+                    )
+                {
+                    npc.control_records
                         .witch_staff_sources
                         .shift_remove(&source);
                 }
@@ -397,24 +427,19 @@ impl EnemyScripts {
             &mut crate::room_script_world::RoomScriptWorld<'_>,
         ) -> Result<T, InitFault>,
     ) -> Result<T, String> {
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut self.retirement_requested,
-            messages: &mut self.messages,
-            target_tag_effects: &mut self.target_tag_effects,
-            behavior_records: &mut self.behavior_records,
-            control_records: &mut self.control_records,
+        let ctrl_vars = self
+            .controller
+            .snapshot()
+            .ok_or("enemy controller halted")?
+            .variables
+            .clone();
+        let instance = self.with_npc_ecs_world(
             binding,
-            graphs,
             vitals,
-            body_variables: &empty,
-            controller_variables: &self
-                .controller
-                .snapshot()
-                .ok_or("enemy controller halted")?
-                .variables,
-        });
-        let instance = run(&mut self.body, &mut world).map_err(|error| error.to_string())?;
+            Variables::new(),
+            ctrl_vars,
+            |body, _controller, world| run(body, world).map_err(|error| error.to_string()),
+        )?;
         let body = self.body.snapshot().ok_or("enemy body halted")?;
         if !body.initialization_complete() {
             return Err(format!("enemy body: {:?}", body.diagnostics));
@@ -621,7 +646,7 @@ impl EnemyScripts {
 
     pub fn take_weapon_shots(
         &mut self,
-        graphs: &GraphStore,
+        _graphs: &GraphStore,
         binding: &EnemyBinding,
         vitals: &mut Vitals,
         frame: u32,
@@ -634,22 +659,9 @@ impl EnemyScripts {
         if shots.is_empty() || vitals.death().is_some() {
             return weapons;
         }
-        let Some(controller) = self.controller.snapshot() else {
+        let Some(controller_vars) = self.controller.snapshot().map(|s| s.variables.clone()) else {
             return weapons;
         };
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut self.retirement_requested,
-            messages: &mut self.messages,
-            target_tag_effects: &mut self.target_tag_effects,
-            behavior_records: &mut self.behavior_records,
-            control_records: &mut self.control_records,
-            binding,
-            graphs,
-            vitals,
-            body_variables: &empty,
-            controller_variables: &controller.variables,
-        });
         let [x, y, z] = binding.pose.position;
         let origin = [
             x,
@@ -661,12 +673,18 @@ impl EnemyScripts {
             pitch: binding.pose.pitch,
             ..Command::default()
         });
-        for shot in shots {
-            let Some(node) = self.body.shot_node(&shot) else {
-                continue;
-            };
-            let mut evaluate =
-                |config: &Json| self.body.evaluate_shot_config(&shot, config, &mut world);
+        self.with_npc_ecs_world(
+            binding,
+            vitals,
+            Variables::new(),
+            controller_vars,
+            |body, _controller, world| {
+                for shot in shots {
+                    let Some(node) = body.shot_node(&shot) else {
+                        continue;
+                    };
+                    let mut evaluate =
+                        |config: &Json| body.evaluate_shot_config(&shot, config, world);
             if node
                 .field("m_projectileSpeed")
                 .is_some_and(|v| !v.is_null())
@@ -716,20 +734,21 @@ impl EnemyScripts {
                 ) else {
                     continue;
                 };
-                weapons.hitscan.push(EnemyHitscanVolley {
-                    damage_tags: damage_tags(direct, &mut evaluate).collect(),
-                    pellets: directions
-                        .into_iter()
-                        .map(|direction| HitscanShot {
-                            origin,
-                            direction,
-                            reach,
-                            hit,
-                        })
-                        .collect(),
-                });
+                    weapons.hitscan.push(EnemyHitscanVolley {
+                        damage_tags: damage_tags(direct, &mut evaluate).collect(),
+                        pellets: directions
+                            .into_iter()
+                            .map(|direction| HitscanShot {
+                                origin,
+                                direction,
+                                reach,
+                                hit,
+                            })
+                            .collect(),
+                    });
+                }
             }
-        }
+        });
         weapons
     }
 
@@ -1078,58 +1097,53 @@ impl EnemyScripts {
         };
         let room_pause = self.control_records.room_boss_pause;
         let blocked = self.control_records.control_blocked;
-        let empty = Variables::new();
-        {
-            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-                retirement_requested: &mut self.retirement_requested,
-                messages: &mut self.messages,
-                target_tag_effects: &mut self.target_tag_effects,
-                behavior_records: &mut self.behavior_records,
-                control_records: &mut self.control_records,
-                binding,
-                graphs,
-                vitals: &mut *vitals,
-                body_variables: &empty,
-                controller_variables: &self
-                    .controller
-                    .snapshot()
-                    .ok_or("enemy controller halted")?
-                    .variables,
-            });
-            self.body
-                .set_control_blocked(blocked, &mut world)
+        let ctrl_vars = self
+            .controller
+            .snapshot()
+            .ok_or("enemy controller halted")?
+            .variables
+            .clone();
+        self.with_npc_ecs_world(
+            binding,
+            vitals,
+            Variables::new(),
+            ctrl_vars,
+            |body, _controller, world| -> Result<(), String> {
+                body.set_control_blocked(blocked, world)
+                    .map_err(|error| error.to_string())?;
+                match command {
+                    Some(command) => body.advance_command(command, world),
+                    None => body.advance_frame(frame, world),
+                }
                 .map_err(|error| error.to_string())?;
-            match command {
-                Some(command) => self.body.advance_command(command, &mut world),
-                None => self.body.advance_frame(frame, &mut world),
-            }
-            .map_err(|error| error.to_string())?;
-            self.body
-                .refresh_boss_pause(&mut world, room_pause)
-                .map_err(|error| error.to_string())?;
-        }
+                body.refresh_boss_pause(world, room_pause)
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            },
+        )?;
         let body = self.body.snapshot().ok_or("enemy body halted")?;
         if !body.initialization_complete() {
             return Err(format!("enemy body: {:?}", body.diagnostics));
         }
         // Health services may have killed this body during its own update.
         self.body.set_owner_dead(vitals.death().is_some());
-        let body = self.body.snapshot().ok_or("enemy body halted")?;
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut self.retirement_requested,
-            messages: &mut self.messages,
-            target_tag_effects: &mut self.target_tag_effects,
-            behavior_records: &mut self.behavior_records,
-            control_records: &mut self.control_records,
+        let body_vars = self
+            .body
+            .snapshot()
+            .ok_or("enemy body halted")?
+            .variables
+            .clone();
+        self.with_npc_ecs_world(
             binding,
-            graphs,
-            vitals: &mut *vitals,
-            body_variables: &body.variables,
-            controller_variables: &empty,
-        });
-        self.controller
-            .advance_frame(frame, &mut world)
-            .map_err(|error| error.to_string())?;
+            vitals,
+            body_vars,
+            Variables::new(),
+            |_body, controller, world| {
+                controller
+                    .advance_frame(frame, world)
+                    .map_err(|error| error.to_string())
+            },
+        )?;
         let controller = self
             .controller
             .snapshot()
@@ -1148,36 +1162,54 @@ impl EnemyScripts {
     /// Called by the room only after every actor's ordinary component updates.
     pub fn poll_voice(
         &mut self,
-        graphs: &GraphStore,
+        _graphs: &GraphStore,
         binding: &EnemyBinding,
         vitals: &mut Vitals,
     ) -> Result<(), String> {
-        let empty = Variables::new();
         for body_phase in [true, false] {
-            let (receiver, other) = if body_phase {
-                (&mut self.body, &self.controller)
+            let has_voice = if body_phase {
+                self.body.has_polled_voice()
             } else {
-                (&mut self.controller, &self.body)
+                self.controller.has_polled_voice()
             };
-            if !receiver.has_polled_voice() {
+            if !has_voice {
                 continue;
             }
-            let other = &other.snapshot().ok_or("enemy voice peer halted")?.variables;
-            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-                retirement_requested: &mut self.retirement_requested,
-                messages: &mut self.messages,
-                target_tag_effects: &mut self.target_tag_effects,
-                behavior_records: &mut self.behavior_records,
-                control_records: &mut self.control_records,
+            let other = if body_phase {
+                self.controller
+                    .snapshot()
+                    .ok_or("enemy voice peer halted")?
+                    .variables
+                    .clone()
+            } else {
+                self.body
+                    .snapshot()
+                    .ok_or("enemy voice peer halted")?
+                    .variables
+                    .clone()
+            };
+            let (body_vars, ctrl_vars) = if body_phase {
+                (Variables::new(), other)
+            } else {
+                (other, Variables::new())
+            };
+            self.with_npc_ecs_world(
                 binding,
-                graphs,
-                vitals: &mut *vitals,
-                body_variables: if body_phase { &empty } else { other },
-                controller_variables: if body_phase { other } else { &empty },
-            });
-            receiver
-                .poll_voice(&mut world)
-                .map_err(|error| error.to_string())?;
+                vitals,
+                body_vars,
+                ctrl_vars,
+                |body, controller, world| {
+                    let receiver = if body_phase { body } else { controller };
+                    receiver
+                        .poll_voice(world)
+                        .map_err(|error| error.to_string())
+                },
+            )?;
+            let receiver = if body_phase {
+                &self.body
+            } else {
+                &self.controller
+            };
             let snapshot = receiver.snapshot().ok_or("enemy voice component halted")?;
             if !snapshot.initialization_complete() {
                 return Err(format!("enemy voice: {:?}", snapshot.diagnostics));
@@ -1188,11 +1220,10 @@ impl EnemyScripts {
 
     pub(super) fn deliver_messages(
         &mut self,
-        graphs: &GraphStore,
+        _graphs: &GraphStore,
         binding: &EnemyBinding,
         vitals: &mut Vitals,
     ) -> Result<(), String> {
-        let empty = Variables::new();
         let mut delivered = 0;
         while let Some(message) = self.messages.pop_front() {
             delivered += 1;
@@ -1219,63 +1250,62 @@ impl EnemyScripts {
                 });
                 continue;
             }
-            let (receiver, other) = if message.target == binding.body {
-                (&mut self.body, &self.controller)
+            let is_body = message.target == binding.body;
+            let other = if is_body {
+                self.controller
+                    .snapshot()
+                    .ok_or("enemy message peer halted")?
+                    .variables
+                    .clone()
             } else {
-                (&mut self.controller, &self.body)
+                self.body
+                    .snapshot()
+                    .ok_or("enemy message peer halted")?
+                    .variables
+                    .clone()
             };
-            let other = &other
-                .snapshot()
-                .ok_or("enemy message peer halted")?
-                .variables;
-            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-                retirement_requested: &mut self.retirement_requested,
-                messages: &mut self.messages,
-                target_tag_effects: &mut self.target_tag_effects,
-                behavior_records: &mut self.behavior_records,
-                control_records: &mut self.control_records,
+            let (body_vars, ctrl_vars) = if is_body {
+                (Variables::new(), other)
+            } else {
+                (other, Variables::new())
+            };
+            let input = message.input;
+            self.with_npc_ecs_world(
                 binding,
-                graphs,
-                vitals: &mut *vitals,
-                body_variables: if message.target == binding.body {
-                    &empty
-                } else {
-                    other
-                },
-                controller_variables: if message.target == binding.controller {
-                    &empty
-                } else {
-                    other
-                },
-            });
-            match message.input {
-                PairInput::Message {
-                    sender,
-                    message,
-                    parameters,
-                    required_graph,
-                } => {
-                    if required_graph.is_some_and(|graph| {
-                        !receiver.snapshot().is_some_and(|snapshot| {
-                            snapshot.initialization_complete()
-                                && snapshot
-                                    .instances
-                                    .values()
-                                    .any(|instance| instance.graph == graph)
-                        })
-                    }) {
-                        continue;
+                vitals,
+                body_vars,
+                ctrl_vars,
+                |body, controller, world| -> Result<(), String> {
+                    let receiver = if is_body { body } else { controller };
+                    match input {
+                        PairInput::Message {
+                            sender,
+                            message,
+                            parameters,
+                            required_graph,
+                        } => {
+                            if required_graph.is_some_and(|graph| {
+                                !receiver.snapshot().is_some_and(|snapshot| {
+                                    snapshot.initialization_complete()
+                                        && snapshot
+                                            .instances
+                                            .values()
+                                            .any(|instance| instance.graph == graph)
+                                })
+                            }) {
+                                return Ok(());
+                            }
+                            receiver
+                                .queue_entity_message_from(sender, message, parameters)
+                                .map_err(|error| error.to_string())?;
+                            receiver.run_now(world).map_err(|error| error.to_string())
+                        }
+                        PairInput::PlayScript { caller, request } => receiver
+                            .receive_play_script(caller, &request, world)
+                            .map_err(|error| error.to_string()),
                     }
-                    receiver
-                        .queue_entity_message_from(sender, message, parameters)
-                        .map_err(|error| error.to_string())?;
-                    receiver.run_now(&mut world)
-                }
-                PairInput::PlayScript { caller, request } => {
-                    receiver.receive_play_script(caller, &request, &mut world)
-                }
-            }
-            .map_err(|error| error.to_string())?;
+                },
+            )?;
         }
         // A PlayScript start can already have submitted the peer's work
         // before encountering an unsupported branch on the sender.
@@ -1361,51 +1391,51 @@ impl EnemyScripts {
         {
             *vitals = Vitals::empty();
         }
-        let empty = Variables::new();
-        let mut control_records = AiControlRecords::default();
-        let mut behavior_records = indexmap::IndexMap::new();
-        let mut messages = VecDeque::new();
-        let mut retirement_requested = false;
-        let mut target_tag_effects = TargetTagEffects::default();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement_requested,
-            messages: &mut messages,
-            target_tag_effects: &mut target_tag_effects,
-            behavior_records: &mut behavior_records,
-            control_records: &mut control_records,
-            binding,
-            graphs: &graphs,
-            vitals,
-            body_variables: &initial,
-            controller_variables: &empty,
-        });
-        let body = Component::start_with_public_schema(
+        let (mut ecs, subject) = build_npc_ecs_world(
             Arc::clone(&graphs),
-            binding.body,
+            binding,
+            std::mem::replace(vitals, Vitals::empty()),
+            TargetTagEffects::default(),
+            AiControlRecords::default(),
+            indexmap::IndexMap::new(),
+            VecDeque::new(),
+            false,
             initial.clone(),
-            roots,
-            frame,
-            &mut world,
-            MAX_INIT_WORK,
-        )
-        .map_err(|error| error.to_string())?;
+            Variables::new(),
+        );
+        let body = {
+            let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
+            Component::start_with_public_schema(
+                Arc::clone(&graphs),
+                binding.body,
+                initial.clone(),
+                roots,
+                frame,
+                &mut world,
+                MAX_INIT_WORK,
+            )
+            .map_err(|error| error.to_string())?
+        };
         let snapshot = body.snapshot().ok_or("enemy body startup halted")?;
         if !snapshot.initialization_complete() {
             return Err(format!("enemy body startup: {:?}", snapshot.diagnostics));
         }
-        if let crate::room_script_world::RoomScriptWorld::Enemy(enemy) = &mut world {
-            enemy.body_variables = &snapshot.variables;
+        if let Some(mut npc) = ecs.get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(subject) {
+            npc.body_variables = snapshot.variables.clone();
         }
-        let controller = Component::start_with_public_schema(
-            Arc::clone(&graphs),
-            binding.controller,
-            Variables::new(),
-            script_init::body_roots(control).map_err(|error| error.to_string())?,
-            frame,
-            &mut world,
-            MAX_INIT_WORK,
-        )
-        .map_err(|error| error.to_string())?;
+        let controller = {
+            let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
+            Component::start_with_public_schema(
+                Arc::clone(&graphs),
+                binding.controller,
+                Variables::new(),
+                script_init::body_roots(control).map_err(|error| error.to_string())?,
+                frame,
+                &mut world,
+                MAX_INIT_WORK,
+            )
+            .map_err(|error| error.to_string())?
+        };
         let snapshot = controller
             .snapshot()
             .ok_or("enemy controller startup halted")?;
@@ -1415,7 +1445,26 @@ impl EnemyScripts {
                 snapshot.diagnostics
             ));
         }
+        if let Some(mut v) = ecs.get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(subject) {
+            *vitals = std::mem::replace(&mut v.vitals, Vitals::empty());
+        }
+        let target_tag_effects = ecs
+            .get_mut::<crate::room_script_world::components::ScriptTagsAndModsComponent>(subject)
+            .map(|mut t| std::mem::take(&mut t.target_tag_effects))
+            .unwrap_or_default();
+        let (control_records, behavior_records, messages, retirement_requested) = ecs
+            .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(subject)
+            .map(|mut npc| {
+                (
+                    std::mem::take(&mut npc.control_records),
+                    std::mem::take(&mut npc.behavior_records),
+                    std::mem::take(&mut npc.messages),
+                    npc.retirement_requested,
+                )
+            })
+            .unwrap_or_default();
         let mut scripts = Self {
+            graphs: Arc::clone(&graphs),
             body,
             controller,
             control_records,

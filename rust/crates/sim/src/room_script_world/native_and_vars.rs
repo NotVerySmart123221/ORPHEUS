@@ -1,9 +1,9 @@
 //! Native STU expression evaluation, entity variables, metadata queries,
-//! participant filtering, and static anchor lookups for [`super::ecs_host::EcsScriptWorld`].
+//! participant filtering, and static anchor lookups for [`super::ecs_host::RoomScriptWorld`].
 
 use serde_json::Value as Json;
 
-use super::ecs_host::EcsScriptWorld;
+use super::RoomScriptWorld;
 use crate::{
     entity_script_host::EntityScriptHost,
     game_combat::{BotState, PlayerBodyState, RoomActorsIndexResource},
@@ -15,8 +15,14 @@ use crate::{
 
 const HUD_HEALTH: u32 = 1732;
 
-impl EcsScriptWorld<'_> {
+impl RoomScriptWorld<'_> {
     pub(super) fn ecs_entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_variable(entity, id);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_entity_variable(entity, id);
+        }
         if self.gate().is_some() {
             return EntityScriptHost::resolve_mode_entity_variable(
                 entity,
@@ -60,6 +66,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_native(&self, site: Site, config: &Json) -> Option<Value> {
+        if self.npc_pair().is_some() {
+            return self.npc_native(site, config);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_native(site, config);
+        }
         if self.gate().is_some() {
             return EntityScriptHost::resolve_mode_entity_native(config, GAME_MODE_ENTITY);
         }
@@ -124,15 +136,34 @@ impl EcsScriptWorld<'_> {
         None
     }
 
-    pub(super) fn ecs_native_uses_initial(&self, _site: Site, _config: &Json) -> bool {
+    pub(super) fn ecs_native_uses_initial(&self, site: Site, config: &Json) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_native_uses_initial(site, config);
+        }
         false
     }
 
-    pub(super) fn ecs_ruleset(&self, _id: u32) -> Option<Value> {
+    pub(super) fn ecs_ruleset(&self, id: u32) -> Option<Value> {
+        if self.npc_pair().is_some() {
+            return self.npc_ruleset(id);
+        }
+        if self.owner_input().is_some() {
+            let sub = self.subject_comp()?;
+            return crate::body_ruleset::get(
+                self.graphs(),
+                self.mode(),
+                sub.hero,
+                crate::body_ruleset::ActorKind::Player,
+                id,
+            );
+        }
         None
     }
 
     pub(super) fn ecs_static_target(&self, tag: u64) -> Option<u32> {
+        if self.npc_pair().is_some() {
+            return self.npc_static_target(tag);
+        }
         let enc = self.encounter()?;
         match enc.anchors.targets(tag)? {
             &[entity] => Some(entity),
@@ -141,6 +172,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_team_members(&self, team: u8) -> Option<u32> {
+        if self.npc_pair().is_some() {
+            return self.npc_team_members(team);
+        }
         if let Some(enc) = self.encounter() {
             return (team < 5).then_some(u32::from(team == enc.director_team));
         }
@@ -150,6 +184,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_participant_targets(&self, site: Site, filter: &Json) -> Option<Vec<u32>> {
+        if self.owner_input().is_some() {
+            return self.owner_participant_targets(site, filter);
+        }
         if let Some(enc) = self.encounter() {
             let filter = filter.as_object()?;
             let player_query = filter.get("m_84065FD1").and_then(Json::as_u64) == Some(0x40000)
@@ -239,6 +276,12 @@ impl EcsScriptWorld<'_> {
         relation: EntityRelation,
         entity: u32,
     ) -> Option<u32> {
+        if self.npc_pair().is_some() {
+            return self.npc_related_entity(relation, entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_related_entity(site, relation, entity);
+        }
         if self.encounter().is_some() {
             if (site.entity, relation) != (GAME_MODE_ENTITY, EntityRelation::CurrentPossessor) {
                 return None;
@@ -261,11 +304,20 @@ impl EcsScriptWorld<'_> {
         }
     }
 
-    pub(super) fn ecs_linked_entity(&self, _site: Site, _entity: u32, _slot: u32) -> Option<u32> {
+    pub(super) fn ecs_linked_entity(&self, _site: Site, entity: u32, slot: u32) -> Option<u32> {
+        if self.npc_pair().is_some() {
+            return self.npc_linked_entity(entity, slot);
+        }
         None
     }
 
     pub(super) fn ecs_entity_team(&self, site: Site, entity: u32) -> Option<i8> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_team(entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_entity_team(site, entity);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
@@ -281,7 +333,10 @@ impl EcsScriptWorld<'_> {
             .and_then(|t| i8::try_from(t).ok())
     }
 
-    pub(super) fn ecs_entity_hero(&self, _site: Site, entity: u32) -> Option<u64> {
+    pub(super) fn ecs_entity_hero(&self, site: Site, entity: u32) -> Option<u64> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_hero(site, entity);
+        }
         if let Some(sub) = self.subject_comp() {
             if entity == sub.entity && sub.hero != 0 {
                 return Some(sub.hero);
@@ -291,6 +346,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_definition(site, entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_entity_definition(site, entity);
+        }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity && entity == sub.entity && sub.body_definition != 0)
             .then_some(sub.body_definition)
@@ -333,18 +394,33 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_local_command_present(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_local_command_present(site);
+        }
         let sub = self.subject_comp()?;
-        (sub.admits_local_command_query && site.entity == sub.entity).then_some(false)
+        (sub.admits_local_command_query
+            && crate::script_expr::valid_entity(sub.entity)
+            && site.entity == sub.entity)
+            .then_some(false)
     }
 
     pub(super) fn ecs_has_dynamic_map_rigid_bodies(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_has_dynamic_map_rigid_bodies(site);
+        }
         let sub = self.subject_comp()?;
         (sub.admits_dynamic_rigid_bodies_query && site.entity == sub.entity).then_some(false)
     }
 
     pub(super) fn ecs_local_combat_context_available(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return Some(false);
+        }
         let sub = self.subject_comp()?;
-        (sub.admits_local_command_query && site.entity == sub.entity).then_some(false)
+        (sub.admits_local_command_query
+            && crate::script_expr::valid_entity(sub.entity)
+            && site.entity == sub.entity)
+            .then_some(false)
     }
 
     pub(super) fn ecs_for_code_transport(&self, _site: Site) -> Option<bool> {
@@ -352,6 +428,15 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_body_on_fire(&self, site: Site, entity: u32) -> Option<OnFire> {
+        if self.npc_pair().is_some() {
+            return self.npc_body_on_fire(site, entity);
+        }
+        if self.owner_input().is_some() {
+            let sub = self.subject_comp()?;
+            return self
+                .owner_related_entity(site, EntityRelation::CurrentPossessor, entity)
+                .map(|_| OnFire::Active(sub.controller_on_fire));
+        }
         let sub = self.subject_comp()?;
         if !sub.matches_site_entity(site.entity) || !sub.matches_site_entity(entity) {
             return None;
@@ -379,6 +464,16 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_body_active(&self, site: Site) -> Option<bool> {
+        if self.owner_input().is_some() {
+            self.is_owner_site(site).then_some(())?;
+            let dead = self
+                .vitals_comp()
+                .is_some_and(|v| v.vitals.death().is_some());
+            return self
+                .env()
+                .room_activity
+                .map(|activity| activity.allows_body_activity() && !dead);
+        }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity).then_some(!sub.dead)
     }
@@ -388,65 +483,130 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_room_body_generation(&self, wire: u32) -> Option<u64> {
-        self.spatial_frame()?.actor_identity(wire)
+        self.spatial_frame()?.body_generation(wire)
     }
 
-    pub(super) fn ecs_outline_context_available(&self, _site: Site) -> Option<bool> {
+    pub(super) fn ecs_outline_context_available(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return Some(false);
+        }
+        if self.owner_input().is_some() {
+            return self.is_owner_site(site).then_some(false);
+        }
         None
     }
 
-    pub(super) fn ecs_supports_static_model_protection(&self, _site: Site) -> bool {
+    pub(super) fn ecs_supports_static_model_protection(&self, site: Site) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_supports_static_model_protection(site);
+        }
         false
     }
 
-    pub(super) fn ecs_spatial_binding_owner_available(&self, _site: Site) -> Option<bool> {
+    pub(super) fn ecs_spatial_binding_owner_available(&self, site: Site) -> Option<bool> {
+        if self.owner_input().is_some() {
+            return self.is_owner_site(site).then_some(false);
+        }
         None
     }
 
-    pub(super) fn ecs_voice_category_service_available(&self, _site: Site) -> Option<bool> {
+    pub(super) fn ecs_voice_category_service_available(&self, site: Site) -> Option<bool> {
+        if self.owner_input().is_some() {
+            return self.is_owner_site(site).then_some(false);
+        }
         None
     }
 
-    pub(super) fn ecs_player_stats_available(&self, _site: Site) -> Option<bool> {
+    pub(super) fn ecs_player_stats_available(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_player_stats_service_available(site);
+        }
+        if self.owner_input().is_some() {
+            return self.is_owner_site(site).then_some(true);
+        }
         None
     }
 
-    pub(super) fn ecs_player_stats_service_available(&self, _site: Site) -> Option<bool> {
+    pub(super) fn ecs_player_stats_service_available(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_player_stats_service_available(site);
+        }
+        if self.owner_input().is_some() {
+            return self.is_owner_site(site).then_some(true);
+        }
         None
     }
 
-    pub(super) fn ecs_player_stats_sink_ready(&self, _site: Site) -> bool {
+    pub(super) fn ecs_player_stats_sink_ready(&self, site: Site) -> bool {
+        if self.owner_input().is_some() {
+            return self.is_owner_site(site);
+        }
         false
     }
 
     pub(super) fn ecs_record_player_stat(
         &mut self,
-        _site: Site,
-        _target: u32,
-        _stat: u64,
-        _amount: f64,
+        site: Site,
+        target: u32,
+        stat: u64,
+        amount: f64,
     ) -> bool {
-        false
+        if !self.is_owner_site(site) {
+            return false;
+        }
+        let frame = self.env().spatial_frame.clone();
+        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
+            let _ = outbox
+                .script_requests
+                .queue_record_stat(frame, target, stat, amount);
+        }
+        true
     }
 
-    pub(super) fn ecs_combat_targets(&self, _site: Site, _config: &Json) -> Option<Vec<u32>> {
+    pub(super) fn ecs_combat_targets(&self, site: Site, config: &Json) -> Option<Vec<u32>> {
+        if self.npc_pair().is_some() {
+            return self.npc_combat_targets(site, config);
+        }
         None
     }
 
     pub(super) fn ecs_targets_with_tag(
         &self,
-        _site: Site,
-        _tag: u64,
-        _excluded: u64,
+        site: Site,
+        tag: u64,
+        excluded: u64,
     ) -> Option<Vec<u32>> {
+        if self.npc_pair().is_some() {
+            return self.npc_targets_with_tag(site, tag, excluded);
+        }
+        if self.is_owner_site(site) {
+            let Some(entities) = self.spatial_frame().and_then(|f| f.entity_facts()) else {
+                return Some(Vec::new());
+            };
+            let matches = entities
+                .iter()
+                .filter_map(|(&entity, facts)| {
+                    (facts.tags.presence(tag) == Some(true)
+                        && facts.tags.presence(excluded) != Some(true))
+                    .then_some(entity)
+                })
+                .collect();
+            return Some(matches);
+        }
         None
     }
 
-    pub(super) fn ecs_tagged_placements(&self, _site: Site, _tag: u64) -> Option<&[u32]> {
+    pub(super) fn ecs_tagged_placements(&self, site: Site, tag: u64) -> Option<&[u32]> {
+        if self.npc_pair().is_some() {
+            return self.npc_tagged_placements(site, tag);
+        }
         None
     }
 
-    pub(super) fn ecs_entity_component92(&self, _site: Site, _entity: u32) -> Option<bool> {
+    pub(super) fn ecs_entity_component92(&self, site: Site, entity: u32) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_component92(site, entity);
+        }
         None
     }
 
@@ -459,11 +619,29 @@ impl EcsScriptWorld<'_> {
 
     pub(super) fn ecs_write_foreign_entity_variable(
         &mut self,
-        _site: Site,
-        _target: u32,
-        _variable: u32,
-        _value: Value,
+        site: Site,
+        target: u32,
+        variable: u32,
+        value: Value,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_write_foreign_entity_variable(site, target, variable, value);
+        }
+        if self.is_owner_site(site) {
+            let Some(entity) = self.subject_comp().map(|s| s.entity) else {
+                return false;
+            };
+            if target == entity {
+                return false;
+            }
+            let frame = self.env().spatial_frame.clone();
+            return frame.as_deref().is_some_and(|frame| {
+                self.requests_mut().is_some_and(|o| {
+                    o.script_requests
+                        .queue_entity_variable_write(frame, target, variable, value)
+                })
+            });
+        }
         false
     }
 }

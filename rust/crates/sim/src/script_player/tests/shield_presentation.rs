@@ -26,7 +26,7 @@ fn named_shield_and_owner_hud_follow_the_same_vitals_revision() {
     let mut body = factory.start(spawn).unwrap();
     let base = owner_hud(&body);
     let pool = body
-        .world
+        .vitals_comp_mut()
         .vitals
         .add_temporary_shield(0x0d80_0000_0000_4567, 38.0, false)
         .unwrap();
@@ -45,7 +45,7 @@ fn named_shield_and_owner_hud_follow_the_same_vitals_revision() {
     );
     assert!(body.take_health_update().is_some());
     assert_eq!(owner_hud(&body), (base.0 + 26.0, base.1 + 38.0));
-    assert_eq!(body.world.vitals.remove_pool(pool), Some(26.0));
+    assert_eq!(body.vitals_comp_mut().vitals.remove_pool(pool), Some(26.0));
     assert!(body.take_health_update().is_some());
     assert_eq!(owner_hud(&body), base);
     assert!(body.take_health_update().is_none());
@@ -151,7 +151,7 @@ fn owner_shield_wire_repeats_current_values_across_loss_and_expiry() {
     let expected =
         |(current, maximum)| BTreeMap::from([(HUD_HEALTH, current), (HUD_MAX_HEALTH, maximum)]);
     let grant = body
-        .world
+        .vitals_comp_mut()
         .vitals
         .add_temporary_shield(0x0d80_0000_0000_4567, 38.0, false)
         .unwrap();
@@ -178,7 +178,7 @@ fn owner_shield_wire_repeats_current_values_across_loss_and_expiry() {
 
     // A -> B -> A before any receipt: an omitted value would leave a
     // client that received B showing a shield after its removal.
-    body.world.vitals.remove_pool(grant).unwrap();
+    body.vitals_comp_mut().vitals.remove_pool(grant).unwrap();
     assert_eq!(health_wire(&mut body), base);
     let expiry = next(&body, &mut stream);
     assert_eq!(hud_writes(&expiry), expected(base));
@@ -311,7 +311,7 @@ fn prepared_adaptive_shield_latches_the_count_used_by_its_health_pool() {
         )
         .unwrap();
         body.take_health_update();
-        let vitals = &body.world.vitals;
+        let vitals = &body.vitals_comp().vitals;
         let snapshot = body.snapshot().unwrap();
         for (key, actual) in [
             (HUD_HEALTH, vitals.total()),
@@ -353,7 +353,7 @@ fn prepared_adaptive_shield_latches_the_count_used_by_its_health_pool() {
     assert_eq!(observe(&body, 11398), Some(1.0), "cast count stays frozen");
     let granted = 100.0 + 75.0;
     assert_eq!(
-        body.world
+        body.vitals_comp()
             .vitals
             .temporary_shield_current(0x0d80_0000_0000_3ebb),
         granted

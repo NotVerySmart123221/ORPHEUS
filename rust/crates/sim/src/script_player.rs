@@ -4,7 +4,6 @@ use orpheus_core::parse_guid;
 mod charge;
 mod lifecycle;
 mod owner_walk;
-mod world;
 
 #[cfg(test)]
 mod tests;
@@ -15,8 +14,7 @@ use std::{collections::BTreeSet, io, sync::Arc};
 use serde_json::Value as Json;
 
 pub(crate) use self::lifecycle::PlayerBodyRuntime;
-pub(crate) use self::world::BodyWorld;
-pub(crate) use self::world::{DeadeyeScene, DeadeyeTarget, ViewSubject};
+pub(crate) use crate::deadeye::{DeadeyeScene, DeadeyeTarget, ViewSubject};
 #[cfg(test)]
 use crate::game_content::PRACTICE_RANGE_MODE;
 use crate::{
@@ -454,106 +452,117 @@ impl PlayerBodyFactory {
             .roots
             .iter()
             .any(|root| !root.is_server_only() && root.graph == BODY_GRAPH);
-        let mut world = BodyWorld {
-            spatial_frame: setup.spatial_frame,
-            team_member_counts: setup.team_member_counts,
-            room_activity: setup.room_activity,
-            script_requests: Default::default(),
-            graphs: Arc::clone(&self.graphs),
-            controller: spawn.controller,
-            entity: spawn.entity,
-            body_filter: spawn.body_filter,
-            position: spawn.pose.position,
-            eye_position: spawn.eye_position,
-            movement: spawn.pose,
-            throttles: [0; 2],
-            mode: self.mode,
-            hero: self.hero,
-            body_definition: self.body,
-            anim_timing: self.anim_timing.clone(),
-            vitals: if has_authored_pools {
-                Vitals::empty()
-            } else {
-                self.pools.unwrap_or(FALLBACK_POOLS).vitals()
-            },
-            pool_types_known: self.pools.is_some() || has_authored_pools,
-            target_tags: self.target_tags.clone(),
-            command_views: Default::default(),
-            wheel_cosmetics: Default::default(),
-            model_hardpoints: self
-                .graphs
-                .bodies()
-                .get(&self.body)
-                .or_else(|| self.graphs.entity_body(self.body))
-                .and_then(|body| {
-                    body.model_geometry(spawn.skin)
-                        .or_else(|| {
-                            body.has_only_stock_model_hardpoints()
-                                .then(|| body.model_geometry(0))
-                                .flatten()
-                        })
-                        .or_else(|| (!body.has_model_hardpoints()).then(Arc::default))
-                }),
-            target_tag_effects: TargetTagEffects::default(),
-            controller_on_fire: self.controller_on_fire,
-            defenders: Arc::default(),
-            sightings: Vec::new(),
-            sighting_source: None,
-            death_source: None,
-            cinematic_aim: Default::default(),
-            pitch_lock: Default::default(),
-            surface_target_mode: Default::default(),
-            facing_claims: Default::default(),
-            deadeye_scene: DeadeyeScene::default(),
-            has_deadeye: self.roots.iter().any(|root| {
-                self.graphs.graph(root.graph).is_some_and(|graph| {
-                    graph.nodes.iter().any(|node| {
-                        !node.server_only
-                            && node.class == "STU_431F3FCC"
-                            && node.field("m_3273B2AB").is_some_and(|v| !v.is_null())
-                    })
-                })
-            }),
-            velocity_changes: Vec::new(),
-            scripted_motion: None,
-            // Filled from the mover on the first posed step; the trace can
-            // only launch from a commanded button edge.
-            collision_category: 0,
-            mover_settings: setup.mover_settings,
-            voice_variant_counter: 0,
-            voice_cooldowns: Default::default(),
-            pet_positions: Default::default(),
-            spawned_possessables: Default::default(),
-            pending_body_swap: None,
-            combat_mods: Default::default(),
-            deflect: Default::default(),
-            recall_history: Default::default(),
-            active_auras: Default::default(),
-            ball_roll_speed: None,
-            in_transfer_startup: setup.is_transfer_spawn,
-            unpossess_messages: Arc::clone(&self.unpossess_messages),
+        use crate::room_script_world::components::*;
+        let mut ecs = bevy_ecs::world::World::new();
+        let mut env = ScriptEnvResource::new(Arc::clone(&self.graphs), self.mode);
+        env.spatial_frame = setup.spatial_frame;
+        env.team_member_counts = setup.team_member_counts;
+        env.room_activity = setup.room_activity;
+        env.anim_timing = self.anim_timing.clone();
+        env.unpossess_messages = Arc::clone(&self.unpossess_messages);
+        ecs.insert_resource(env);
+        let vitals = if has_authored_pools {
+            Vitals::empty()
+        } else {
+            self.pools.unwrap_or(FALLBACK_POOLS).vitals()
         };
+        let model_hardpoints = self
+            .graphs
+            .bodies()
+            .get(&self.body)
+            .or_else(|| self.graphs.entity_body(self.body))
+            .and_then(|body| {
+                body.model_geometry(spawn.skin)
+                    .or_else(|| {
+                        body.has_only_stock_model_hardpoints()
+                            .then(|| body.model_geometry(0))
+                            .flatten()
+                    })
+                    .or_else(|| (!body.has_model_hardpoints()).then(Arc::default))
+            });
+        let has_deadeye = self.roots.iter().any(|root| {
+            self.graphs.graph(root.graph).is_some_and(|graph| {
+                graph.nodes.iter().any(|node| {
+                    !node.server_only
+                        && node.class == "STU_431F3FCC"
+                        && node.field("m_3273B2AB").is_some_and(|v| !v.is_null())
+                })
+            })
+        });
+        let subject = ecs
+            .spawn((
+                ScriptSubjectComponent {
+                    entity: spawn.entity,
+                    controller: spawn.controller,
+                    owner: 0,
+                    hero: self.hero,
+                    body_definition: self.body,
+                    team: crate::match_scene::team_from_spawn_filter(spawn.body_filter),
+                    body_filter: spawn.body_filter,
+                    pool_types_known: self.pools.is_some() || has_authored_pools,
+                    dead: false,
+                    placement_graphs: Vec::new(),
+                    admits_velocity_ops: true,
+                    admits_generic_runtime: true,
+                    admits_generic_beam: true,
+                    admits_dynamic_rigid_bodies_query: true,
+                    admits_local_command_query: true,
+                    in_transfer_startup: setup.is_transfer_spawn,
+                    controller_on_fire: self.controller_on_fire,
+                    voice_variant_counter: 0,
+                    voice_cooldowns: Default::default(),
+                },
+                ScriptPoseComponent {
+                    position: spawn.pose.position,
+                    eye_position: spawn.eye_position,
+                    velocity: spawn.pose.velocity,
+                    movement: spawn.pose,
+                    mover_settings: setup.mover_settings,
+                    model_hardpoints,
+                    ..Default::default()
+                },
+                ScriptVitalsComponent {
+                    vitals,
+                    death_source: None,
+                },
+                ScriptTagsAndModsComponent {
+                    base_target_tags: self.target_tags.clone(),
+                    target_tag_effects: TargetTagEffects::default(),
+                    ..Default::default()
+                },
+                ScriptMotionOutboxComponent::default(),
+                ScriptOwnerInputComponent {
+                    has_deadeye,
+                    ..Default::default()
+                },
+                ScriptRequestsOutboxComponent::default(),
+            ))
+            .id();
         let mut component = Component::start_with_public_schema_policy(
             Arc::clone(&self.graphs),
             spawn.entity,
             self.variables.clone(),
             self.roots.clone(),
             spawn.frame,
-            &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject),
             (MAX_INIT_WORK, self.strict),
         )
         .map_err(OwnerBodyStartupError::VmInitialize)?;
         component
             .advance_frame(
                 spawn.frame,
-                &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject),
             )
             .map_err(OwnerBodyStartupError::FirstFrame)?;
-        world.in_transfer_startup = false;
-        world.vitals.clear_changed();
+        if let Some(mut sub) = ecs.get_mut::<ScriptSubjectComponent>(subject) {
+            sub.in_transfer_startup = false;
+        }
+        if let Some(mut v) = ecs.get_mut::<ScriptVitalsComponent>(subject) {
+            v.vitals.clear_changed();
+        }
         let modifiers = component
-            .movement_modifiers(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut world,
+            .movement_modifiers(&mut crate::room_script_world::RoomScriptWorld::new(
+                &mut ecs, subject,
             ))
             .map_err(OwnerBodyStartupError::MovementModifiers)?;
         let leases = ProjectileLeases::from_authored(
@@ -566,14 +575,15 @@ impl PlayerBodyFactory {
                     instance,
                     raw,
                     config,
-                    &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+                    &mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject),
                 )
             },
         )
         .map_err(OwnerBodyStartupError::ProjectileLeases)?;
         let mut runtime = PlayerBodyRuntime {
             component,
-            world,
+            ecs,
+            subject,
             codecs: Arc::clone(&self.codecs),
             modifiers,
             leases,

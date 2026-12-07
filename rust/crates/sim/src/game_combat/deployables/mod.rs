@@ -20,17 +20,17 @@ mod proximity;
 use bevy_ecs::entity::Entity;
 use serde_json::Value as Json;
 
-use super::{RoomScriptRequest, RoomScriptRequests, RoomSimulation, RoomSpatialFrame, Stun, Vec3};
+use super::{RoomScriptRequest, RoomSimulation, RoomSpatialFrame, Stun, Vec3};
 use crate::{
     game_body::yaw_rotation,
     game_projectiles::ImpactSpawn,
     match_scene::{HERO_BIT, team_filter_component},
-    script_expr::{self, EmptyContext, EntityRelation, valid_entity},
+    script_expr::{self, EmptyContext, valid_entity},
     script_graph::{GraphStore, asset_guid, graph_asset_index},
-    script_init::{Component, MAX_INIT_WORK, PlayScript, ReportedShot, RoomMessage, Root, Site},
+    script_init::{Component, MAX_INIT_WORK, PlayScript, ReportedShot, Root, Site},
     script_wire::{Value, Variables},
     vitals::{Death, Vitals},
-    world::{Create, EntityUpdate, GAME_MODE_ENTITY, Movement, Operation},
+    world::{Create, EntityUpdate, Movement, Operation},
 };
 
 const FIRST_PET_WIRE: u32 = 0xc008_0000;
@@ -230,7 +230,7 @@ impl RoomSimulation {
             },
             crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
         ));
-        let mut host = crate::room_script_world::EcsScriptWorld::new(&mut self.world, ecs_entity);
+        let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
         Component::start_with_public_schema(
             graphs,
             entity,
@@ -430,7 +430,7 @@ mod tests;
 
 fn queue_deployable_volley_hits(
     component: &Component,
-    host: &mut crate::room_script_world::EcsScriptWorld<'_>,
+    host: &mut crate::room_script_world::RoomScriptWorld<'_>,
     shots: &[ReportedShot],
     tick: u32,
 ) {

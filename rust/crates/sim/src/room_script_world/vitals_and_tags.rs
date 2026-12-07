@@ -1,11 +1,11 @@
 //! Vitals, health-change outboxes, target tags, combat modifiers, deflect,
-//! auras, and pet/possession hooks for [`super::ecs_host::EcsScriptWorld`].
+//! auras, and pet/possession hooks for [`super::ecs_host::RoomScriptWorld`].
 
 use std::sync::Arc;
 
 use serde_json::Value as Json;
 
-use super::ecs_host::EcsScriptWorld;
+use super::RoomScriptWorld;
 use crate::{
     entity_script_host::EntityScriptHost,
     game_combat::RoomSpatialFrame,
@@ -14,8 +14,11 @@ use crate::{
     vitals::{Death, PoolKind},
 };
 
-impl EcsScriptWorld<'_> {
+impl RoomScriptWorld<'_> {
     pub(super) fn ecs_queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_queue_health_change(site, target, delta);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -48,6 +51,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_queue_health_changes(site, changes);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -136,6 +142,11 @@ impl EcsScriptWorld<'_> {
         loadout: Option<u64>,
         tags: HitTags,
     ) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_queue_modify_health_with_instigator(
+                site, instigator, target, delta, impulse, loadout, tags,
+            );
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -190,6 +201,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_self_damage(&mut self, site: Site, amount: f64) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_self_damage(site, amount);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -217,6 +231,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_recharge_shields(&mut self, site: Site, amount: f64) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_recharge_shields(site, amount);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_recharge_shields(site, amount);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -230,27 +250,47 @@ impl EcsScriptWorld<'_> {
         true
     }
 
-    pub(super) fn ecs_explosion_damage(&mut self, _site: Site, _target: u32, _amount: f64) -> bool {
+    pub(super) fn ecs_explosion_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_explosion_damage(site, target, amount);
+        }
         false
     }
 
     pub(super) fn ecs_emit_contact_effect(
         &mut self,
-        _site: Site,
-        _source: u32,
+        site: Site,
+        source: u32,
         _resource: u64,
-        _targets: &[u32],
+        targets: &[u32],
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_emit_contact_effect(site, source, targets);
+        }
+        if self.is_owner_site(site) {
+            return self
+                .subject_comp()
+                .is_some_and(|s| source == s.entity)
+                && targets
+                    .iter()
+                    .all(|&target| self.ecs_authored_position(target).is_some());
+        }
         false
     }
 
     pub(super) fn ecs_entity_health(
         &self,
-        _site: Site,
+        site: Site,
         entity: u32,
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_health(site, entity, kind, maximum);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_entity_health(site, entity, kind, maximum);
+        }
         if let Some(sub) = self.subject_comp() {
             if entity == sub.entity {
                 let vitals = &self.vitals_comp()?.vitals;
@@ -266,6 +306,12 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_total_health(&self, site: Site, entity: u32) -> HealthQuery {
+        if self.npc_pair().is_some() {
+            return self.npc_total_health(site, entity);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_total_health(site, entity);
+        }
         match self.ecs_entity_health(site, entity, None, false) {
             Some(total) => HealthQuery::Present(total),
             None => HealthQuery::Unbound,
@@ -278,6 +324,9 @@ impl EcsScriptWorld<'_> {
         kind: Option<PoolKind>,
         maximum: bool,
     ) -> Option<f64> {
+        if self.owner_input().is_some() {
+            return self.owner_body_health(site, kind, maximum);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
@@ -295,6 +344,9 @@ impl EcsScriptWorld<'_> {
         maximum: f64,
         current: f64,
     ) -> Option<u32> {
+        if self.owner_input().is_some() {
+            return self.owner_add_health_pool(site, kind, maximum, current);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
@@ -362,6 +414,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_add_wave_health(&mut self, site: Site, amount: f64) -> Option<Option<u32>> {
+        if self.npc_pair().is_some() {
+            return self.npc_add_wave_health(site, amount);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
@@ -370,6 +425,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_has_target_tag(site, entity, tag);
+        }
         if self.encounter().is_some() {
             if site.entity != crate::world::GAME_MODE_ENTITY {
                 return None;
@@ -380,6 +438,51 @@ impl EcsScriptWorld<'_> {
         }
         let sub = self.subject_comp()?;
         if entity != sub.entity {
+            if self.owner_input().is_some() {
+                if !self.is_owner_site(site) {
+                    return None;
+                }
+                if let Some(source) = self
+                    .vitals_comp()
+                    .and_then(|v| v.death_source.as_ref())
+                    .filter(|source| source.target.target == entity)
+                {
+                    return source.target.tags.presence(tag);
+                }
+                if let Some(owner) = self.owner_input() {
+                    if let Some(present) = owner
+                        .sighting_source
+                        .filter(|source| source.entity == entity)
+                        .and_then(|source| {
+                            let index = crate::pve_encounter::messages::SIGHTING_TAGS
+                                .iter()
+                                .position(|&known| known == tag)?;
+                            source.tags[index]
+                        })
+                        .or_else(|| {
+                            owner
+                                .deadeye_scene
+                                .view_subjects
+                                .get(&entity)
+                                .and_then(|subject| subject.tags.presence(tag))
+                        })
+                    {
+                        return Some(present);
+                    }
+                }
+                if let Some(entities) = self.spatial_frame().and_then(|f| f.entity_facts()) {
+                    if let Some(facts) = entities.get(&entity) {
+                        return facts.tags.presence(tag);
+                    }
+                }
+                if self.tags_mods().is_some_and(|t| {
+                    t.spawned_possessables.contains_key(&entity)
+                        || t.pet_positions.contains_key(&entity)
+                }) || entity >= 0xc008_0000
+                {
+                    return Some(false);
+                }
+            }
             return None;
         }
         if let Some(tags) = self.tags_mods() {
@@ -389,6 +492,9 @@ impl EcsScriptWorld<'_> {
             if let Some(base) = &tags.base_target_tags {
                 return Some(base.contains(&tag));
             }
+        }
+        if self.owner_input().is_some() {
+            return None;
         }
         let body = self.graphs().entity_body(sub.body_definition)?;
         Some(body.target_tags.as_ref()?.contains(&tag))
@@ -400,10 +506,13 @@ impl EcsScriptWorld<'_> {
         effect: TargetTagEffect,
         active: bool,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_set_target_tag_effect(site, effect, active);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
-        if site.entity != sub.entity {
+        if site.entity != sub.entity || effect.entity != sub.entity {
             return false;
         }
         self.tags_mods_mut()
@@ -462,8 +571,11 @@ impl EcsScriptWorld<'_> {
         targets: &[u32],
         effect: u64,
         param: Option<f64>,
-        _elapsed_ms: u64,
+        elapsed_ms: u64,
     ) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_set_target_aura(site, targets, effect, param, elapsed_ms);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -482,21 +594,37 @@ impl EcsScriptWorld<'_> {
         true
     }
 
-    pub(super) fn ecs_spawn_pet(&mut self, _site: Site, _spawn: PetSpawn) -> Option<u32> {
+    pub(super) fn ecs_spawn_pet(&mut self, site: Site, spawn: PetSpawn) -> Option<u32> {
+        if self.owner_input().is_some() {
+            return self.owner_spawn_pet(site, spawn);
+        }
         None
     }
 
-    pub(super) fn ecs_despawn_pet(&mut self, _site: Site, _entity: u32) -> bool {
+    pub(super) fn ecs_despawn_pet(&mut self, site: Site, entity: u32) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_despawn_pet(site, entity);
+        }
         false
     }
 
-    pub(super) fn ecs_request_possess_entity(&mut self, _site: Site, _target: u32) -> bool {
+    pub(super) fn ecs_request_possess_entity(&mut self, site: Site, target: u32) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_request_possess_entity(site, target);
+        }
         false
     }
 
-    pub(super) fn ecs_observe_local_game_message(&mut self, _site: Site, _message: u64) {}
+    pub(super) fn ecs_observe_local_game_message(&mut self, site: Site, message: u64) {
+        if self.owner_input().is_some() {
+            self.owner_observe_local_game_message(site, message);
+        }
+    }
 
-    pub(super) fn ecs_duplicate_target_entity(&mut self, _site: Site, _target: u32) -> bool {
+    pub(super) fn ecs_duplicate_target_entity(&mut self, site: Site, target: u32) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_duplicate_target_entity(site, target);
+        }
         false
     }
 
@@ -505,6 +633,19 @@ impl EcsScriptWorld<'_> {
         site: Site,
         filter: &Json,
     ) -> Option<SceneFilterPolicy> {
+        if self.npc_pair().is_some() {
+            return self.npc_scene_filter_policy(site, filter);
+        }
+        if self.is_owner_site(site) {
+            if let Some(policy) = EntityScriptHost::decode_scene_filter_policy(
+                filter,
+                self.spatial_frame().is_some(),
+            ) {
+                return Some(policy);
+            }
+            let source = self.vitals_comp()?.death_source.as_ref()?;
+            return self.ecs_settled_scene_filter_policy(site, filter, &source.target);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity || self.spatial_frame().is_none() {
             return None;
@@ -518,11 +659,47 @@ impl EcsScriptWorld<'_> {
         filter: &Json,
         _target: &HealthTargetFacts,
     ) -> Option<SceneFilterPolicy> {
+        if self.owner_input().is_some() {
+            use crate::script_expr::{FilterPredicate, FilterRelation};
+            return (self.is_owner_site(site)
+                && filter["m_66747E7D"] == 2
+                && filter
+                    .get("m_89831602")
+                    .is_none_or(|v| v.is_null() || v == 0)
+                && filter.get("m_condition").is_none_or(Json::is_null))
+            .then_some(SceneFilterPolicy {
+                relation: FilterRelation::Hostile,
+                predicate: FilterPredicate::None,
+            });
+        }
         self.ecs_scene_filter_policy(site, filter)
     }
 
-    pub(super) fn ecs_entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
+    pub(super) fn ecs_entity_filter_flags(&self, site: Site, entity: u32) -> Option<u64> {
+        if self.npc_pair().is_some() {
+            return self.npc_entity_filter_flags(entity);
+        }
         let sub = self.subject_comp()?;
+        if self.owner_input().is_some() {
+            if !self.is_owner_site(site) {
+                return None;
+            }
+            if entity == sub.entity {
+                return Some(self.owner_own_filter_flags() | crate::game_combat::DAMAGEABLE_BODY_MASK);
+            }
+            return self
+                .owner_input()
+                .and_then(|o| o.sighting_source)
+                .filter(|source| source.entity == entity)
+                .and_then(|source| source.filter_flags)
+                .or_else(|| {
+                    self.vitals_comp()
+                        .and_then(|v| v.death_source.as_ref())
+                        .filter(|source| source.target.target == entity)
+                        .and_then(|source| source.target.filter_flags)
+                })
+                .or_else(|| self.spatial_frame()?.actor_filter_flags(entity));
+        }
         if entity == sub.entity {
             return Some(sub.filter_flags());
         }
@@ -537,11 +714,44 @@ impl EcsScriptWorld<'_> {
 
     pub(super) fn ecs_entities_hostile(
         &self,
-        _site: Site,
+        site: Site,
         source: u32,
         target: u32,
         option: bool,
     ) -> Option<bool> {
+        if self.owner_input().is_some() {
+            if !self.is_owner_site(site) {
+                return None;
+            }
+            if !crate::script_expr::valid_entity(source)
+                || !crate::script_expr::valid_entity(target)
+                || source == target
+            {
+                return Some(false);
+            }
+            let left = self.ecs_entity_filter_flags(site, source);
+            let right = self.ecs_entity_filter_flags(site, target);
+            if let (Some(left), Some(right)) = (left, right) {
+                if let Some(hostile) = crate::pve_encounter::host::ordinary_hostility(left, right) {
+                    return Some(hostile);
+                }
+            }
+            let sub = self.subject_comp()?;
+            let team_of = |ent: u32| -> Option<u8> {
+                if ent == sub.entity {
+                    return crate::match_scene::team_from_spawn_filter(sub.body_filter);
+                }
+                self.spatial_frame()?
+                    .candidates()
+                    .iter()
+                    .find(|c| c.entity == ent)
+                    .and_then(|c| c.team)
+            };
+            if let (Some(a), Some(b)) = (team_of(source), team_of(target)) {
+                return Some(a != b);
+            }
+            return self.spatial_frame().is_some().then_some(false);
+        }
         if self.env().free_for_all {
             return Some(source != target);
         }
@@ -561,6 +771,15 @@ impl EcsScriptWorld<'_> {
         target: &HealthTargetFacts,
         option: bool,
     ) -> Option<bool> {
+        if self.owner_input().is_some() {
+            let sub = self.subject_comp()?;
+            if !self.is_owner_site(site) || source != sub.entity || option {
+                return None;
+            }
+            let left = self.owner_own_filter_flags();
+            let right = target.filter_flags?;
+            return crate::pve_encounter::host::ordinary_hostility(left, right);
+        }
         let _ = (site, source, target, option);
         None
     }
@@ -580,21 +799,33 @@ impl EcsScriptWorld<'_> {
 
     pub(super) fn ecs_set_same_team_contact_suppressed(
         &mut self,
-        _site: Site,
-        _suppressed: bool,
+        site: Site,
+        suppressed: bool,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_set_same_team_contact_suppressed(site, suppressed);
+        }
         false
     }
 
     pub(super) fn ecs_set_outgoing_damage_filter(
         &mut self,
-        _site: Site,
-        _adjustment: Option<f64>,
+        site: Site,
+        adjustment: Option<f64>,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_set_outgoing_damage_filter(site, adjustment);
+        }
         false
     }
 
-    pub(super) fn ecs_entity_knockback_scale(&self, _site: Site, _entity: u32) -> f64 {
+    pub(super) fn ecs_entity_knockback_scale(&self, _site: Site, entity: u32) -> f64 {
+        if let Some(sub) = self.subject_comp() {
+            if entity == sub.entity && crate::game_heroes::hero_slug(sub.hero) == Some("reinhardt")
+            {
+                return 0.7;
+            }
+        }
         1.0
     }
 

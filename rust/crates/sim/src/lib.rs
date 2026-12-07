@@ -25,6 +25,7 @@ pub use orpheus_wire::{
 };
 
 pub mod ecs;
+pub mod deadeye;
 pub mod entity_script_host;
 pub mod facing;
 pub mod hero_ability_rules;

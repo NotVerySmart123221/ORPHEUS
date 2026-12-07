@@ -1,7 +1,11 @@
 use super::{weapons::*, *};
+use crate::game_content::TUTORIAL_MODE;
+use crate::pve_encounter::messages::BOSS_INTRO_ENDED;
 use crate::pve_encounter::navigation::{JUNKRAT, REAPER, ROADHOG, SUMMONER, WITCH};
 use crate::script_control::LEGACY_PROJECTILE_CONTROL;
-use crate::script_init::World;
+use crate::script_graph::asset_guid;
+use crate::script_init::{TargetTagEffect, World};
+use crate::vitals::PoolKind;
 
 #[test]
 fn npc_direct_projectile_uses_the_resolved_launch_lift_in_its_sweep() {
@@ -106,25 +110,20 @@ fn authored_pose_queries_read_live_npc_pose_with_static_fallback() {
         game_params: None,
         mode_voice_set: None,
     };
-    let mut vitals = definition.pools.vitals();
-    let mut retirement_requested = false;
-    let mut messages = VecDeque::new();
-    let mut tags = TargetTagEffects::default();
-    let mut behaviors = Default::default();
-    let mut control = AiControlRecords::default();
-    let empty = Variables::new();
-    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-        retirement_requested: &mut retirement_requested,
-        messages: &mut messages,
-        target_tag_effects: &mut tags,
-        behavior_records: &mut behaviors,
-        control_records: &mut control,
-        binding: &binding,
-        graphs: &graphs,
-        vitals: &mut vitals,
-        body_variables: &empty,
-        controller_variables: &empty,
-    });
+    let vitals = definition.pools.vitals();
+    let (mut ecs, subject) = build_npc_ecs_world(
+        Arc::clone(&graphs),
+        &binding,
+        vitals,
+        TargetTagEffects::default(),
+        AiControlRecords::default(),
+        Default::default(),
+        VecDeque::new(),
+        false,
+        Variables::new(),
+        Variables::new(),
+    );
+    let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
     assert_eq!(world.authored_position(binding.body), Some(pose.position));
     assert_eq!(world.forward(binding.body), None);
     let axis = std::f64::consts::FRAC_1_SQRT_2;
@@ -170,28 +169,22 @@ fn npc_bound_body_angles_follow_the_live_pose_outside_encounter_mode() {
         game_params: None,
         mode_voice_set: None,
     };
-    let mut vitals = definition.pools.vitals();
-    let mut retirement_requested = false;
-    let mut messages = VecDeque::new();
-    let mut tags = TargetTagEffects::default();
-    let mut behaviors = Default::default();
-    let mut control = AiControlRecords::default();
-    let empty = Variables::new();
     for (pose, angles) in poses.iter().zip(expected) {
         binding.pose.yaw = i32::try_from(pose["yaw"].as_i64().unwrap()).unwrap();
         binding.pose.pitch = i32::try_from(pose["pitch"].as_i64().unwrap()).unwrap();
-        let world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement_requested,
-            messages: &mut messages,
-            target_tag_effects: &mut tags,
-            behavior_records: &mut behaviors,
-            control_records: &mut control,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &empty,
-            controller_variables: &empty,
-        });
+        let (mut ecs, subject) = build_npc_ecs_world(
+            Arc::clone(&graphs),
+            &binding,
+            definition.pools.vitals(),
+            TargetTagEffects::default(),
+            AiControlRecords::default(),
+            Default::default(),
+            VecDeque::new(),
+            false,
+            Variables::new(),
+            Variables::new(),
+        );
+        let world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
         for (axis, key) in [(BodyAngle::Yaw, "yaw"), (BodyAngle::Pitch, "pitch")] {
             assert_eq!(world.body_angle(0, axis), AngleQuery::Unbound);
             assert_eq!(
@@ -239,11 +232,11 @@ fn shared_captured_aim_lifecycle_contract() {
         game_params: None,
         mode_voice_set: None,
     };
-    let mut vitals = definition.pools.vitals();
-    let mut retirement_requested = false;
-    let mut messages = VecDeque::new();
-    let mut tags = TargetTagEffects::default();
-    let mut behaviors = Default::default();
+    let vitals = definition.pools.vitals();
+    let retirement_requested = false;
+    let messages = VecDeque::new();
+    let tags = TargetTagEffects::default();
+    let behaviors = Default::default();
     let mut control = AiControlRecords::default();
     let empty = Variables::new();
     let earlier = Site {
@@ -253,18 +246,19 @@ fn shared_captured_aim_lifecycle_contract() {
         node: Some(45),
     };
     control.cinematic_aim.insert(earlier, [8192, 0]);
-    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-        retirement_requested: &mut retirement_requested,
-        messages: &mut messages,
-        target_tag_effects: &mut tags,
-        behavior_records: &mut behaviors,
-        control_records: &mut control,
-        binding: &binding,
-        graphs: &graphs,
-        vitals: &mut vitals,
-        body_variables: &empty,
-        controller_variables: &empty,
-    });
+    let (mut ecs, subject) = build_npc_ecs_world(
+        Arc::clone(&graphs),
+        &binding,
+        vitals,
+        tags,
+        control,
+        behaviors,
+        messages,
+        retirement_requested,
+        empty.clone(),
+        empty,
+    );
+    let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
     let mut roots = Vec::new();
     for (id, yaw, pitch) in [(1, 30.5, -22.5), (2, 90.0, 90.0)] {
         let mut root = script_init::Root::new(id, 0x224e);
@@ -298,12 +292,20 @@ fn shared_captured_aim_lifecycle_contract() {
         "{:?}",
         snapshot.diagnostics
     );
+    fn npc<'a>(
+        world: &'a crate::room_script_world::RoomScriptWorld<'_>,
+    ) -> &'a crate::room_script_world::components::ScriptNpcPairComponent {
+        world
+            .world
+            .get::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+            .unwrap()
+    }
     assert_eq!(
-        world.as_enemy_mut().control_records.cinematic_aim[&first],
+        npc(&world).control_records.cinematic_aim[&first],
         [5552, -4096]
     );
     assert_eq!(
-        world.as_enemy_mut().control_records.cinematic_aim[&second],
+        npc(&world).control_records.cinematic_aim[&second],
         [16384, 16202]
     );
     assert!(matches!(
@@ -315,7 +317,7 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.advance_frame(1, &mut world).unwrap();
     assert_eq!(
-        world.as_enemy_mut().control_records.cinematic_aim[&first],
+        npc(&world).control_records.cinematic_aim[&first],
         [5552, -4096],
         "selector1 retains captured angles"
     );
@@ -324,14 +326,13 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.run_now(&mut world).unwrap();
     assert!(
-        !world
-            .as_enemy_mut()
+        !npc(&world)
             .control_records
             .cinematic_aim
             .contains_key(&second)
     );
     assert_eq!(
-        world.as_enemy_mut().control_records.cinematic_aim.last(),
+        npc(&world).control_records.cinematic_aim.last(),
         Some((&first, &[5552, -4096]))
     );
     assert!(matches!(
@@ -343,7 +344,7 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.run_now(&mut world).unwrap();
     assert_eq!(
-        world.as_enemy_mut().control_records.cinematic_aim.last(),
+        npc(&world).control_records.cinematic_aim.last(),
         Some((&earlier, &[8192, 0]))
     );
     component
@@ -351,7 +352,7 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.run_now(&mut world).unwrap();
     assert_eq!(
-        world.as_enemy_mut().control_records.cinematic_aim[&first],
+        npc(&world).control_records.cinematic_aim[&first],
         [-16384, -4096]
     );
     assert!(!world.set_captured_aim_lock(first, Some([f64::NAN, 0.0])));
@@ -359,7 +360,7 @@ fn shared_captured_aim_lifecycle_contract() {
         .queue_message(1, 0x0240000000000002, Variables::new())
         .unwrap();
     component.run_now(&mut world).unwrap();
-    assert_eq!(world.as_enemy_mut().control_records.cinematic_aim.len(), 1);
+    assert_eq!(npc(&world).control_records.cinematic_aim.len(), 1);
 }
 
 #[test]
@@ -415,25 +416,19 @@ fn shared_flashbang_velocity_action_contract() {
             game_params: None,
             mode_voice_set: None,
         };
-        let mut vitals = definition.pools.vitals();
-        let mut retirement_requested = false;
-        let mut messages = VecDeque::new();
-        let mut tags = TargetTagEffects::default();
-        let mut behaviors = Default::default();
-        let mut control = AiControlRecords::default();
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement_requested,
-            messages: &mut messages,
-            target_tag_effects: &mut tags,
-            behavior_records: &mut behaviors,
-            control_records: &mut control,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &empty,
-            controller_variables: &empty,
-        });
+        let (mut ecs, subject) = build_npc_ecs_world(
+            Arc::clone(&graphs),
+            &binding,
+            definition.pools.vitals(),
+            TargetTagEffects::default(),
+            AiControlRecords::default(),
+            Default::default(),
+            VecDeque::new(),
+            false,
+            Variables::new(),
+            Variables::new(),
+        );
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
         let site = Site {
             entity: binding.body,
             instance: 1,
@@ -465,7 +460,12 @@ fn shared_flashbang_velocity_action_contract() {
             accepted.then_some(&Value::Bool(true))
         );
         assert_eq!(
-            world.as_enemy_mut().control_records.velocity_changes,
+            world
+                .world
+                .get::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+                .unwrap()
+                .control_records
+                .velocity_changes,
             if accepted {
                 vec![(
                     active_frame,
@@ -496,7 +496,11 @@ fn shared_flashbang_velocity_action_contract() {
             }
             assert!(!world.edit_velocity(site, source_frame, Value::Float(high), true));
             world
-                .as_enemy_mut()
+                .world
+                .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(
+                    world.subject,
+                )
+                .unwrap()
                 .control_records
                 .velocity_changes
                 .resize(
@@ -505,17 +509,33 @@ fn shared_flashbang_velocity_action_contract() {
                 );
             assert!(!world.cap_horizontal_velocity(site, source_frame, high));
             assert_eq!(
-                world.as_enemy_mut().control_records.velocity_changes.len(),
+                world
+                    .world
+                    .get::<crate::room_script_world::components::ScriptNpcPairComponent>(
+                        world.subject
+                    )
+                    .unwrap()
+                    .control_records
+                    .velocity_changes
+                    .len(),
                 MAX_INIT_WORK
             );
             world
-                .as_enemy_mut()
+                .world
+                .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(
+                    world.subject,
+                )
+                .unwrap()
                 .control_records
                 .velocity_changes
                 .clear();
             assert!(
                 world
-                    .as_enemy_mut()
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(
+                        world.subject,
+                    )
+                    .unwrap()
                     .vitals
                     .damage(
                         f64::MAX,
@@ -530,7 +550,11 @@ fn shared_flashbang_velocity_action_contract() {
             assert!(!world.cap_horizontal_velocity(site, source_frame, high));
             assert!(
                 world
-                    .as_enemy_mut()
+                    .world
+                    .get::<crate::room_script_world::components::ScriptNpcPairComponent>(
+                        world.subject
+                    )
+                    .unwrap()
                     .control_records
                     .velocity_changes
                     .is_empty()
@@ -576,28 +600,24 @@ fn shared_flashbang_targeted_message_contract() {
         game_params: None,
         mode_voice_set: None,
     };
-    let mut vitals = definition.pools.vitals();
-    let mut retirement_requested = false;
-    let mut messages = VecDeque::new();
-    let mut tags = TargetTagEffects::default();
-    let mut behaviors = Default::default();
-    let mut control = AiControlRecords {
+    let vitals = definition.pools.vitals();
+    let control = AiControlRecords {
         defenders: Arc::from([target, other]),
         ..Default::default()
     };
-    let empty = Variables::new();
-    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-        retirement_requested: &mut retirement_requested,
-        messages: &mut messages,
-        target_tag_effects: &mut tags,
-        behavior_records: &mut behaviors,
-        control_records: &mut control,
-        binding: &binding,
-        graphs: &graphs,
-        vitals: &mut vitals,
-        body_variables: &empty,
-        controller_variables: &empty,
-    });
+    let (mut ecs, subject) = build_npc_ecs_world(
+        Arc::clone(&graphs),
+        &binding,
+        vitals,
+        TargetTagEffects::default(),
+        control,
+        Default::default(),
+        VecDeque::new(),
+        false,
+        Variables::new(),
+        Variables::new(),
+    );
+    let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
     let mut root = script_init::Root::new(1, 0x224e);
     root.variables
         .extend([(28714, Value::Entity(target)), (1903, amount.clone())]);
@@ -639,7 +659,9 @@ fn shared_flashbang_targeted_message_contract() {
         ));
     }
     world
-        .as_enemy_mut()
+        .world
+        .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+        .unwrap()
         .control_records
         .defender_messages
         .resize(
@@ -653,12 +675,16 @@ fn shared_flashbang_targeted_message_contract() {
         &params
     ));
     world
-        .as_enemy_mut()
+        .world
+        .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+        .unwrap()
         .control_records
         .defender_messages
         .truncate(1);
     let request = world
-        .as_enemy_mut()
+        .world
+        .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+        .unwrap()
         .control_records
         .defender_messages
         .pop()
@@ -666,7 +692,14 @@ fn shared_flashbang_targeted_message_contract() {
     assert_eq!(request.source, source);
     assert_eq!(request.target, Some(target));
     assert_eq!(request.parameters, params);
-    assert!(world.as_enemy_mut().messages.is_empty());
+    assert!(
+        world
+            .world
+            .get::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+            .unwrap()
+            .messages
+            .is_empty()
+    );
     for body in [target, other] {
         let mut receiver = Component::start(
             Arc::clone(&graphs),
@@ -747,25 +780,20 @@ fn shared_self_damage_clock_contract() {
             spawn_anchors: None,
             game_params: None,
         };
-        let mut vitals = Vitals::new(contract["health"].as_f64().unwrap(), 0.0, 0.0);
-        let mut retirement = false;
-        let mut messages = VecDeque::new();
-        let mut behaviors = IndexMap::new();
-        let mut controls = AiControlRecords::default();
-        let mut tags = TargetTagEffects::default();
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement,
-            messages: &mut messages,
-            behavior_records: &mut behaviors,
-            control_records: &mut controls,
-            target_tag_effects: &mut tags,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &empty,
-            controller_variables: &empty,
-        });
+        let vitals = Vitals::new(contract["health"].as_f64().unwrap(), 0.0, 0.0);
+        let (mut ecs, subject) = build_npc_ecs_world(
+            Arc::clone(&graphs),
+            &binding,
+            vitals,
+            TargetTagEffects::default(),
+            AiControlRecords::default(),
+            IndexMap::new(),
+            VecDeque::new(),
+            false,
+            Variables::new(),
+            Variables::new(),
+        );
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
         let site = Site {
             entity: binding.body,
             instance: 1,
@@ -779,11 +807,20 @@ fn shared_self_damage_clock_contract() {
             },
             10_000.0
         ));
-        assert!(world.as_enemy_mut().vitals.death().is_none());
+        fn get_vitals<'a>(
+            world: &'a crate::room_script_world::RoomScriptWorld<'_>,
+        ) -> &'a Vitals {
+            &world
+                .world
+                .get::<crate::room_script_world::components::ScriptVitalsComponent>(world.subject)
+                .unwrap()
+                .vitals
+        }
+        assert!(get_vitals(&world).death().is_none());
         assert!(world.self_damage(site, contract["damage"].as_f64().unwrap()));
-        assert_eq!(world.as_enemy_mut().vitals.total(), 0.0);
+        assert_eq!(get_vitals(&world).total(), 0.0);
         assert_eq!(
-            world.as_enemy_mut().vitals.death(),
+            get_vitals(&world).death(),
             Some(crate::vitals::Death {
                 time,
                 frame,
@@ -797,7 +834,7 @@ fn shared_self_damage_clock_contract() {
             assert_eq!(
                 crate::pve_encounter::host::common_corpse_due(
                     0x02e0_0000_0000_0175,
-                    world.as_enemy_mut().vitals.death().map(|death| death.frame),
+                    get_vitals(&world).death().map(|death| death.frame),
                     frame + contract[key].as_u64().unwrap() as u32,
                 ),
                 expected,
@@ -884,38 +921,38 @@ fn local_health_events_capture_ai_self_damage_only_when_enabled() {
                 .add_temporary_shield(SHIELD, shield_amount, false)
                 .unwrap();
         }
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut scripts.retirement_requested,
-            messages: &mut scripts.messages,
-            behavior_records: &mut scripts.behavior_records,
-            control_records: &mut scripts.control_records,
-            target_tag_effects: &mut scripts.target_tag_effects,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &empty,
-            controller_variables: &empty,
-        });
-        for ((attempt, accepted), remaining) in attempts.iter().zip(accepted).zip(remaining) {
-            let site = Site {
-                entity: u32::try_from(attempt["actor"].as_u64().unwrap()).unwrap(),
-                instance: 1,
-                graph: 42,
-                node: None,
-            };
-            let damage = attempt["damage"].as_f64().unwrap();
-            assert_eq!(
-                world.self_damage(site, damage),
-                accepted.as_bool().unwrap(),
-                "{attempt}"
-            );
-            assert_eq!(
-                world.as_enemy_mut().vitals.total(),
-                remaining.as_f64().unwrap(),
-                "{attempt}"
-            );
-        }
+        scripts.with_npc_ecs_world(
+            &binding,
+            &mut vitals,
+            Variables::new(),
+            Variables::new(),
+            |_body, _controller, world| {
+                for ((attempt, accepted), remaining) in attempts.iter().zip(accepted).zip(remaining)
+                {
+                    let site = Site {
+                        entity: u32::try_from(attempt["actor"].as_u64().unwrap()).unwrap(),
+                        instance: 1,
+                        graph: 42,
+                        node: None,
+                    };
+                    let damage = attempt["damage"].as_f64().unwrap();
+                    assert_eq!(
+                        world.self_damage(site, damage),
+                        accepted.as_bool().unwrap(),
+                        "{attempt}"
+                    );
+                    let total = world
+                        .world
+                        .get::<crate::room_script_world::components::ScriptVitalsComponent>(
+                            world.subject,
+                        )
+                        .unwrap()
+                        .vitals
+                        .total();
+                    assert_eq!(total, remaining.as_f64().unwrap(), "{attempt}");
+                }
+            },
+        );
         let changes = scripts.take_local_health_changes();
         let actual: Vec<_> = changes
             .iter()
@@ -1410,25 +1447,20 @@ fn authored_boss_intro_end_releases_the_paired_controller_facing() {
         game_params: None,
     };
     let mut vitals = Vitals::new(250.0, 0.0, 0.0);
-    let mut messages = VecDeque::new();
-    let mut behavior_records = IndexMap::new();
-    let mut control_records = AiControlRecords::default();
-    let mut target_tag_effects = TargetTagEffects::default();
+    let (mut ecs, subject) = build_npc_ecs_world(
+        Arc::clone(&graphs),
+        &binding,
+        vitals.clone(),
+        TargetTagEffects::default(),
+        AiControlRecords::default(),
+        IndexMap::new(),
+        VecDeque::new(),
+        false,
+        Variables::new(),
+        Variables::new(),
+    );
     let (body, controller) = {
-        let empty = Variables::new();
-        let mut retirement_requested = false;
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement_requested,
-            messages: &mut messages,
-            behavior_records: &mut behavior_records,
-            control_records: &mut control_records,
-            target_tag_effects: &mut target_tag_effects,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &empty,
-            controller_variables: &empty,
-        });
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
         let mut intro = Root::listener(1, 0x0ce0, Some(3));
         intro
             .variables
@@ -1458,7 +1490,31 @@ fn authored_boss_intro_end_releases_the_paired_controller_facing() {
         .unwrap();
         (body, controller)
     };
+    vitals = std::mem::replace(
+        &mut ecs
+            .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(subject)
+            .unwrap()
+            .vitals,
+        Vitals::empty(),
+    );
+    let target_tag_effects = std::mem::take(
+        &mut ecs
+            .get_mut::<crate::room_script_world::components::ScriptTagsAndModsComponent>(subject)
+            .unwrap()
+            .target_tag_effects,
+    );
+    let (control_records, behavior_records, messages) = {
+        let mut npc = ecs
+            .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(subject)
+            .unwrap();
+        (
+            std::mem::take(&mut npc.control_records),
+            std::mem::take(&mut npc.behavior_records),
+            std::mem::take(&mut npc.messages),
+        )
+    };
     let mut scripts = EnemyScripts {
+        graphs: Arc::clone(&graphs),
         body,
         controller,
         control_records,
@@ -1565,13 +1621,7 @@ fn authored_flashbang_wrapper_sets_the_loaded_hit_effect_schema() {
             spawn_anchors: Some(Arc::default()),
             game_params: None,
         };
-        let mut vitals = definition.pools.vitals();
-        let mut retirement_requested = false;
-        let mut messages = VecDeque::new();
-        let mut tags = TargetTagEffects::default();
-        let mut behaviors = Default::default();
-        let mut control = AiControlRecords::default();
-        let empty = Variables::new();
+        let vitals = definition.pools.vitals();
         let record = graphs.enemy_body(binding.pair.body).unwrap();
         let initial =
             script_init::player_entity_variables(record, vitals.total(), vitals.maximum());
@@ -1579,19 +1629,19 @@ fn authored_flashbang_wrapper_sets_the_loaded_hit_effect_schema() {
         if control_immune {
             roots.push(script_init::Root::listener(100, 0x01c9, Some(20)));
         }
-        vitals = Vitals::empty();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement_requested,
-            messages: &mut messages,
-            target_tag_effects: &mut tags,
-            behavior_records: &mut behaviors,
-            control_records: &mut control,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &initial,
-            controller_variables: &empty,
-        });
+        let (mut ecs, subject) = build_npc_ecs_world(
+            Arc::clone(&graphs),
+            &binding,
+            Vitals::empty(),
+            TargetTagEffects::default(),
+            AiControlRecords::default(),
+            Default::default(),
+            VecDeque::new(),
+            false,
+            initial.clone(),
+            Variables::new(),
+        );
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
         let mut component = Component::start_with_public_schema(
             Arc::clone(&graphs),
             binding.body,
@@ -2010,9 +2060,17 @@ fn shared_retired_entity_contract() {
             self.world.entity_exists(entity)
         }
         fn entity_team(&mut self, entity: u32) -> Option<i8> {
+            let body = self
+                .world
+                .world
+                .get::<crate::room_script_world::components::ScriptSubjectComponent>(
+                    self.world.subject,
+                )
+                .unwrap()
+                .entity;
             self.world.entity_team(
                 Site {
-                    entity: self.world.as_enemy().binding.body,
+                    entity: body,
                     instance: 1,
                     graph: 0x7000,
                     node: Some(0),
@@ -2088,25 +2146,19 @@ fn shared_retired_entity_contract() {
                 }])
             }),
         };
-        let mut behaviors = IndexMap::new();
-        let mut controls = AiControlRecords::default();
-        let mut messages = VecDeque::new();
-        let mut retirement_requested = false;
-        let mut target_tag_effects = TargetTagEffects::default();
-        let mut vitals = definition.pools.vitals();
-        let empty = Variables::new();
-        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-            retirement_requested: &mut retirement_requested,
-            binding: &binding,
-            graphs: &graphs,
-            vitals: &mut vitals,
-            body_variables: &empty,
-            controller_variables: &empty,
-            behavior_records: &mut behaviors,
-            control_records: &mut controls,
-            messages: &mut messages,
-            target_tag_effects: &mut target_tag_effects,
-        });
+        let (mut ecs, subject) = build_npc_ecs_world(
+            Arc::clone(&graphs),
+            &binding,
+            definition.pools.vitals(),
+            TargetTagEffects::default(),
+            AiControlRecords::default(),
+            IndexMap::new(),
+            VecDeque::new(),
+            false,
+            Variables::new(),
+            Variables::new(),
+        );
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
         let mut host = Host {
             world: &mut world,
             target,
@@ -2153,25 +2205,19 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         spawn_anchors: None,
         game_params: None,
     };
-    let mut behaviors = indexmap::IndexMap::new();
-    let mut controls = AiControlRecords::default();
-    let mut messages = VecDeque::new();
-    let mut retirement_requested = false;
-    let mut target_tag_effects = TargetTagEffects::default();
-    let mut vitals = definition.pools.vitals();
-    let empty = Variables::new();
-    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
-        retirement_requested: &mut retirement_requested,
-        binding: &binding,
-        graphs: &graphs,
-        vitals: &mut vitals,
-        body_variables: &empty,
-        controller_variables: &empty,
-        behavior_records: &mut behaviors,
-        control_records: &mut controls,
-        messages: &mut messages,
-        target_tag_effects: &mut target_tag_effects,
-    });
+    let (mut ecs, subject) = build_npc_ecs_world(
+        Arc::clone(&graphs),
+        &binding,
+        definition.pools.vitals(),
+        TargetTagEffects::default(),
+        AiControlRecords::default(),
+        indexmap::IndexMap::new(),
+        VecDeque::new(),
+        false,
+        Variables::new(),
+        Variables::new(),
+    );
+    let mut world = crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject);
     let site = |node| Site {
         entity: binding.controller,
         instance: 1,
@@ -2197,9 +2243,16 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
             Some(true)
         );
     }
-    assert_eq!(
+    fn npc_ref<'a>(
+        world: &'a crate::room_script_world::RoomScriptWorld<'_>,
+    ) -> &'a crate::room_script_world::components::ScriptNpcPairComponent {
         world
-            .as_enemy()
+            .world
+            .get::<crate::room_script_world::components::ScriptNpcPairComponent>(world.subject)
+            .unwrap()
+    }
+    assert_eq!(
+        npc_ref(&world)
             .behavior_records
             .keys()
             .map(|key| key.2)
@@ -2210,8 +2263,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
     updated.inputs[0] = 3.0;
     world.ai_behavior_request(site(1), updated, true);
     assert_eq!(
-        world
-            .as_enemy()
+        npc_ref(&world)
             .behavior_records
             .keys()
             .map(|key| key.2)
@@ -2219,13 +2271,12 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         [4, 2, 3, 1]
     );
     assert_eq!(
-        world.as_enemy_mut().behavior_records[&(binding.controller, 1, 1)].inputs[0],
+        npc_ref(&world).behavior_records[&(binding.controller, 1, 1)].inputs[0],
         3.0
     );
     world.ai_behavior_request(site(2), record(10.0, false), false);
     assert_eq!(
-        world
-            .as_enemy()
+        npc_ref(&world)
             .behavior_records
             .keys()
             .map(|key| key.2)
@@ -2267,8 +2318,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         );
     }
     let ordered = |world: &crate::room_script_world::RoomScriptWorld<'_>| {
-        world
-            .as_enemy()
+        npc_ref(world)
             .control_records
             .weapons
             .keys()
@@ -2276,10 +2326,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ordered(&world), [4, 2, 3, 1]);
-    assert_eq!(
-        world.as_enemy_mut().control_records.weapons[&site(1)],
-        weapon
-    );
+    assert_eq!(npc_ref(&world).control_records.weapons[&site(1)], weapon);
     assert_eq!(
         world.ai_weapon_override(site(5), AiWeaponOverride { slot: 1, ..weapon }, true),
         Some(false)
@@ -2364,17 +2411,26 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         assert_eq!(world.health_pool_current(invalid, 3), None);
         assert_eq!(world.remove_health_pool(invalid, 3), None);
     }
-    assert_eq!(world.as_enemy_mut().vitals.total(), 275.0);
+    fn vitals_ref<'a>(
+        world: &'a crate::room_script_world::RoomScriptWorld<'_>,
+    ) -> &'a Vitals {
+        &world
+            .world
+            .get::<crate::room_script_world::components::ScriptVitalsComponent>(world.subject)
+            .unwrap()
+            .vitals
+    }
+    assert_eq!(vitals_ref(&world).total(), 275.0);
     let wave_site = Site {
         entity: binding.body,
         graph: 0x0cbc,
         ..source
     };
     let bonus = world.add_wave_health(wave_site, 750.0).unwrap().unwrap();
-    assert_eq!(world.as_enemy_mut().vitals.total(), 1025.0);
+    assert_eq!(vitals_ref(&world).total(), 1025.0);
     assert_eq!(world.add_wave_health(wave_site, 750.0), None);
     assert_eq!(world.remove_health_pool(wave_site, bonus), Some(750.0));
-    assert_eq!(world.as_enemy_mut().vitals.total(), 275.0);
+    assert_eq!(vitals_ref(&world).total(), 275.0);
     assert_eq!(world.entity_hero(source, binding.body), Some(binding.hero));
     assert_eq!(world.entity_hero(source, binding.controller), None);
     assert_eq!(
@@ -2417,7 +2473,12 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         world.entity_filter_flags(source, binding.body),
         Some(0x1000001)
     );
-    world.as_enemy_mut().vitals.damage(
+    world
+        .world
+        .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(world.subject)
+        .unwrap()
+        .vitals
+        .damage(
         1000.0,
         crate::vitals::Death {
             time: 0.0,

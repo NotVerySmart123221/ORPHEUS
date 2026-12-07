@@ -151,7 +151,7 @@ impl RoomSimulation {
             .copied()
     }
 
-    #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn clear_all_status_scripts_ecs(&mut self) {
         let to_despawn: Vec<Entity> = self
             .world

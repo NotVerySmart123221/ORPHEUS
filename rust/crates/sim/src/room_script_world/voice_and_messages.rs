@@ -1,9 +1,9 @@
 //! Voice playback, room cues, cross-entity messages, script spawning,
-//! and encounter director entity creation for [`super::ecs_host::EcsScriptWorld`].
+//! and encounter director entity creation for [`super::ecs_host::RoomScriptWorld`].
 
 use std::sync::Arc;
 
-use super::ecs_host::EcsScriptWorld;
+use super::RoomScriptWorld;
 use crate::{
     game_bots::BotWalk,
     game_combat::{
@@ -23,14 +23,20 @@ use crate::{
     world::GAME_MODE_ENTITY,
 };
 
-impl EcsScriptWorld<'_> {
+impl RoomScriptWorld<'_> {
     pub(super) fn ecs_send_message(
         &mut self,
-        _source: Site,
+        source: Site,
         target: u32,
         message: u64,
         parameters: &Variables,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_send_message(source, target, message, parameters);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_send_message(source, target, message, parameters);
+        }
         if let Some(gate) = self.gate_mut() {
             if target != GAME_MODE_ENTITY {
                 return false;
@@ -65,6 +71,12 @@ impl EcsScriptWorld<'_> {
         message: u64,
         parameters: &Variables,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_route_game_message(site, message, parameters);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_route_game_message(site, message, parameters);
+        }
         let Some(gate_entity) = self.encounter().map(|e| e.gate.entity) else {
             return false;
         };
@@ -216,6 +228,12 @@ impl EcsScriptWorld<'_> {
         target: u32,
         request: PlayScript,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_play_script(site, target, request);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_play_script(site, target, request);
+        }
         if self.encounter().is_some() {
             return crate::game_combat::queue_encounter_wave_in_world(
                 self.world, site, target, request,
@@ -266,6 +284,9 @@ impl EcsScriptWorld<'_> {
         target: u32,
         message: RoomMessage,
     ) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_queue_room_message(site, target, message);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -281,6 +302,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_queue_room_cue(&mut self, site: Site, targets: &[u32], cue: RoomCue) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_queue_room_cue(site, targets, cue);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -297,10 +321,13 @@ impl EcsScriptWorld<'_> {
 
     pub(super) fn ecs_queue_equipped_voice(
         &mut self,
-        _site: Site,
-        _slot: usize,
-        _choose: &mut dyn FnMut(usize) -> usize,
+        site: Site,
+        slot: usize,
+        choose: &mut dyn FnMut(usize) -> usize,
     ) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_queue_equipped_voice(site, slot, choose);
+        }
         false
     }
 
@@ -337,6 +364,20 @@ impl EcsScriptWorld<'_> {
         let Some(frame) = frame.as_deref() else {
             return;
         };
+        let Some(generation) = frame.actor_identity(speaker) else {
+            return;
+        };
+        let tick = self.pose().and_then(|p| p.movement.frame).unwrap_or(0);
+        let cooldown_key = (criterion, generation);
+        if tick > 0
+            && self.subject_comp().is_some_and(|sub| {
+                sub.voice_cooldowns
+                    .get(&cooldown_key)
+                    .is_some_and(|&last| tick.saturating_sub(last) < 90)
+            })
+        {
+            return;
+        }
         if let Some((cue, listeners)) = frame.actor_voice_request_with_audience(
             speaker,
             ActorVoiceQuery::Criterion(criterion),
@@ -344,17 +385,28 @@ impl EcsScriptWorld<'_> {
             audience,
             choose,
         ) {
-            if let Some(outbox) = self.requests_mut() {
+            let queued = self.requests_mut().is_some_and(|outbox| {
                 outbox
                     .script_requests
-                    .queue_speaker_cue(frame, site.entity, speaker, &listeners, cue);
+                    .queue_speaker_cue(frame, site.entity, speaker, &listeners, cue)
+            });
+            if queued && tick > 0 {
+                if let Some(sub) = self.subject_comp_mut() {
+                    sub.voice_cooldowns
+                        .retain(|_, last| tick.saturating_sub(*last) < 90);
+                    sub.voice_cooldowns.insert(cooldown_key, tick);
+                }
             }
         }
     }
 
     pub(super) fn ecs_voice_context(&self, site: Site) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_context(site);
+        }
         let sub = self.subject_comp()?;
-        (site.entity == sub.entity).then(|| self.ecs_actor_voice_available(site))
+        (crate::script_expr::valid_entity(sub.entity) && site.entity == sub.entity)
+            .then(|| self.ecs_actor_voice_available(site))
     }
 
     pub(super) fn ecs_voice_manager(&self, site: Site) -> Option<bool> {
@@ -368,6 +420,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_voice_stimulus(&self, site: Site, guid: u64) -> Option<Option<Stimulus>> {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_stimulus(site, guid);
+        }
         if !self.ecs_actor_voice_available(site) {
             return None;
         }
@@ -382,11 +437,17 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_voice_allow(&self, site: Site, stimulus: Stimulus) -> Option<bool> {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_allow(site, stimulus);
+        }
         self.ecs_actor_voice_available(site)
             .then_some(stimulus.playable)
     }
 
-    pub(super) fn ecs_voice_actor_required(&self, _site: Site, _stimulus: Stimulus) -> bool {
+    pub(super) fn ecs_voice_actor_required(&self, _site: Site, stimulus: Stimulus) -> bool {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_actor_required(stimulus);
+        }
         false
     }
 
@@ -395,8 +456,11 @@ impl EcsScriptWorld<'_> {
         site: Site,
         stimulus: Stimulus,
         targets: &[u32],
-        _actor: Option<&Value>,
+        actor: Option<&Value>,
     ) -> Result<Option<u32>, &'static str> {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_submit(site, stimulus, targets, actor);
+        }
         if !self.ecs_actor_voice_available(site) {
             return Ok(None);
         }
@@ -429,8 +493,11 @@ impl EcsScriptWorld<'_> {
         site: Site,
         handle: u32,
         guid: u64,
-        _mode: bool,
+        mode: bool,
     ) -> Option<f64> {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_duration(site, handle, guid, mode);
+        }
         if !self.ecs_actor_voice_available(site) || handle == 0 {
             return None;
         }
@@ -442,14 +509,23 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_voice_part(&self, site: Site, _number: u16) -> Option<f64> {
+        if self.npc_pair().is_some() {
+            return self.npc_voice_context(site).map(|_| 0.0);
+        }
         self.ecs_actor_voice_available(site).then_some(0.0)
     }
 
-    pub(super) fn ecs_boss_intro_cue(&self, _node: &Node) -> Option<IntroCue> {
+    pub(super) fn ecs_boss_intro_cue(&self, node: &Node) -> Option<IntroCue> {
+        if self.npc_pair().is_some() {
+            return crate::pve_encounter::voice::intro_cue(node);
+        }
         None
     }
 
-    pub(super) fn ecs_play_boss_intro_voice(&mut self, _site: Site, _cue: IntroCue) -> Option<u64> {
+    pub(super) fn ecs_play_boss_intro_voice(&mut self, site: Site, cue: IntroCue) -> Option<u64> {
+        if self.npc_pair().is_some() {
+            return self.npc_play_boss_intro_voice(site, cue);
+        }
         None
     }
 

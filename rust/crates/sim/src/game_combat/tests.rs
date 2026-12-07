@@ -5392,7 +5392,7 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
     });
     let eval_pet = |room: &mut RoomSimulation, id: u32| {
         let entity = room.actors_index().pet_entities[&id];
-        let mut comp = room
+        let comp = room
             .world
             .get_mut::<super::deployables::RoomPet>(entity)
             .unwrap()
@@ -5401,7 +5401,7 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
             .unwrap();
         let instance = *comp.snapshot().unwrap().instances.keys().next().unwrap();
         let res = {
-            let mut host = crate::room_script_world::EcsScriptWorld::new(&mut room.world, entity);
+            let mut host = crate::room_script_world::RoomScriptWorld::new(&mut room.world, entity);
             comp.evaluate_state_config(instance, 0, &creator_query, &mut host)
         };
         room.world
@@ -5412,7 +5412,7 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
     };
     let eval_dep = |room: &mut RoomSimulation, id: u32| {
         let entity = room.actors_index().deployable_entities[&id];
-        let mut comp = room
+        let comp = room
             .world
             .get_mut::<super::deployables::RoomDeployable>(entity)
             .unwrap()
@@ -5421,7 +5421,7 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
             .unwrap();
         let instance = *comp.snapshot().unwrap().instances.keys().next().unwrap();
         let res = {
-            let mut host = crate::room_script_world::EcsScriptWorld::new(&mut room.world, entity);
+            let mut host = crate::room_script_world::RoomScriptWorld::new(&mut room.world, entity);
             comp.evaluate_state_config(instance, 0, &creator_query, &mut host)
         };
         room.world

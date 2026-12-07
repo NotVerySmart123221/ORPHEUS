@@ -4,7 +4,7 @@ use serde_json::Value as Json;
 
 use super::{
     unsupported,
-    world::{BodyWorld, DeadeyeScene},
+    DeadeyeScene,
 };
 use crate::{
     commands::Command,
@@ -41,7 +41,8 @@ use crate::{
 
 pub struct PlayerBodyRuntime {
     pub(super) component: Component,
-    pub(super) world: BodyWorld,
+    pub(super) ecs: bevy_ecs::world::World,
+    pub(super) subject: bevy_ecs::entity::Entity,
     pub(super) codecs: Arc<CodecTable>,
     pub(super) modifiers: Option<BTreeMap<ModifierKey, Modifier>>,
     pub(super) leases: ProjectileLeases,
@@ -53,6 +54,138 @@ pub struct PlayerBodyRuntime {
 }
 
 impl PlayerBodyRuntime {
+    pub(super) fn env(&self) -> &crate::room_script_world::components::ScriptEnvResource {
+        self.ecs.resource::<crate::room_script_world::components::ScriptEnvResource>()
+    }
+
+    pub(super) fn env_mut(&mut self) -> &mut crate::room_script_world::components::ScriptEnvResource {
+        self.ecs
+            .resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
+            .into_inner()
+    }
+
+    pub(super) fn subject_comp(&self) -> &crate::room_script_world::components::ScriptSubjectComponent {
+        self.ecs
+            .get::<crate::room_script_world::components::ScriptSubjectComponent>(self.subject)
+            .expect("player body subject")
+    }
+
+    pub(super) fn subject_comp_mut(&mut self) -> &mut crate::room_script_world::components::ScriptSubjectComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(self.subject)
+            .expect("player body subject")
+            .into_inner()
+    }
+
+    pub(super) fn pose(&self) -> &crate::room_script_world::components::ScriptPoseComponent {
+        self.ecs
+            .get::<crate::room_script_world::components::ScriptPoseComponent>(self.subject)
+            .expect("player body pose")
+    }
+
+    pub(super) fn pose_mut(&mut self) -> &mut crate::room_script_world::components::ScriptPoseComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(self.subject)
+            .expect("player body pose")
+            .into_inner()
+    }
+
+    pub(super) fn vitals_comp(&self) -> &crate::room_script_world::components::ScriptVitalsComponent {
+        self.ecs
+            .get::<crate::room_script_world::components::ScriptVitalsComponent>(self.subject)
+            .expect("player body vitals")
+    }
+
+    pub(super) fn vitals_comp_mut(&mut self) -> &mut crate::room_script_world::components::ScriptVitalsComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(self.subject)
+            .expect("player body vitals")
+            .into_inner()
+    }
+
+    pub(super) fn tags_mods(&self) -> &crate::room_script_world::components::ScriptTagsAndModsComponent {
+        self.ecs
+            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(self.subject)
+            .expect("player body tags/mods")
+    }
+
+    pub(super) fn tags_mods_mut(&mut self) -> &mut crate::room_script_world::components::ScriptTagsAndModsComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptTagsAndModsComponent>(self.subject)
+            .expect("player body tags/mods")
+            .into_inner()
+    }
+
+    pub(super) fn motion_outbox(&self) -> &crate::room_script_world::components::ScriptMotionOutboxComponent {
+        self.ecs
+            .get::<crate::room_script_world::components::ScriptMotionOutboxComponent>(self.subject)
+            .expect("player body motion outbox")
+    }
+
+    pub(super) fn motion_outbox_mut(&mut self) -> &mut crate::room_script_world::components::ScriptMotionOutboxComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptMotionOutboxComponent>(self.subject)
+            .expect("player body motion outbox")
+            .into_inner()
+    }
+
+    pub(super) fn owner_input(&self) -> &crate::room_script_world::components::ScriptOwnerInputComponent {
+        self.ecs
+            .get::<crate::room_script_world::components::ScriptOwnerInputComponent>(self.subject)
+            .expect("player body owner input")
+    }
+
+    pub(super) fn owner_input_mut(&mut self) -> &mut crate::room_script_world::components::ScriptOwnerInputComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptOwnerInputComponent>(self.subject)
+            .expect("player body owner input")
+            .into_inner()
+    }
+
+    pub(super) fn requests_outbox_mut(&mut self) -> &mut crate::room_script_world::components::ScriptRequestsOutboxComponent {
+        self.ecs
+            .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(self.subject)
+            .expect("player body requests outbox")
+            .into_inner()
+    }
+
+    pub(super) fn own_filter_flags(&self) -> u64 {
+        let mut flags = self.subject_comp().body_filter;
+        if is_junkenstein_mode(self.env().mode) {
+            flags |= 1;
+            if self.vitals_comp().vitals.death().is_some() {
+                flags |= 0x10;
+            }
+        }
+        flags
+    }
+
+    pub(super) fn record_command_view(&mut self, frame: u32) {
+        const HISTORY_FRAMES: usize = 64;
+        let pose = self.pose_mut();
+        if let Some(eye) = pose.eye_position {
+            if pose.command_views.len() == HISTORY_FRAMES {
+                pose.command_views.pop_front();
+            }
+            let direction = crate::game_hitscan::direction_for_angles(
+                pose.movement.yaw,
+                pose.movement.pitch,
+            );
+            pose.command_views.push_back(
+                crate::room_script_world::components::ScriptCommandView {
+                    frame,
+                    eye,
+                    direction,
+                },
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn script_world(&mut self) -> crate::room_script_world::RoomScriptWorld<'_> {
+        crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject)
+    }
+
     /// Freeze the observer effect independently of the room's projectile flight.
     fn observer_projectile(
         &self,
@@ -92,7 +225,7 @@ impl PlayerBodyRuntime {
     fn sync_body_health_logged(&mut self) {
         if self.component.snapshot().is_some() {
             if let Err(error) = self.component.sync_body_health(
-                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
             ) {
                 eprintln!("Owner health synchronization failed: {error}");
             }
@@ -102,14 +235,14 @@ impl PlayerBodyRuntime {
 
 impl OwnerBodyRuntime for PlayerBodyRuntime {
     fn set_room_activity(&mut self, activity: OwnerRoomActivity) {
-        self.world.room_activity = Some(activity);
+        self.env_mut().room_activity = Some(activity);
     }
 
     fn set_encounter_active(&mut self, active: bool) -> io::Result<()> {
         if self
             .charge_binding
             .is_some_and(|binding| binding.admits_regular_room())
-            && self.world.room_activity == Some(OwnerRoomActivity::Regular)
+            && self.env().room_activity == Some(OwnerRoomActivity::Regular)
         {
             // Regular rooms report no encounter and still admit configured/common charge.
             return self.sync_charge_admission(true);
@@ -118,12 +251,12 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         // Keep direct calls usable by supplying it here when necessary.
         if self.charge_binding.is_some()
             && self
-                .world
+                .env()
                 .room_activity
                 .map(OwnerRoomActivity::encounter_active)
                 != Some(active)
         {
-            self.world.room_activity = Some(OwnerRoomActivity::Encounter { active });
+            self.env_mut().room_activity = Some(OwnerRoomActivity::Encounter { active });
         }
         self.sync_charge_admission(active)
     }
@@ -140,25 +273,25 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn target_tags(&self) -> crate::script_init::TargetTagSnapshot {
-        self.world
+        self.tags_mods()
             .target_tag_effects
-            .snapshot(self.world.target_tags.as_ref())
+            .snapshot(self.tags_mods().base_target_tags.as_ref())
     }
 
     fn target_filter_flags(&self) -> Option<u64> {
-        Some(self.world.own_filter_flags())
+        Some(self.own_filter_flags())
     }
 
     fn has_deadeye(&self) -> bool {
-        self.world.has_deadeye()
+        self.owner_input().has_deadeye
     }
 
     fn set_deadeye_targets(&mut self, scene: crate::script_player::DeadeyeScene) {
-        self.world.deadeye_scene = scene;
+        self.owner_input_mut().deadeye_scene = scene;
     }
 
     fn take_script_requests(&mut self) -> Vec<crate::game_combat::RoomScriptRequest> {
-        self.world.script_requests.take()
+        self.requests_outbox_mut().script_requests.take()
     }
 
     fn receive_respawn(&mut self) -> Result<usize, InitFault> {
@@ -182,16 +315,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.component.set_entity_variable(
             variable,
             value,
-            &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
         )
     }
 
     fn set_wheel_cosmetics(&mut self, cosmetics: crate::match_scene::WheelCosmetics) {
-        self.world.wheel_cosmetics = cosmetics;
+        self.owner_input_mut().wheel_cosmetics = cosmetics;
     }
 
     fn wheel_actions_available(&self) -> bool {
-        self.world.graphs.has_asset_category_data() && self.component.snapshot().is_some()
+        self.env().graphs.has_asset_category_data() && self.component.snapshot().is_some()
     }
 
     fn queue_wheel_selection(
@@ -199,7 +332,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         action: ClientWheelAction,
         command_frame: Option<u32>,
     ) -> Result<usize, InitFault> {
-        if !self.world.graphs.has_asset_category_entry(action.asset()) {
+        if !self.env().graphs.has_asset_category_entry(action.asset()) {
             return Ok(0);
         }
         let view_frame = command_frame.filter(|_| action.confirmed());
@@ -217,9 +350,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             // current VM time once its command frame has been simulated.
             if earliest <= self.frame {
                 self.component
-                    .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                        &mut self.world,
-                    ))?;
+                    .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))?;
             }
         }
         Ok(queued)
@@ -231,7 +362,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         sent_instance_start: Option<u64>,
     ) -> Result<usize, InitFault> {
         use crate::script_init::StateKind;
-        if report.entity != self.world.entity {
+        if report.entity != self.subject_comp().entity {
             return Ok(0);
         }
         let Some(instance) = self
@@ -252,55 +383,51 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .queue_local_instance_message(report.instance, report.into_local_message())?;
         if queued != 0 {
             self.component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                    &mut self.world,
-                ))?;
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))?;
         }
         Ok(queued)
     }
 
     fn set_spatial_frame(&mut self, frame: Arc<crate::game_combat::RoomSpatialFrame>) {
-        self.world
+        self.tags_mods_mut()
             .pet_positions
             .retain(|&pet_id, _| !frame.is_retired(pet_id));
-        self.world.spatial_frame = Some(frame);
+        self.env_mut().spatial_frame = Some(frame);
     }
 
     fn set_team_member_counts(&mut self, counts: TeamMemberCounts) {
-        self.world.team_member_counts = Some(counts);
+        self.env_mut().team_member_counts = Some(counts);
     }
 
     fn set_defenders(&mut self, defenders: Arc<[u32]>) {
-        self.world.defenders = defenders;
+        self.owner_input_mut().defenders = defenders;
     }
 
     fn take_sightings(&mut self) -> Vec<DefenderSighting> {
-        std::mem::take(&mut self.world.sightings)
+        std::mem::take(&mut self.owner_input_mut().sightings)
     }
 
     fn receive_sighting(&mut self, message: DefenderSighting) -> io::Result<()> {
-        if !is_junkenstein_mode(self.world.mode)
-            || message.target != self.world.entity
-            || self.world.vitals.death().is_some()
+        if !is_junkenstein_mode(self.env().mode)
+            || message.target != self.subject_comp().entity
+            || self.vitals_comp().vitals.death().is_some()
         {
             return Ok(());
         }
         self.component
             .queue_entity_message_from(message.source.entity, SIGHTING, message.parameters)
             .map_err(unsupported)?;
-        self.world.sighting_source = Some(message.source);
+        self.owner_input_mut().sighting_source = Some(message.source);
         let result = self
             .component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported);
-        self.world.sighting_source = None;
+        self.owner_input_mut().sighting_source = None;
         result
     }
 
     fn receive_defender_message(&mut self, message: DefenderMessage) -> io::Result<usize> {
-        if !is_junkenstein_mode(self.world.mode) || !message.accepts_body(self.world.entity) {
+        if !is_junkenstein_mode(self.env().mode) || !message.accepts_body(self.subject_comp().entity) {
             return Ok(0);
         }
         let queued = self
@@ -308,36 +435,34 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .queue_entity_message_from(message.source, message.message, message.parameters)
             .map_err(unsupported)?;
         self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported)?;
         Ok(queued)
     }
 
     fn cinematic_aim(&self) -> Option<[i32; 2]> {
-        self.world.cinematic_aim.last().map(|(_, aim)| *aim)
+        self.motion_outbox().cinematic_aim.last().map(|(_, aim)| *aim)
     }
 
     fn pitch_lock(&self) -> Option<i32> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
-        self.world.pitch_lock.last().map(|(_, &pitch)| pitch)
+        self.motion_outbox().pitch_lock.last().map(|(_, &pitch)| pitch)
     }
 
     fn surface_target_mode(&self) -> Option<crate::script_init::SurfaceTargetMode> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
-        self.world.surface_target_mode.last().map(|(_, &mode)| mode)
+        self.motion_outbox().surface_target_mode.last().map(|(_, &mode)| mode)
     }
 
     fn authored_facing(&self) -> Option<[i32; 2]> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
-        let (_, record) = crate::facing::winner(self.world.facing_claims.iter())?;
+        let (_, record) = crate::facing::winner(self.motion_outbox().facing_claims.iter())?;
         crate::facing::angles(record.direction)
     }
 
@@ -346,14 +471,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn ball_roll_speed(&self) -> Option<f64> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
-        self.world.ball_roll_speed
+        self.tags_mods().ball_roll_speed
     }
 
     fn mover_override(&self) -> Option<crate::mover_settings::MoverSettings> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
         self.component
@@ -366,21 +491,21 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     ) -> Option<
         &BTreeMap<crate::mover_modifiers::ModifierKey, crate::mover_modifiers::DirectionModifier>,
     > {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
         self.component.direction_modifiers()
     }
 
     fn take_body_swap(&mut self) -> Option<u64> {
-        self.world.pending_body_swap.take()
+        self.tags_mods_mut().pending_body_swap.take()
     }
 
     fn deflect_state(&self) -> Option<crate::script_init::DeflectState> {
-        if self.world.vitals.death().is_some() {
+        if self.vitals_comp().vitals.death().is_some() {
             return None;
         }
-        self.world.deflect.values().last().copied()
+        self.tags_mods().deflect.values().last().copied()
     }
 
     fn combat_modifiers(&self) -> (f64, f64, f64, f64, bool) {
@@ -390,7 +515,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         const IN_HEAL: u64 = 0x0d80_0000_0000_031a;
         let (mut out_d, mut in_d, mut out_h, mut in_h, mut cc_immune) =
             (1.0_f64, 1.0_f64, 1.0_f64, 1.0_f64, false);
-        for entry in self.world.combat_mods.values() {
+        for entry in self.tags_mods().combat_mods.values() {
             cc_immune |= entry.cc_immune;
             let apply = |slot: &mut f64| {
                 if entry.multiplicative {
@@ -440,16 +565,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn reset_all_cooldowns(&mut self) -> io::Result<usize> {
         self.component
-            .reset_all_cooldowns(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .reset_all_cooldowns(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported)
     }
 
     fn is_emoting(&self) -> bool {
         self.component.snapshot().is_some_and(|snapshot| {
             snapshot.instances.values().any(|inst| {
-                self.world
+                self.env()
                     .graphs
                     .graph(inst.graph)
                     .is_some_and(|g| g.nodes.iter().any(|n| n.class == "STU_28839E23"))
@@ -458,9 +581,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn set_on_fire(&mut self, active: bool) {
-        self.world.controller_on_fire = active;
+        self.subject_comp_mut().controller_on_fire = active;
         // Enable Practice Range On-Fire HUD bar (`0x0D80000000006868` in `0x01CF:74` & `0x20E4:12`).
-        if self.world.mode == crate::game_content::PRACTICE_RANGE_MODE
+        if self.env().mode == crate::game_content::PRACTICE_RANGE_MODE
             && self
                 .component
                 .snapshot()
@@ -469,17 +592,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             let _ = self.component.set_entity_variable(
                 34841,
                 Value::Bool(true),
-                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
             );
         }
     }
 
     fn vitals(&self) -> Option<&Vitals> {
-        Some(&self.world.vitals)
+        Some(&self.vitals_comp().vitals)
     }
 
     fn take_vitals(&mut self) -> Option<Vitals> {
-        Some(std::mem::replace(&mut self.world.vitals, Vitals::empty()))
+        Some(std::mem::replace(&mut self.vitals_comp_mut().vitals, Vitals::empty()))
     }
 
     fn receive_host_event(
@@ -504,7 +627,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             let HostEvent::HealthApplied { target, .. } = event;
             crate::owner_trace::playtest(format_args!(
                 "combat hit presentation body={:08X} target={target:08X} game_frame={:?} vm_frame={} critical={:?} queued={result:?}",
-                self.world.entity, context.damage_frame, self.frame, context.critical_hit
+                self.subject_comp().entity, context.damage_frame, self.frame, context.critical_hit
             ));
         }
         result
@@ -522,9 +645,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         let result = match result {
             Ok(queued) if queued > 0 => {
                 self.component
-                    .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                        &mut self.world,
-                    ))?;
+                    .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))?;
                 Ok(queued)
             }
             other => other,
@@ -533,14 +654,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         if crate::owner_trace::playtest_enabled() {
             crate::owner_trace::playtest(format_args!(
                 "combat elimination presentation body={:08X} target={victim:08X} vm_frame={} queued={result:?}",
-                self.world.entity, self.frame
+                self.subject_comp().entity, self.frame
             ));
         }
         result
     }
 
     fn heal(&mut self, amount: f64) -> f64 {
-        let healed = self.world.vitals.heal(amount);
+        let healed = self.vitals_comp_mut().vitals.heal(amount);
         if healed > 0.0 {
             Self::sync_body_health_logged(self);
         }
@@ -553,27 +674,27 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         source: Death,
         tags: &crate::script_init::HitTags,
     ) -> Damage {
-        let result = self.world.vitals.damage(amount, source);
+        let result = self.vitals_comp_mut().vitals.damage(amount, source);
         if result.killed {
-            self.world.scripted_motion = None;
-            self.world.velocity_changes.clear();
+            self.motion_outbox_mut().scripted_motion = None;
+            self.motion_outbox_mut().velocity_changes.clear();
             self.component.set_owner_dead(true);
             if let Err(error) = self.sync_charge_admission(false) {
                 eprintln!("Owner death charge cleanup failed: {error}");
             }
         } else if result.dealt > 0.0
-            && self.world.spatial_frame.is_some()
+            && self.env().spatial_frame.is_some()
             && crate::script_expr::valid_entity(source.killer)
         {
             use crate::game_combat_messages::{DAMAGE_TAKEN_MESSAGE, damage_taken_parameters};
             let hit_dir = self
-                .world
+                .env()
                 .spatial_frame
                 .as_deref()
                 .and_then(|frame| frame.actor_eye_position(source.killer))
                 .map(|origin| {
-                    let dx = self.world.position[0] - origin[0];
-                    let dz = self.world.position[2] - origin[2];
+                    let dx = self.pose().position[0] - origin[0];
+                    let dz = self.pose().position[2] - origin[2];
                     let len = (dx * dx + dz * dz).sqrt();
                     if len > 1e-4 {
                         [dx / len, 0.0, dz / len]
@@ -590,9 +711,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             {
                 let _ =
                     self.component
-                        .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                            &mut self.world,
-                        ));
+                        .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject));
             }
         }
         Self::sync_body_health_logged(self);
@@ -611,13 +730,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         {
             return Ok(());
         }
-        self.world.death_source = source;
+        self.vitals_comp_mut().death_source = source;
         let result =
             self.component
-                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
-                    &mut self.world,
-                ));
-        self.world.death_source = None;
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject));
+        self.vitals_comp_mut().death_source = None;
         result
     }
 
@@ -625,19 +742,35 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         &mut self,
         op: crate::game_combat::status_scripts::StatusScriptOp<'_>,
     ) -> Result<Option<u16>, String> {
-        let mut world = self.world.clone();
-        let outcome = op
-            .run(
-                &mut self.component,
-                &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
-            )
-            .map_err(|error| error.to_string())?;
-        self.world = world;
-        Ok(outcome)
+        let saved = (
+            self.subject_comp().clone(),
+            self.pose().clone(),
+            self.vitals_comp().clone(),
+            self.tags_mods().clone(),
+            self.motion_outbox().clone(),
+            self.owner_input().clone(),
+            self.ecs
+                .get::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                    self.subject,
+                )
+                .expect("player body requests outbox")
+                .clone(),
+        );
+        let outcome = op.run(
+            &mut self.component,
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
+        );
+        match outcome {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                self.ecs.entity_mut(self.subject).insert(saved);
+                Err(error.to_string())
+            }
+        }
     }
 
     fn take_health_update(&mut self) -> Option<EntityComponent> {
-        let update = self.world.vitals.take_cumulative_update()?;
+        let update = self.vitals_comp_mut().vitals.take_cumulative_update()?;
         Self::sync_body_health_logged(self);
         Some(update)
     }
@@ -651,7 +784,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.component.begin_state(
             instance,
             raw,
-            &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
         )
     }
 
@@ -663,7 +796,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn encoder(&self) -> SnapshotEncoder<'_> {
-        SnapshotEncoder::new(&self.world.graphs, &self.codecs)
+        SnapshotEncoder::new(&self.env().graphs, &self.codecs)
     }
 
     fn advance(&mut self, command: Command, mover: &Mover, step: BodyStep) -> io::Result<()> {
@@ -681,11 +814,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             if step == BodyStep::UnposedBoundary
                 || command.buttons != buttons
                 || command.action != 0
-                || (command.buttons != 0 && throttle != self.world.throttles)
+                || (command.buttons != 0 && throttle != self.pose().throttles)
             {
                 crate::owner_trace::record(format_args!(
                     "owner-volley input body={:08x} previous={} frame={} step={step:?} buttons={buttons:#x}->{:#x} action={} right={} forward={}",
-                    self.world.entity,
+                    self.subject_comp().entity,
                     self.frame,
                     command.frame,
                     command.buttons,
@@ -703,48 +836,44 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .and_then(|snapshot| snapshot.frame_actions.back())
                 .map_or(0, |action| action.callout.serial)
         });
-        self.world.position = pose.position;
-        self.world.eye_position = script_eye_position(self.world.hero, mover);
+        self.pose_mut().position = pose.position;
+        self.pose_mut().eye_position = script_eye_position(self.subject_comp().hero, mover);
         // Command gaps and timer advances retain the last movement record.
         if step == BodyStep::Posed {
-            self.world.movement = pose;
-            self.world.collision_category = mover.collision_category();
-            self.world.record_command_view(command.frame);
+            self.pose_mut().movement = pose;
+            self.pose_mut().collision_category = mover.collision_category();
+            self.record_command_view(command.frame);
         }
         if step == BodyStep::Posed {
-            self.world.throttles = [command.right, command.forward];
+            self.pose_mut().throttles = [command.right, command.forward];
             self.report_move(command.frame, mover)
                 .map_err(unsupported)?;
             self.component
                 .advance_command(
                     command,
-                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                    &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
                 )
                 .map_err(unsupported)?;
         } else {
             let boundary = step == BodyStep::UnposedBoundary;
             if boundary {
-                self.world.throttles = [0; 2];
+                self.pose_mut().throttles = [0; 2];
             }
             self.component
                 .advance_unposed(
                     command.frame,
                     boundary,
-                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                    &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
                 )
                 .map_err(unsupported)?;
         }
         self.component
-            .poll_voice(&mut crate::room_script_world::RoomScriptWorld::player(
-                &mut self.world,
-            ))
+            .poll_voice(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
             .map_err(unsupported)?;
         if step != BodyStep::UnposedTimer {
             self.modifiers = self
                 .component
-                .movement_modifiers(&mut crate::room_script_world::RoomScriptWorld::player(
-                    &mut self.world,
-                ))
+                .movement_modifiers(&mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject))
                 .map_err(unsupported)?;
         }
         self.frame = command.frame;
@@ -761,7 +890,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     continue;
                 };
                 let effect = self
-                    .world
+                    .env()
                     .graphs
                     .graph(instance.graph)
                     .and_then(|graph| graph.node(callout.position))
@@ -785,10 +914,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn take_velocity_changes(&mut self) -> Vec<(u32, crate::mover::VelocityChange, bool)> {
-        if self.world.vitals.death().is_some() {
-            self.world.velocity_changes.clear();
+        if self.vitals_comp().vitals.death().is_some() {
+            self.motion_outbox_mut().velocity_changes.clear();
         }
-        std::mem::take(&mut self.world.velocity_changes)
+        std::mem::take(&mut self.motion_outbox_mut().velocity_changes)
     }
 
     fn continuous_corrections(&self) -> bool {
@@ -800,10 +929,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn take_scripted_motion(&mut self) -> Option<(u32, ScriptedMotion)> {
-        self.world
+        self.motion_outbox_mut()
             .scripted_motion
             .take()
-            .filter(|_| self.world.vitals.death().is_none())
+            .filter(|_| self.vitals_comp().vitals.death().is_none())
     }
 
     fn owner_move(&self) -> Option<(MoveToKey, [f64; 3], f64)> {
@@ -852,21 +981,21 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             let shot = report.event;
             let node = self.component.shot_node(&shot)?;
             let flashbang =
-                LEGACY_PROJECTILE_CONTROL.matches_shot(&self.world.graphs, shot.graph, node.pos);
+                LEGACY_PROJECTILE_CONTROL.matches_shot(&self.env().graphs, shot.graph, node.pos);
             let stun_duration = flashbang
                 .then(|| {
                     LEGACY_PROJECTILE_CONTROL
-                        .duration(&self.world.graphs)
+                        .duration(&self.env().graphs)
                         .cloned()
                 })
                 .flatten();
             // In retail 104319 data, every non-headshotting weapon explicitly sets
             // `m_A872C70E = 1`, while headshotting weapons omit it and default to 2.0x.
             let default_critical = 2.0;
-            let graphs_ref = Arc::clone(&self.world.graphs);
-            let deadeye_has_targets = self.world.deadeye_scene.collision.is_some()
-                || !self.world.deadeye_scene.targets.is_empty();
-            let deadeye_targets_non_empty = !self.world.deadeye_scene.targets.is_empty();
+            let graphs_ref = Arc::clone(&self.env().graphs);
+            let deadeye_has_targets = self.owner_input().deadeye_scene.collision.is_some()
+                || !self.owner_input().deadeye_scene.targets.is_empty();
+            let deadeye_targets_non_empty = !self.owner_input().deadeye_scene.targets.is_empty();
             let locked_target = self.component.snapshot().and_then(|snapshot| {
                 // Cassidy Deadeye (`536` + `5874`) or Soldier: 76 Tactical Visor (`2337`).
                 if let Some(Value::Entity(entity)) = snapshot
@@ -899,9 +1028,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             });
             let locked_aim_dir = locked_target.and_then(|entity| {
                 if deadeye_has_targets {
-                    DeadeyeScene::shot_direction(&self.world.deadeye_scene, origin, entity)
+                    DeadeyeScene::shot_direction(&self.owner_input().deadeye_scene, origin, entity)
                 } else {
-                    self.world
+                    self.env()
                         .spatial_frame
                         .as_deref()?
                         .target_aim_direction(origin, entity)
@@ -911,7 +1040,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 self.component.evaluate_shot_config(
                     &shot,
                     config,
-                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                    &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
                 )
             };
             let impact_spawn = ImpactSpawn::from_volley(node, &mut evaluate).ok().flatten();

@@ -3,25 +3,20 @@
 use crate::{
     commands::{Command, FIRE, SECONDARY},
     game_combat::RoomScriptRequests,
-    game_content::{TUTORIAL_MODE, is_junkenstein_mode},
+    game_content::is_junkenstein_mode,
     game_hitscan::{HitDefinition, HitscanShot, TargetPose, aim_direction},
-    mover::sample_movement_flags,
     npc_catalog::NpcDefinition,
     projectile_flight::{ProjectileBallistics, ProjectileFlight, authored_gravity},
-    pve_encounter::messages::{
-        BOSS_INTRO_ENDED, BOSS_INTRO_STARTED, DefenderMessage, DefenderSighting, SIGHTING,
-        SIGHTING_TAGS, SightingSource,
-    },
+    pve_encounter::messages::{DefenderMessage, DefenderSighting},
     pve_encounter::navigation::{BossTarget, GrenadeArc},
-    pve_encounter::voice::{IntroCue, VoiceRequest},
-    script_expr::{EntityRelation, OnFire, native_shape},
-    script_graph::{EnemyPair, GraphStore, asset_guid},
+    pve_encounter::voice::VoiceRequest,
+    script_graph::{EnemyPair, GraphStore},
     script_init::{
         self, AiWeaponOverride, BeamContact, Component, InitFault, MAX_INIT_WORK, PlayScript,
-        RoomMessage, Site, TargetTagEffect, TargetTagEffects,
+        RoomMessage, Site, TargetTagEffects,
     },
     script_wire::{Value, Variables},
-    vitals::{NamedPoolLoss, PoolKind, Vitals},
+    vitals::{NamedPoolLoss, Vitals},
     world::{GAME_MODE_ENTITY, Movement},
 };
 use indexmap::IndexMap;
@@ -33,37 +28,37 @@ use std::{
 
 #[derive(Clone, Default)]
 pub struct AiControlRecords {
-    overrides: IndexMap<(u32, u16, u16), script_init::AiControlOverride>,
-    facing: IndexMap<Site, script_init::AiFacing>,
-    cinematic_aim: IndexMap<Site, [i32; 2]>,
-    room_boss_pause: bool,
-    control_blocked: bool,
-    weapons: IndexMap<Site, AiWeaponOverride>,
-    display_names: IndexMap<Site, u64>,
-    model_flags: u64,
-    same_team_contact_suppressions: HashSet<Site>,
-    outgoing_damage_filters: IndexMap<Site, OutgoingDamageFilter>,
-    velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
-    scripted_motion: Option<(u32, script_init::ScriptedMotion)>,
-    defenders: Arc<[u32]>,
-    sightings: Vec<DefenderSighting>,
-    defender_messages: Vec<DefenderMessage>,
-    boss_intro_starts: Vec<Variables>,
-    voice_requests: Vec<VoiceRequest>,
-    voice_variation: u64,
-    scripted_damage: Vec<EnemyDamage>,
-    local_health_changes: Vec<LocalHealthChange>,
-    script_requests: RoomScriptRequests,
-    objective_route_active: Option<bool>,
-    weapon_target: Option<BossTarget>,
-    summoner_targets: [Option<u32>; 2],
-    summoner_rays: [BeamContact; 2],
-    witch_ally: Option<u32>,
-    witch_switch: Option<(u16, u16)>,
-    witch_target_distance: Option<f64>,
-    witch_staff_effect: Option<(u32, f64)>,
-    witch_staff_sources: IndexMap<u32, WitchStaffSource>,
-    ai_control_setting: Option<(f32, bool)>,
+    pub(crate) overrides: IndexMap<(u32, u16, u16), script_init::AiControlOverride>,
+    pub(crate) facing: IndexMap<Site, script_init::AiFacing>,
+    pub(crate) cinematic_aim: IndexMap<Site, [i32; 2]>,
+    pub(crate) room_boss_pause: bool,
+    pub(crate) control_blocked: bool,
+    pub(crate) weapons: IndexMap<Site, AiWeaponOverride>,
+    pub(crate) display_names: IndexMap<Site, u64>,
+    pub(crate) model_flags: u64,
+    pub(crate) same_team_contact_suppressions: HashSet<Site>,
+    pub(crate) outgoing_damage_filters: IndexMap<Site, OutgoingDamageFilter>,
+    pub(crate) velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
+    pub(crate) scripted_motion: Option<(u32, script_init::ScriptedMotion)>,
+    pub(crate) defenders: Arc<[u32]>,
+    pub(crate) sightings: Vec<DefenderSighting>,
+    pub(crate) defender_messages: Vec<DefenderMessage>,
+    pub(crate) boss_intro_starts: Vec<Variables>,
+    pub(crate) voice_requests: Vec<VoiceRequest>,
+    pub(crate) voice_variation: u64,
+    pub(crate) scripted_damage: Vec<EnemyDamage>,
+    pub(crate) local_health_changes: Vec<LocalHealthChange>,
+    pub(crate) script_requests: RoomScriptRequests,
+    pub(crate) objective_route_active: Option<bool>,
+    pub(crate) weapon_target: Option<BossTarget>,
+    pub(crate) summoner_targets: [Option<u32>; 2],
+    pub(crate) summoner_rays: [BeamContact; 2],
+    pub(crate) witch_ally: Option<u32>,
+    pub(crate) witch_switch: Option<(u16, u16)>,
+    pub(crate) witch_target_distance: Option<f64>,
+    pub(crate) witch_staff_effect: Option<(u32, f64)>,
+    pub(crate) witch_staff_sources: IndexMap<u32, WitchStaffSource>,
+    pub(crate) ai_control_setting: Option<(f32, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,9 +78,9 @@ pub struct WitchStaffSource {
 }
 
 #[derive(Clone)]
-struct OutgoingDamageFilter {
-    adjustment: f64,
-    excluded_tags: Vec<u64>,
+pub(crate) struct OutgoingDamageFilter {
+    pub(crate) adjustment: f64,
+    pub(crate) excluded_tags: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -145,13 +140,13 @@ pub struct EnemyHitscanVolley {
 }
 
 #[derive(Clone)]
-struct PairDelivery {
-    target: u32,
-    input: PairInput,
+pub(crate) struct PairDelivery {
+    pub(crate) target: u32,
+    pub(crate) input: PairInput,
 }
 
 #[derive(Clone)]
-enum PairInput {
+pub(crate) enum PairInput {
     Message {
         sender: u32,
         message: u64,
@@ -201,6 +196,7 @@ pub struct EnemyDamage {
 
 #[derive(Clone)]
 pub struct EnemyScripts {
+    pub(crate) graphs: Arc<GraphStore>,
     pub body: Component,
     pub controller: Component,
     control_records: AiControlRecords,
@@ -253,24 +249,87 @@ pub struct EnemyBinding {
     pub game_params: Option<Arc<crate::game_params::GameParamsCatalog>>,
 }
 
-pub struct EnemyWorld<'a> {
-    retirement_requested: &'a mut bool,
-    target_tag_effects: &'a mut TargetTagEffects,
-    messages: &'a mut VecDeque<PairDelivery>,
-    pub behavior_records:
-        &'a mut indexmap::IndexMap<(u32, u16, u16), script_init::AiBehaviorRequest>,
-    pub control_records: &'a mut AiControlRecords,
-    pub binding: &'a EnemyBinding,
-    pub graphs: &'a GraphStore,
-    pub vitals: &'a mut Vitals,
-    pub body_variables: &'a Variables,
-    pub controller_variables: &'a Variables,
+pub(crate) fn build_npc_ecs_world(
+    graphs: Arc<GraphStore>,
+    binding: &EnemyBinding,
+    vitals: Vitals,
+    target_tag_effects: TargetTagEffects,
+    control_records: AiControlRecords,
+    behavior_records: IndexMap<(u32, u16, u16), script_init::AiBehaviorRequest>,
+    messages: VecDeque<PairDelivery>,
+    retirement_requested: bool,
+    body_variables: Variables,
+    controller_variables: Variables,
+) -> (bevy_ecs::world::World, bevy_ecs::entity::Entity) {
+    use crate::room_script_world::components::*;
+    let mut ecs = bevy_ecs::world::World::new();
+    let mut env = ScriptEnvResource::new(graphs, binding.mode);
+    env.spatial_frame = binding.spatial_frame.clone();
+    env.mode_voice_set = binding.mode_voice_set;
+    env.mode_variables = Arc::clone(&binding.mode_variables);
+    env.retired_entities = Arc::clone(&binding.retired_entities);
+    env.frame = binding.frame;
+    env.now_secs = binding.now_secs;
+    ecs.insert_resource(env);
+    let subject = ecs
+        .spawn((
+            ScriptSubjectComponent {
+                entity: binding.body,
+                controller: binding.controller,
+                owner: 0,
+                hero: binding.hero,
+                body_definition: binding.pair.body,
+                team: Some(binding.team),
+                body_filter: 0,
+                pool_types_known: true,
+                dead: vitals.death().is_some(),
+                placement_graphs: Vec::new(),
+                admits_velocity_ops: true,
+                admits_generic_runtime: false,
+                admits_generic_beam: false,
+                admits_dynamic_rigid_bodies_query: true,
+                admits_local_command_query: true,
+                in_transfer_startup: false,
+                controller_on_fire: false,
+                voice_variant_counter: 0,
+                voice_cooldowns: Default::default(),
+            },
+            ScriptPoseComponent {
+                position: binding.pose.position,
+                velocity: binding.pose.velocity,
+                movement: binding.pose,
+                ..Default::default()
+            },
+            ScriptVitalsComponent {
+                vitals,
+                death_source: None,
+            },
+            ScriptTagsAndModsComponent {
+                target_tag_effects,
+                ..Default::default()
+            },
+            ScriptNpcPairComponent {
+                controller_definition: binding.pair.controller,
+                skin: binding.skin,
+                gate: binding.gate,
+                roster: binding.roster.clone(),
+                spawn_anchors: binding.spawn_anchors.clone(),
+                game_params: binding.game_params.clone(),
+                body_variables,
+                controller_variables,
+                control_records,
+                behavior_records,
+                messages,
+                retirement_requested,
+            },
+        ))
+        .id();
+    (ecs, subject)
 }
 
 mod policy;
 mod weapons;
 pub(crate) use weapons::projectile_pattern;
-mod world;
 
 #[cfg(test)]
 pub(crate) use weapons::fixture;

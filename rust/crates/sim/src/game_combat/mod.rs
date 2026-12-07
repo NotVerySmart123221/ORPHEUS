@@ -314,7 +314,6 @@ mod workshop_bridge;
 pub(crate) use movement::MovementContactFrame;
 mod observed_projectiles;
 mod player;
-pub(crate) use crate::room_script_world::RoomScriptWorld;
 mod script_requests;
 pub(crate) use script_requests::ActorVoiceQuery;
 pub mod status_scripts;

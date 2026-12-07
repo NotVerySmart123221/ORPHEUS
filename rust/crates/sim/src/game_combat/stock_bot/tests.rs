@@ -189,7 +189,7 @@ fn stock_bot_room_messages_run_in_the_next_frame_and_expire_on_death() {
             (3, Value::Vector(fixture_vector)),
         ] {
             let mut host =
-                crate::room_script_world::EcsScriptWorld::new(&mut script.ecs, script.subject);
+                crate::room_script_world::RoomScriptWorld::new(&mut script.ecs, script.subject);
             script
                 .component
                 .set_entity_variable(id, value, &mut host)

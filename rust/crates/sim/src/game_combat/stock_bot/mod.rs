@@ -22,7 +22,7 @@ use crate::{
     game_projectiles::predicted_sync,
     mover::sample_movement_flags,
     room_script_world::{
-        EcsScriptWorld,
+        RoomScriptWorld,
         components::{
             ScriptAiControlComponent, ScriptEnvResource, ScriptMotionOutboxComponent,
             ScriptPoseComponent, ScriptRequestsOutboxComponent, ScriptSubjectComponent,

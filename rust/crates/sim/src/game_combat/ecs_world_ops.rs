@@ -1,5 +1,5 @@
 //! Direct `bevy_ecs::world::World` operations shared between [`RoomSimulation`]
-//! and [`crate::room_script_world::EcsScriptWorld`].
+//! and [`crate::room_script_world::RoomScriptWorld`].
 //!
 //! Because `RoomSimulation` is a pure single-field `{ world: World }` wrapper,
 //! mutable room operations move `World` in O(1) via `std::mem::take`, run the
@@ -13,7 +13,7 @@ use super::{BotState, GateState, RoomActorsIndexResource, RoomSimulation};
 use crate::{
     pve_encounter::messages::DefenderMessage,
     room_script_world::{
-        EcsScriptWorld,
+        RoomScriptWorld,
         components::{
             DirectorEnemySpawner, ScriptEncounterComponent, ScriptEnvResource, ScriptGateComponent,
         },
@@ -33,7 +33,7 @@ impl RoomSimulation {
         entity_wire: u32,
         state: &mut GateState,
         mode_variables: Arc<Variables>,
-        f: impl FnOnce(&mut EcsScriptWorld<'_>) -> R,
+        f: impl FnOnce(&mut RoomScriptWorld<'_>) -> R,
     ) -> R {
         let mut env = ScriptEnvResource::new(graphs, mode);
         env.mode_variables = mode_variables;
@@ -48,7 +48,7 @@ impl RoomSimulation {
             voice_variation: state.voice_variation,
         });
         let result = {
-            let mut host = EcsScriptWorld::new(&mut self.world, subject);
+            let mut host = RoomScriptWorld::new(&mut self.world, subject);
             f(&mut host)
         };
         if let Some(gate) = self.world.entity_mut(subject).take::<ScriptGateComponent>() {
@@ -76,7 +76,7 @@ impl RoomSimulation {
         spawner: Option<DirectorEnemySpawner>,
         result_action: &mut Option<Site>,
         screens_complete: &mut bool,
-        f: impl FnOnce(&mut EcsScriptWorld<'_>) -> R,
+        f: impl FnOnce(&mut RoomScriptWorld<'_>) -> R,
     ) -> R {
         self.world
             .insert_resource(ScriptEnvResource::new(graphs, mode));
@@ -95,7 +95,7 @@ impl RoomSimulation {
                 spawner,
             });
         let result = {
-            let mut host = EcsScriptWorld::new(&mut self.world, subject);
+            let mut host = RoomScriptWorld::new(&mut self.world, subject);
             f(&mut host)
         };
         if let Some(enc) = self

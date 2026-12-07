@@ -128,7 +128,7 @@ impl StockBotScript {
             return Ok(None);
         }
         let saved = self.snapshot_rollback();
-        let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+        let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
         let outcome = op.run(&mut self.component, &mut host);
         match outcome {
             Ok(value) => {
@@ -210,7 +210,7 @@ impl StockBotScript {
             let pending = std::mem::take(&mut self.ai_control_mut().pending_self_play_scripts);
             for (caller, request) in pending {
                 let saved = self.snapshot_rollback();
-                let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                 if self
                     .component
                     .receive_room_play_script(caller, &request, &mut host)
@@ -233,7 +233,7 @@ impl StockBotScript {
         match queued {
             Ok(count) if count > 0 => {
                 let result = {
-                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                     self.component.run_now(&mut host)
                 };
                 self.drain_self_play_scripts();
@@ -259,7 +259,7 @@ impl StockBotScript {
                 if count == 0 {
                     Ok(())
                 } else {
-                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                     self.component.run_now(&mut host)
                 }
             });
@@ -376,7 +376,6 @@ impl StockBotScript {
                         Vitals::new(bot.spawn.health, 0.0, 0.0)
                     },
                     death_source: None,
-                    local_health_changes: Vec::new(),
                 },
                 ScriptTagsAndModsComponent {
                     base_target_tags: None,
@@ -398,7 +397,7 @@ impl StockBotScript {
             ))
             .id();
         let component = {
-            let mut host = EcsScriptWorld::new(&mut ecs, subject);
+            let mut host = RoomScriptWorld::new(&mut ecs, subject);
             match Component::start_with_public_schema(
                 Arc::clone(&catalog.graphs),
                 bot.entity,
@@ -434,7 +433,7 @@ impl StockBotScript {
             if count == 0 {
                 Ok(())
             } else {
-                let mut host = EcsScriptWorld::new(&mut script.ecs, script.subject);
+                let mut host = RoomScriptWorld::new(&mut script.ecs, script.subject);
                 script.component.run_now(&mut host)
             }
         });
@@ -457,7 +456,7 @@ impl StockBotScript {
                 if count == 0 {
                     Ok(())
                 } else {
-                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                     self.component.run_now(&mut host)
                 }
             });
@@ -511,7 +510,7 @@ impl StockBotScript {
                     params,
                 )? > 0
                 {
-                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                     self.component.run_now(&mut host)?;
                 }
             }
@@ -544,7 +543,7 @@ impl StockBotScript {
                     .queue_entity_message_from(healer, HEALED_MESSAGE, params)?
                     > 0
                 {
-                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                     self.component.run_now(&mut host)?;
                 }
             }
@@ -556,7 +555,7 @@ impl StockBotScript {
 
     pub(super) fn publish_health(&mut self, health: f64) -> Result<(), InitFault> {
         let health = Value::Float(health);
-        let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+        let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
         self.component
             .set_entity_variable(OWNER_HEALTH, health.clone(), &mut host)
             .and_then(|()| {
@@ -577,7 +576,7 @@ impl StockBotScript {
         self.component.set_owner_dead(true);
         let next_frame = source.frame.max(self.frame + 1);
         {
-            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             if let Err(error) = self.component.advance_frame(next_frame, &mut host) {
                 self.stop_script(error);
                 return;
@@ -595,7 +594,7 @@ impl StockBotScript {
             Some(source.frame),
         )
         .and_then(|_| {
-            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             self.component.run_now(&mut host)
         });
         self.check_projection(result);
@@ -645,7 +644,7 @@ impl StockBotScript {
         value: crate::script_wire::Value,
     ) -> Result<(), crate::script_init::InitFault> {
         if self.accepts_room_messages() {
-            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             self.component
                 .set_entity_variable(variable, value, &mut host)?;
         }
@@ -714,14 +713,14 @@ impl StockBotScript {
                 buttons,
                 ..Command::default()
             };
-            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             self.component.advance_command(command, &mut host)
         } else {
-            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             self.component.advance_frame(tick, &mut host)
         }
         .and_then(|()| {
-            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
             self.component.poll_voice(&mut host)
         });
         self.drain_self_play_scripts();
@@ -748,7 +747,7 @@ impl StockBotScript {
                 continue;
             };
             let mut evaluate = |value: &Json| {
-                let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
                 self.component.evaluate_shot_config(&shot, value, &mut host)
             };
             let Some(pattern) =

@@ -1,9 +1,10 @@
-//! Unified `EntityScriptHost` shared across human players (`BodyWorld`),
-//! AI/PvE units (`EnemyWorld`), training bots, and possessables/deployables.
+//! Unified `EntityScriptHost` query utilities shared across all ECS entities
+//! (human players, AI/PvE units, training bots, and possessables/deployables)
+//! hosted by `RoomScriptWorld`.
 //!
 //! Centralizes common entity-relation, hostility, angle, velocity, vitals,
-//! scale, target-tag, and scene-filter queries so both player and AI script
-//! worlds share one authoritative implementation.
+//! scale, target-tag, and scene-filter queries so every scripted entity shares
+//! one authoritative implementation.
 
 use orpheus_core::Movement;
 use orpheus_statescript::script_expr::{
@@ -23,7 +24,7 @@ pub struct EntityHostIdentity {
 }
 
 /// Shared `EntityScriptHost` utility namespace providing unified query logic
-/// for `BodyWorld` (`script_player`) and `EnemyWorld` (`script_enemy`).
+/// for `RoomScriptWorld` across all scripted actors.
 pub struct EntityScriptHost;
 
 impl EntityScriptHost {
@@ -193,7 +194,7 @@ impl EntityScriptHost {
     }
 
     /// Unified team-relation filter check (`m_66747E7D` / `m_89831602`) shared across
-    /// `BodyWorld`, `EnemyWorld`, and `SceneScriptWorld`.
+    /// all entities in `RoomScriptWorld`.
     pub fn matches_team_filter(
         own_team: Option<u8>,
         candidate_team: Option<u8>,
@@ -210,8 +211,8 @@ impl EntityScriptHost {
         }
     }
 
-    /// Unified participant target filter matching shared by `StockBotWorld`, `BodyWorld`,
-    /// and `EnemyWorld`.
+    /// Unified participant target filter matching shared across all entities in
+    /// `RoomScriptWorld`.
     pub fn matches_participant_filter(
         self_entity: u32,
         own_team: Option<u8>,

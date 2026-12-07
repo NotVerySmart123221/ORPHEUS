@@ -1,17 +1,23 @@
 //! Spatial targeting, beam, raycast, ground-wave, and spray queries
-//! for [`super::ecs_host::EcsScriptWorld`].
+//! for [`super::ecs_host::RoomScriptWorld`].
 
 use serde_json::Value as Json;
 
-use super::ecs_host::EcsScriptWorld;
+use super::RoomScriptWorld;
 use crate::{
     game_hitscan::direction_for_angles,
     script_expr::{SpatialActorRayHit, SpatialRayHit},
     script_init::*,
 };
 
-impl EcsScriptWorld<'_> {
+impl RoomScriptWorld<'_> {
     pub(super) fn ecs_summoner_beam_contact(&self, site: Site) -> Option<BeamContact> {
+        if self.npc_pair().is_some() {
+            return self.npc_summoner_beam_contact(site);
+        }
+        if self.owner_input().is_some() {
+            return self.owner_summoner_beam_contact(site);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
@@ -35,6 +41,9 @@ impl EcsScriptWorld<'_> {
         radius: f64,
         filter: &Json,
     ) -> Option<GenericBeamContact> {
+        if self.owner_input().is_some() {
+            return self.owner_generic_beam_contact(site, origin, direction, length, radius, filter);
+        }
         let sub = self.subject_comp()?;
         if !sub.admits_generic_beam || site.entity != sub.entity {
             return None;
@@ -107,6 +116,9 @@ impl EcsScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_alive(&self, site: Site, entity: u32) -> bool {
+        if self.owner_input().is_some() {
+            return self.owner_entity_alive(site, entity);
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -131,6 +143,19 @@ impl EcsScriptWorld<'_> {
         radius: f64,
         filter: &Json,
     ) -> Option<Vec<u32>> {
+        if self.npc_pair().is_some() {
+            return self.npc_tracked_targets(site, origin, offset, radius, filter);
+        }
+        if self.owner_input().is_some() {
+            return Some(
+                self.owner_swept_tracked_targets(
+                    site, origin, offset, None, false, radius, false, filter,
+                )?
+                .into_iter()
+                .map(|sample| sample.entity)
+                .collect(),
+            );
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity || !radius.is_finite() || radius < 0.0 {
             return None;
@@ -196,13 +221,18 @@ impl EcsScriptWorld<'_> {
     pub(super) fn ecs_cone_targets(
         &self,
         site: Site,
-        _origin: u32,
-        _offset: [f64; 3],
+        origin: u32,
+        offset: [f64; 3],
         radius: f64,
-        _angle: f64,
-        _visible: bool,
-        _filter: &Json,
+        angle: f64,
+        visible: bool,
+        filter: &Json,
     ) -> Option<Vec<u32>> {
+        if self.owner_input().is_some() {
+            return self.ecs_cone_targets_with_cylinder(
+                site, origin, offset, radius, angle, 0.0, visible, filter,
+            );
+        }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
     }
@@ -215,27 +245,57 @@ impl EcsScriptWorld<'_> {
         offset: [f64; 3],
         radius: f64,
         angle: f64,
-        _cylinder_radius: f64,
+        cylinder_radius: f64,
         visible: bool,
         filter: &Json,
     ) -> Option<Vec<u32>> {
+        if self.owner_input().is_some() {
+            return self
+                .owner_cone_targets_directed(
+                    site,
+                    origin,
+                    offset,
+                    radius,
+                    angle,
+                    cylinder_radius,
+                    None,
+                    None,
+                    visible,
+                    filter,
+                )
+                .map(|samples| samples.into_iter().map(|sample| sample.entity).collect());
+        }
         self.ecs_cone_targets(site, origin, offset, radius, angle, visible, filter)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn ecs_cone_targets_directed(
         &self,
-        _site: Site,
-        _origin: u32,
-        _offset: [f64; 3],
-        _radius: f64,
-        _angle: f64,
-        _cylinder_radius: f64,
-        _yaw_deg: Option<f64>,
-        _pitch_deg: Option<f64>,
-        _visible: bool,
-        _filter: &Json,
+        site: Site,
+        origin: u32,
+        offset: [f64; 3],
+        radius: f64,
+        angle: f64,
+        cylinder_radius: f64,
+        yaw_deg: Option<f64>,
+        pitch_deg: Option<f64>,
+        visible: bool,
+        filter: &Json,
     ) -> Option<Vec<TrackedTarget>> {
+        if self.owner_input().is_some() {
+            return self.owner_cone_targets_directed(
+                site,
+                origin,
+                offset,
+                radius,
+                angle,
+                cylinder_radius,
+                yaw_deg,
+                pitch_deg,
+                visible,
+                filter,
+            );
+        }
         None
     }
 
@@ -243,14 +303,26 @@ impl EcsScriptWorld<'_> {
     pub(super) fn ecs_swept_tracked_targets(
         &self,
         site: Site,
-        _origin: u32,
-        _start_offset: [f64; 3],
-        _end_offset: Option<[f64; 3]>,
-        _local_space: bool,
+        origin: u32,
+        start_offset: [f64; 3],
+        end_offset: Option<[f64; 3]>,
+        local_space: bool,
         radius: f64,
-        _visible: bool,
-        _filter: &Json,
+        visible: bool,
+        filter: &Json,
     ) -> Option<Vec<TrackedTarget>> {
+        if self.owner_input().is_some() {
+            return self.owner_swept_tracked_targets(
+                site,
+                origin,
+                start_offset,
+                end_offset,
+                local_space,
+                radius,
+                visible,
+                filter,
+            );
+        }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity && radius.is_finite() && radius > 0.0).then(Vec::new)
     }
@@ -258,17 +330,23 @@ impl EcsScriptWorld<'_> {
     pub(super) fn ecs_view_targets(
         &self,
         site: Site,
-        _query: &ViewTargetQuery<'_>,
+        query: &ViewTargetQuery<'_>,
     ) -> Option<Vec<u32>> {
+        if self.owner_input().is_some() {
+            return self.owner_view_targets(site, query);
+        }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity).then(Vec::new)
     }
 
     pub(super) fn ecs_contact_volume_targets(
         &self,
-        _site: Site,
-        _volume: ContactVolume,
+        site: Site,
+        volume: ContactVolume,
     ) -> Option<Vec<ContactTarget>> {
+        if self.owner_input().is_some() {
+            return self.owner_contact_volume_targets(site, volume);
+        }
         None
     }
 
@@ -281,7 +359,7 @@ impl EcsScriptWorld<'_> {
         length: f64,
     ) -> Option<Option<SpatialRayHit>> {
         self.spatial_frame()?
-            .ray_cast(site, frame, origin, direction, length)
+            .profile_ray_cast(site, frame, origin, direction, length, 0x1fdf)
     }
 
     pub(super) fn ecs_spatial_ray_cast(
@@ -304,6 +382,9 @@ impl EcsScriptWorld<'_> {
         max_distance: f64,
         category: u16,
     ) -> Option<Option<SpatialRayHit>> {
+        if self.owner_input().is_some() {
+            return self.owner_profiled_static_ray(site, origin, direction, max_distance, category);
+        }
         let _ = site;
         self.spatial_frame()?
             .profiled_static_ray(origin, direction, max_distance, category)
@@ -322,7 +403,10 @@ impl EcsScriptWorld<'_> {
             .actor_ray_cast(site, vm_frame, origin, direction, max_distance, targets)
     }
 
-    pub(super) fn ecs_hook_pull_geometry(&self, _site: Site) -> Option<HookPullGeometry> {
+    pub(super) fn ecs_hook_pull_geometry(&self, site: Site) -> Option<HookPullGeometry> {
+        if self.owner_input().is_some() {
+            return self.owner_hook_pull_geometry(site);
+        }
         None
     }
 
@@ -331,6 +415,9 @@ impl EcsScriptWorld<'_> {
         reach: f64,
         command_frame: Option<u32>,
     ) -> Option<Option<SprayPlacement>> {
+        if self.owner_input().is_some() {
+            return self.owner_spray_placement(reach, command_frame);
+        }
         let pose = self.pose()?;
         let view = command_frame.and_then(|frame| {
             pose.command_views
@@ -354,6 +441,9 @@ impl EcsScriptWorld<'_> {
         wave: &GroundWave,
         reach: f64,
     ) -> Option<Vec<u32>> {
+        if self.owner_input().is_some() {
+            return self.owner_ground_wave_targets(site, wave, reach);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
@@ -362,11 +452,17 @@ impl EcsScriptWorld<'_> {
             .ground_wave_targets(site.entity, wave, reach)
     }
 
-    pub(super) fn ecs_shockwave_targets(&self, _site: Site, _reach: f64) -> Option<Vec<u32>> {
+    pub(super) fn ecs_shockwave_targets(&self, site: Site, reach: f64) -> Option<Vec<u32>> {
+        if self.owner_input().is_some() {
+            return self.owner_shockwave_targets(site, reach);
+        }
         None
     }
 
-    pub(super) fn ecs_select_landing(&self, _site: Site) -> LandingSelection {
+    pub(super) fn ecs_select_landing(&self, site: Site) -> LandingSelection {
+        if self.owner_input().is_some() {
+            return self.owner_select_landing(site);
+        }
         LandingSelection::Unhandled
     }
 }
