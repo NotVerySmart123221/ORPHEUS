@@ -371,6 +371,9 @@ pub trait World {
     fn entity_definition(&self, _site: Site, _entity: u32) -> Option<u64> {
         None
     }
+    fn status_script_graph(&self, _effect: u64) -> Option<u32> {
+        None
+    }
     fn entity_health(
         &self,
         site: Site,

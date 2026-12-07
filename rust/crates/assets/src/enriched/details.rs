@@ -771,6 +771,7 @@ pub(super) fn derive_map_environment(install: &Install) -> Result<Output> {
     }
 
     let mut def_graph_cache: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut moving_platform_graph_cache: HashMap<u64, bool> = HashMap::new();
     let mut model_half_extents_cache: HashMap<u64, [f64; 3]> = HashMap::new();
 
     let Some(existing_maps) = existing_root
@@ -863,7 +864,12 @@ pub(super) fn derive_map_environment(install: &Install) -> Result<Output> {
                 list
             });
 
-            if graphs.contains(&0x0580_0000_0000_0224) {
+            let is_moving_platform = graphs.iter().any(|&g| {
+                *moving_platform_graph_cache
+                    .entry(g)
+                    .or_insert_with(|| is_moving_platform_graph(install, g))
+            });
+            if is_moving_platform {
                 let he = *model_half_extents_cache.entry(dguid).or_insert_with(|| {
                     let fallback = [2.4, 0.35, 2.4];
                     let Ok(asset) = install.stu(dguid) else {
@@ -1080,4 +1086,37 @@ pub(super) fn read_f64(obj: &JsonValue, primary: &str, secondary: &str, fallback
         return v;
     }
     fallback
+}
+
+/// Detect moving-platform rail StateScript graphs structurally by their STU
+/// rail/spline state classes and public schema variables instead of hardcoding graph GUIDs.
+fn is_moving_platform_graph(install: &Install, graph_guid: u64) -> bool {
+    const STU_RAIL_STATE: u32 = 0x7C37_840C;
+    const STU_SPLINE_PROGRESS_STATE: u32 = 0x23A6_61BD;
+    const STU_PLATFORM_DRIVER_STATE: u32 = 0x76F0_CF47;
+    const STU_SCHEMA_ENTRY: u32 = 0x5866_C45E;
+    const VAR_RAIL_SPEED: u64 = 0x0D80_0000_0000_089C;
+    const VAR_RAIL_PAUSE: u64 = 0x0D80_0000_0000_09AC;
+    let Ok(asset) = install.stu(graph_guid) else {
+        return false;
+    };
+    let (mut has_rail, mut has_spline, mut has_driver, mut has_speed, mut has_pause) =
+        (false, false, false, false, false);
+    for inst in asset.instances.iter().flatten() {
+        match inst.class {
+            STU_RAIL_STATE => has_rail = true,
+            STU_SPLINE_PROGRESS_STATE => has_spline = true,
+            STU_PLATFORM_DRIVER_STATE => has_driver = true,
+            STU_SCHEMA_ENTRY => match inst.guid("m_0D09D2D9") {
+                VAR_RAIL_SPEED => has_speed = true,
+                VAR_RAIL_PAUSE => has_pause = true,
+                _ => {}
+            },
+            _ => {}
+        }
+        if has_rail && has_spline && has_driver && has_speed && has_pause {
+            return true;
+        }
+    }
+    false
 }

@@ -277,8 +277,17 @@ impl GraphStore {
         )?;
         let mut directed_numeric_messages = bundle.runtime_state_metadata.directed_numeric_messages;
         if directed_numeric_messages.is_empty()
-            && graphs.contains_key(&0x0b9e)
-            && graphs.contains_key(&0x0b8b)
+            && graphs.values().any(|graph| {
+                graph
+                    .entry_handlers
+                    .contains_key(&EntryTopic::Message(0x0240_0000_0000_00eb))
+            })
+            && graphs.values().any(|graph| {
+                graph.nodes.iter().any(|node| {
+                    !node.class.starts_with("STUStatescriptEntry")
+                        && value_contains_guid(&node.fields, 0x0240_0000_0000_00eb)
+                })
+            })
         {
             // Retail 104319 directed ult-charge bonus message (`0x02400000000000EB`, parameter `0x0A4000000000002A`).
             directed_numeric_messages.push(RuntimeDirectedNumericMessage {
@@ -289,7 +298,12 @@ impl GraphStore {
         compile_directed_numeric_messages(directed_numeric_messages, &mut graphs)?;
         let mut static_ray_profiles = keyed_by_guid(bundle.static_ray_profiles)?;
         if static_ray_profiles.is_empty()
-            && (graphs.contains_key(&0x0043) || graphs.contains_key(&0x0048))
+            && graphs.values().any(|graph| {
+                graph
+                    .nodes
+                    .iter()
+                    .any(|node| value_contains_guid(&node.fields, 0x0690_0000_0000_002b))
+            })
         {
             // Retail 104319 quick-melee / contact sweep collision profile (0x18 = world mover/static ray mask).
             static_ray_profiles.insert(0x0690_0000_0000_002b, 24);
@@ -481,6 +495,126 @@ impl GraphStore {
 
     pub fn graph(&self, index: u32) -> Option<&Graph> {
         self.graphs.get(&index)
+    }
+
+    pub fn graphs(&self) -> impl Iterator<Item = &Graph> {
+        self.graphs.values()
+    }
+
+    pub fn find_graph(&self, predicate: impl Fn(&Graph) -> bool) -> Option<&Graph> {
+        self.graphs.values().find(|graph| predicate(graph))
+    }
+
+    /// Discover the Deadeye target status graph (reapply message + ChaseVar + sync vars 0x01DC & 0x009A).
+    pub fn deadeye_target_graph(&self, reapply_message: u64) -> Option<u32> {
+        self.graphs
+            .values()
+            .find(|graph| {
+                graph
+                    .entry_handlers
+                    .contains_key(&EntryTopic::Message(reapply_message))
+                    && graph.sync_vars.iter().any(|var| var.0 == Some(0x01dc))
+                    && graph.sync_vars.iter().any(|var| var.0 == Some(0x009a))
+                    && graph
+                        .nodes
+                        .iter()
+                        .any(|node| node.class == "STUStatescriptStateChaseVar")
+            })
+            .map(|graph| graph.index)
+    }
+
+    /// Discover the Witch staff healing status graph structurally (fallback when StatusScriptsCatalog is absent).
+    pub fn witch_staff_status_graph(&self) -> Option<u32> {
+        self.graphs
+            .values()
+            .find(|graph| {
+                graph.sync_vars.iter().any(|var| var.0 == Some(1606))
+                    && graph.sync_vars.iter().any(|var| var.0 == Some(1900))
+                    && graph
+                        .nodes
+                        .iter()
+                        .any(|node| node.class == "STUStatescriptStateModifyHealth")
+            })
+            .or_else(|| {
+                self.graphs.values().find(|graph| {
+                    graph
+                        .nodes
+                        .iter()
+                        .any(|node| node.class == "STUStatescriptStateModifyHealth")
+                        && graph
+                            .nodes
+                            .iter()
+                            .all(|node| node.class != "STUStatescriptStateHealthPool")
+                })
+            })
+            .map(|graph| graph.index)
+    }
+
+    /// Discover the shared body health-pool graph (defines schema entries 199/221/1736 and HealthPool states).
+    pub fn common_body_health_graph(&self) -> Option<u32> {
+        let has_pool_schema = |graph: &Graph| {
+            let Some(entries) = graph
+                .fields
+                .get("m_publicSchema")
+                .and_then(|schema| schema.get("m_entries"))
+                .and_then(Value::as_array)
+            else {
+                return false;
+            };
+            [
+                0x0d80_0000_0000_00c7_u64,
+                0x0d80_0000_0000_00dd,
+                0x0d80_0000_0000_06c8,
+            ]
+            .into_iter()
+            .all(|expected| {
+                entries
+                    .iter()
+                    .any(|row| row.get("m_0D09D2D9").and_then(asset_guid) == Some(expected))
+            })
+        };
+        self.graphs
+            .values()
+            .find(|graph| {
+                has_pool_schema(graph)
+                    && graph
+                        .nodes
+                        .iter()
+                        .filter(|node| node.class == "STUStatescriptStateHealthPool")
+                        .count()
+                        >= 3
+            })
+            .or_else(|| self.graphs.values().find(|graph| has_pool_schema(graph)))
+            .or_else(|| {
+                self.graphs.values().find(|graph| {
+                    graph
+                        .nodes
+                        .iter()
+                        .any(|node| node.class == "STUStatescriptStateHealthPool")
+                })
+            })
+            .or_else(|| {
+                (self.graphs.len() == 1)
+                    .then(|| {
+                        self.graphs
+                            .values()
+                            .find(|graph| graph.fields.get("m_publicSchema").is_some())
+                    })
+                    .flatten()
+            })
+            .map(|graph| graph.index)
+    }
+
+    /// Whether `graph` is a shared base graph mounted on at least two playable hero bodies.
+    pub fn is_shared_hero_base_graph(&self, graph: u32) -> bool {
+        self.bodies
+            .values()
+            .filter(|body| {
+                body.hero.is_some() && body.graphs.iter().any(|root| root.graph == Some(graph))
+            })
+            .take(2)
+            .count()
+            >= 2
     }
 
     /// CASC-derived `.003` Mirror component presence `(STUTargetTagComponent #26, STUHealthComponent #51)`.
@@ -960,6 +1094,25 @@ pub(in crate::script_graph) fn node_flag<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> Result<bool, D::Error> {
     Value::deserialize(decoder).map(|value| truthy(&value))
+}
+
+impl Graph {
+    pub fn has_message_entry(&self, topic: u64) -> bool {
+        self.entry_handlers
+            .contains_key(&EntryTopic::Message(topic))
+    }
+}
+
+pub(in crate::script_graph) fn value_contains_guid(value: &Value, expected: u64) -> bool {
+    match value {
+        Value::Object(fields) => fields
+            .values()
+            .any(|field| value_contains_guid(field, expected)),
+        Value::Array(values) => values
+            .iter()
+            .any(|item| value_contains_guid(item, expected)),
+        _ => asset_guid(value) == Some(expected),
+    }
 }
 
 pub(in crate::script_graph) fn invalid(error: impl std::fmt::Display) -> io::Error {

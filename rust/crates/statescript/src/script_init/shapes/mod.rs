@@ -103,7 +103,6 @@ pub(super) fn is_entry(node: &Node) -> bool {
 }
 
 pub(super) fn registered_state(graph: &Graph, node: &Node) -> Option<RegisteredState> {
-    let placement = (graph.index, node.pos);
     let linked_state = node.class == "STU_9028E035";
     if !node.runs_on_server() || (!node.is_networked() && !linked_state) {
         return None;
@@ -138,12 +137,9 @@ pub(super) fn registered_state(graph: &Graph, node: &Node) -> Option<RegisteredS
         && flag("m_7E42F868", true)
         && registered_state_fields(node, "m_7E42F868");
     let class = match node.class.as_str() {
-        "STU_9935FBC8" if has_remote_state_slot() && captured_aim_lock_shape(node) => {
-            RegisteredClass::CinematicAim
-        }
         "STU_9935FBC8"
-            if matches!(placement, (0x0ce0, 45) | (0x0ca5, 70))
-                && cinematic_aim_lock_shape(node) =>
+            if has_remote_state_slot()
+                && (captured_aim_lock_shape(node) || cinematic_aim_lock_shape(node)) =>
         {
             RegisteredClass::CinematicAim
         }
@@ -162,7 +158,7 @@ pub(super) fn registered_state(graph: &Graph, node: &Node) -> Option<RegisteredS
             resource_free_linked_class(node)?
         }
         "STU_33A46033" if suppresses_model => RegisteredClass::EntityControl,
-        "STU_33A46033" if placement == (0x0ca5, 61) => {
+        "STU_33A46033" if has_remote_state_slot() => {
             if !flag("m_7E42F868", false)
                 || !flag("m_D82DB14B", false)
                 || [

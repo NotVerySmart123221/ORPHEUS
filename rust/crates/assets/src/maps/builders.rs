@@ -169,7 +169,6 @@ pub(super) fn build_map_entry(
     models: Option<&HashMap<u32, u32>>,
     model_bytes: Option<&HashMap<u32, Vec<u8>>>,
 ) -> Result<Map<String, Json>> {
-    let index = header.map;
     let base = parsed.first_entity;
     let entities = &parsed.entities;
     let control = header.modes.contains(&CONTROL_MODE);
@@ -340,15 +339,9 @@ pub(super) fn build_map_entry(
                     || graphs.contains_key(&ROOM_RESTRICTED_GRAPH)
                     || graphs.contains_key(&GATE_DEBRIS_PROP_GRAPH);
                 if is_room_candidate {
-                    let mut cand_tags = tags;
-                    if cand_tags.is_empty() {
-                        if let Some(tag) = eichenwalde_room_sign(index, flat) {
-                            cand_tags.push(tag);
-                        }
-                    }
                     room_candidates.push(RoomCandidate {
                         placeable: flat,
-                        tags: cand_tags,
+                        tags,
                         graphs,
                     });
                 }

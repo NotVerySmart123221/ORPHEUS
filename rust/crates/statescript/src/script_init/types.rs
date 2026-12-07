@@ -736,16 +736,10 @@ impl Snapshot {
 
     pub fn boss_pause_active(&self) -> bool {
         self.instances.values().any(|instance| {
-            let senders: &[u16] = match instance.graph {
-                0x0ce0 => &[8],
-                0x0c8c => &[25, 31],
-                _ => return false,
-            };
-            senders.iter().any(|raw| {
-                instance.states.get(raw).is_some_and(|state| {
-                    state.active && state.kind == StateKind::PersistentSend(BOSS_PAUSE)
-                })
-            })
+            instance
+                .states
+                .values()
+                .any(|state| state.active && state.kind == StateKind::PersistentSend(BOSS_PAUSE))
         })
     }
 

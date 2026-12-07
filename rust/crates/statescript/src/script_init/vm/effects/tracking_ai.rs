@@ -228,11 +228,26 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         key: StateKey,
         node: &Node,
     ) -> Result<(), InitFault> {
-        const TARGET_GRAPH: u32 = 0x01ee;
         const REAPPLY: u64 = 0x0240_0000_0000_000f;
         let site = self.site(key.instance, node);
-        let selected = match stored(&self.machine.snapshot, VarKey::Entity(2551)) {
-            Value::Array(values) if self.graphs.graph(TARGET_GRAPH).is_some() => values
+        let effect_guid = node.field("m_A76A8CF6.m_A76A8CF6").and_then(asset_guid);
+        let target_graph = effect_guid
+            .and_then(|guid| self.world.status_script_graph(guid))
+            .or_else(|| self.graphs.deadeye_target_graph(REAPPLY));
+        let param_id = node
+            .field("m_params[0].m_B5051BCE")
+            .and_then(asset_guid)
+            .and_then(|guid| u32::try_from(guid & 0xffff_ffff).ok())
+            .unwrap_or(92);
+        let targets_field = field(&node.fields, "m_targets");
+        let raw_targets = if !targets_field.is_null() {
+            self.evaluate(key.instance, node, targets_field, Some(key))
+                .unwrap_or_else(|| stored(&self.machine.snapshot, VarKey::Entity(2551)))
+        } else {
+            stored(&self.machine.snapshot, VarKey::Entity(2551))
+        };
+        let selected = match (target_graph, raw_targets) {
+            (Some(graph), Value::Array(values)) if self.graphs.graph(graph).is_some() => values
                 .into_iter()
                 .filter_map(|value| match value {
                     Value::Entity(entity) if self.world.entity_alive(site, entity) => Some(entity),
@@ -242,25 +257,27 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             _ => Vec::new(),
         };
         self.retain_target_children(key, &selected)?;
-        for entity in selected {
-            let Some(child) =
-                self.ensure_target_child(key, entity, TARGET_GRAPH, false, None, || {
-                    Variables::from([
-                        (536, Value::Entity(entity)),
-                        (SCRIPT_SOURCE, Value::Entity(site.entity)),
-                    ])
-                })?
-            else {
-                continue;
-            };
-            self.machine.queue_entries_from(
-                self.graphs,
-                Some(child),
-                Some(site.entity),
-                REAPPLY,
-                Variables::from([(92, Value::Entity(entity))]),
-                self.machine.now_ms,
-            )?;
+        if let Some(target_graph) = target_graph {
+            for entity in selected {
+                let Some(child) =
+                    self.ensure_target_child(key, entity, target_graph, false, None, || {
+                        Variables::from([
+                            (536, Value::Entity(entity)),
+                            (SCRIPT_SOURCE, Value::Entity(site.entity)),
+                        ])
+                    })?
+                else {
+                    continue;
+                };
+                self.machine.queue_entries_from(
+                    self.graphs,
+                    Some(child),
+                    Some(site.entity),
+                    REAPPLY,
+                    Variables::from([(param_id, Value::Entity(entity))]),
+                    self.machine.now_ms,
+                )?;
+            }
         }
         self.register_tick(key, self.machine.now_ms);
         Ok(())

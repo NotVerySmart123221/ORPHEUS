@@ -659,18 +659,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             authored_seconds = Some(0.4);
         }
         let Some(seconds) = authored_seconds else {
-            let client_removes_zombardier_animation = (self.graph(id).index, node.pos)
-                == (0x0ca1, 58)
-                && field(&node.fields, "m_154DBA91")["$"] == "STUConfigVarBool"
-                && field(&node.fields, "m_154DBA91")["m_value"].as_u64() == Some(1)
+            let client_removes_animation = field(&node.fields, "m_154DBA91")["$"]
+                == "STUConfigVarBool"
+                && (field(&node.fields, "m_154DBA91")["m_value"].as_u64() == Some(1)
+                    || field(&node.fields, "m_154DBA91")["m_value"].as_bool() == Some(true))
                 && is_unlinked_plug(&node.fields, "m_onEndPlug", "STUStatescriptOutputPlug");
             // Without m_playOverDuration the length is the animation asset's,
             // which the reference does not know either: it arms no timer and
             // no finish, so the state stays on until a transition or its
-            // parent ends it. Accept the untimed idle shape and Zombardier's
-            // client-removed firing animation when they have no timer links.
+            // parent ends it. Accept the untimed idle shape and literal
+            // client-removed animations when they have no timer links.
             if (!field(&node.fields, "m_154DBA91").is_null()
-                && !client_removes_zombardier_animation
+                && !client_removes_animation
                 && !self
                     .world
                     .admits_generic_player_runtime(self.site(id, node)))

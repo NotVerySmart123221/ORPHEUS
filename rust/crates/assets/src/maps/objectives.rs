@@ -198,6 +198,11 @@ pub(super) fn objective_rooms(
         Vec::new()
     };
 
+    let has_tagged_room_signs = candidates.iter().any(|c| {
+        !c.tags.is_empty()
+            && (entities[(c.placeable - base) as usize].definition & 0xFFFF_FFFF) == 0x01BE
+    });
+
     let mut placements: Vec<Map<String, Json>> = Vec::new();
     let mut hidden: HashSet<u32> = HashSet::new();
     let mut collision_models: HashMap<u32, Vec<Json>> = HashMap::new();
@@ -259,23 +264,45 @@ pub(super) fn objective_rooms(
             } else {
                 continue;
             }
-        } else if def_idx == 0x01BE && !barriers.is_empty() && !tags.is_empty() {
+        } else if def_idx == 0x01BE && !barriers.is_empty() {
             if pairs.is_empty() {
                 let tag_set: HashSet<u32> = tags.iter().copied().collect();
                 let mut inferred = BTreeSet::new();
-                for (wall, wall_tags) in &barriers {
-                    if wall_tags.intersection(&tag_set).next().is_none() {
-                        continue;
+                if !tag_set.is_empty() {
+                    for (wall, wall_tags) in &barriers {
+                        if wall_tags.intersection(&tag_set).next().is_none() {
+                            continue;
+                        }
+                        if dist_f32(entity.position, wall.position) > 2.0 {
+                            continue;
+                        }
+                        let wall_team = room_barrier_team((wall.definition & 0xFFFF_FFFF) as u32);
+                        for &wtag in wall_tags {
+                            if let Some(wrooms) = rooms.get(&wtag) {
+                                for &(stage, team) in wrooms {
+                                    if wall_team == Some(1 - team) {
+                                        inferred.insert((stage, team));
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if dist_f32(entity.position, wall.position) > 2.0 {
-                        continue;
-                    }
-                    let wall_team = room_barrier_team((wall.definition & 0xFFFF_FFFF) as u32);
-                    for &wtag in wall_tags {
-                        if let Some(wrooms) = rooms.get(&wtag) {
-                            for &(stage, team) in wrooms {
-                                if wall_team == Some(1 - team) {
-                                    inferred.insert((stage, team));
+                } else if has_tagged_room_signs {
+                    if let Some((wall, wall_tags)) = barriers
+                        .iter()
+                        .filter(|(wall, _)| dist_f32(entity.position, wall.position) <= 8.0)
+                        .min_by(|(a, _), (b, _)| {
+                            dist_f32(entity.position, a.position)
+                                .total_cmp(&dist_f32(entity.position, b.position))
+                        })
+                    {
+                        let wall_team = room_barrier_team((wall.definition & 0xFFFF_FFFF) as u32);
+                        for &wtag in wall_tags {
+                            if let Some(wrooms) = rooms.get(&wtag) {
+                                for &(stage, team) in wrooms {
+                                    if wall_team == Some(1 - team) {
+                                        inferred.insert((stage, team));
+                                    }
                                 }
                             }
                         }
@@ -657,13 +684,6 @@ pub(super) fn control_point_stage(tag: u32) -> Option<u32> {
         0x41B => Some(0),
         0x41C => Some(1),
         0x41D => Some(2),
-        _ => None,
-    }
-}
-
-pub(super) fn eichenwalde_room_sign(map_idx: u32, flat: u32) -> Option<u32> {
-    match (map_idx, flat) {
-        (0x068D, 651) | (0x07F4, 774) => Some(0x03CD),
         _ => None,
     }
 }
