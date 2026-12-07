@@ -92,7 +92,7 @@ orpheus proton --help
 ## 版本号与自动发布机制
 
 - 每次编译均通过 `rust/build.rs` 自动注入与 Git 同步的构建版本号（干净提交为 `0.1.X+r<修订数>.<短SHA>`，本地未提交修改自动附带 `.dev.<指纹>`）。
-- 每次向 `rust` 分支合入 Pull Request 时，GitHub Actions 会自动递增 `Cargo.toml` / `Cargo.lock` 版本号、同步提交并打标签回 `rust` 分支，同时自动构建并发布新版 Windows x64 [GitHub Release](https://github.com/leafall903/ORPHEUS/releases)。
+- 每次向 `rust` 分支合入 Pull Request 时，GitHub Actions 会自动递增 `Cargo.toml` / `Cargo.lock` 版本号、同步提交并打标签回 `rust` 分支，自动构建发布新版 Windows x64 [GitHub Release](https://github.com/leafall903/ORPHEUS/releases)，并自动清理旧版，始终仅保留最新一个 Release。
 
 ## 运行测试
 

@@ -768,19 +768,17 @@ mod tests {
             .mul(&Mat4::translation(t));
         let inv = m.invert().unwrap();
         let prod = m.mul(&inv);
-        for i in 0..16 {
-            let expected = Mat4::IDENTITY.0[i];
+        for (i, (&actual, &expected)) in prod.0.iter().zip(Mat4::IDENTITY.0.iter()).enumerate() {
             assert!(
-                (prod.0[i] - expected).abs() < 1e-5,
-                "index {i}: {} vs {expected}",
-                prod.0[i]
+                (actual - expected).abs() < 1e-5,
+                "index {i}: {actual} vs {expected}"
             );
         }
 
         let (ds, dq, dt) = m.decompose().unwrap();
-        for i in 0..3 {
-            assert!((ds[i] - s[i]).abs() < 1e-5);
-            assert!((dt[i] - t[i]).abs() < 1e-5);
+        for ((&dsi, &si), (&dti, &ti)) in ds.iter().zip(s.iter()).zip(dt.iter().zip(t.iter())) {
+            assert!((dsi - si).abs() < 1e-5);
+            assert!((dti - ti).abs() < 1e-5);
         }
         let dot = dq[0] * q[0] + dq[1] * q[1] + dq[2] * q[2] + dq[3] * q[3];
         assert!(dot.abs() > 0.99999, "quat dot = {dot}");

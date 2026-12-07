@@ -92,7 +92,7 @@ orpheus proton --help
 ## Versioning & Releases
 
 - Every build embeds a synchronized version (`0.1.X+r<rev>.<sha>`, plus `.dev.<hash>` for local uncommitted edits) via `rust/build.rs`.
-- Every Pull Request merged into `rust` automatically bumps the workspace version in `Cargo.toml` / `Cargo.lock`, syncs the commit & tag back to `rust`, and publishes a new Windows x64 [GitHub Release](https://github.com/leafall903/ORPHEUS/releases).
+- Every Pull Request merged into `rust` automatically bumps the workspace version in `Cargo.toml` / `Cargo.lock`, syncs the commit & tag back to `rust`, publishes a new Windows x64 [GitHub Release](https://github.com/leafall903/ORPHEUS/releases), and prunes older releases so only the latest release is kept.
 
 ## Testing
 

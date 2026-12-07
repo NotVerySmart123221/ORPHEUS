@@ -1087,8 +1087,6 @@ dependencies = [
 name = "orpheus-bnet"
 version = "0.1.0"
 dependencies = [
- "hmac",
- "mio",
  "orpheus-core",
  "prost",
  "prost-reflect",
@@ -1293,7 +1291,6 @@ name = "orpheus-workshop"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "thiserror",
 ]
 

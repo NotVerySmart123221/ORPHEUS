@@ -181,12 +181,48 @@ jobs:
           RELEASE_TAG: ${{ needs.prepare-version.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.prepare-version.outputs.commit }}
         run: |
-          gh release view "$env:RELEASE_TAG" *> $null
+          $tag = $env:RELEASE_TAG
+          $bundle = "orpheus-$tag-windows-x86_64.zip"
+          $notesPath = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          $lines = @(
+            "## ORPHEUS $tag",
+            "",
+            "### Quick Start (Windows x64)",
+            "1. Download and extract ``$bundle`` (keep ``orpheus.exe``, ``owwfd_relay.dll``, and ``assets/`` in the same folder).",
+            "2. Open PowerShell in the extracted folder and run:",
+            "",
+            '```powershell',
+            '.\orpheus.exe play --game "D:\Overwatch" --windowed --debug-port 3726 --debug-control',
+            '```',
+            "",
+            "---",
+            "",
+            "## ORPHEUS $tag —— 中文快速启动",
+            "",
+            "1. 下载并解压 ``$bundle``（确保 ``orpheus.exe``、``owwfd_relay.dll`` 与 ``assets/`` 在同一文件夹）。",
+            "2. 在解压目录打开 PowerShell 运行（首次请用 ``--game`` 指定本地 Overwatch 1.74.0.0.104319 目录）：",
+            "",
+            '```powershell',
+            '.\orpheus.exe play --game "D:\Overwatch" --windowed --debug-port 3726 --debug-control',
+            '```'
+          )
+          Set-Content -Path $notesPath -Value ($lines -join "`n") -Encoding utf8
+          gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload "$env:RELEASE_TAG" "$env:ZIP_PATH" "$env:SHA_PATH" --clobber
+            gh release upload "$tag" "$env:ZIP_PATH" "$env:SHA_PATH" --clobber
           } else {
-            gh release create "$env:RELEASE_TAG" "$env:ZIP_PATH" "$env:SHA_PATH" `
+            gh release create "$tag" "$env:ZIP_PATH" "$env:SHA_PATH" `
               --target "$env:RELEASE_COMMIT" `
-              --title "ORPHEUS $env:RELEASE_TAG" `
+              --title "ORPHEUS $tag" `
+              --notes-file "$notesPath" `
               --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Retain strictly the single latest Release (delete all older Releases and their tags)
+          $allReleases = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          foreach ($rel in $allReleases) {
+            if ($rel.tag_name -ne $tag) {
+              Write-Host "Deleting superseded release $($rel.tag_name)..."
+              gh release delete "$($rel.tag_name)" --yes --cleanup-tag
+            }
           }
