@@ -50,6 +50,13 @@ fn factory(health: f64) -> PlayerBodyFactory {
     let root = 42;
     let data = json!({
         "version": 1, "missing": [],
+        "mode_scripts": {
+            format!("0x{JUNKENSTEIN_REVENGE:016X}"): {
+                "pve": true,
+                "scripted_loading": false,
+                "teams": { "0": { "body": "0x0580000000000CA5" } }
+            }
+        },
         "graphs": [
             graph(root, Vec::new(), json!([])),
             graph(0x0ca5, vec![

@@ -21,7 +21,6 @@
     "cart_changed_action": 508
   },
   "cart": {
-    "graph": "0x0580000000001225",
     "locked": 23,
     "unlocking": 21,
     "forward": 17,
@@ -32,8 +31,6 @@
     "finish_music": 75
   },
   "capture": {
-    "point_graph": "0x0580000000000E8E",
-    "outline_graph": "0x0580000000000B78",
     "point_presenter": 47,
     "local_ui": 89,
     "outline_appearance": 28,
@@ -43,21 +40,16 @@
     "progress_bindings": [105, 106, 107, 109, 110]
   },
   "checkpoint_sound": {
-    "graph": "0x058000000000224E",
     "action": 127,
     "effects": ["0x0300000000000D4C", "0x0300000000000B45"]
   },
   "room_visuals": {
-    "barrier": "0x0580000000000FA8",
-    "overlay": "0x0580000000000D73",
-    "sign": "0x05800000000000F6",
     "show": 3,
     "show_sign": 4
   },
-  "gate_impact": {"graph": "0x0580000000000C78", "clip": 0, "duration": 10.0},
-  "gate_debris": {"graph": "0x0580000000000E41", "clip": 0, "alias": 6},
+  "gate_impact": {"clip": 0, "duration": 10.0},
+  "gate_debris": {"clip": 0, "alias": 6},
   "door": {
-    "graph": "0x0580000000000D32",
     "open_clip": 0,
     "close_clip": 1,
     "open_alias": 5,

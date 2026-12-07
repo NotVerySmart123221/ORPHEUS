@@ -22,7 +22,7 @@ use crate::{
     game_content::is_junkenstein_mode,
     game_heroes::Hero,
     game_instance::{RETAIL_QUANTA, TeamMemberCounts},
-    game_pools::{BODY_GRAPH, FALLBACK_POOLS, HealthPools},
+    game_pools::{FALLBACK_POOLS, HealthPools},
     game_projectiles::ProjectileLeases,
     game_replication::OwnerRoomActivity,
     script_codecs::CodecTable,
@@ -294,7 +294,27 @@ impl PlayerBodyFactory {
         let mut roots = crate::script_init::player_roots(body, &graphs)
             .map_err(OwnerBodyPreparationError::RootLayout)?;
         if is_junkenstein_mode(mode) {
-            const DEFENDER_BODY_GRAPH: u32 = 0x0ca5;
+            let defender_body_graph = graphs
+                .mode_scripts(mode)
+                .and_then(|scripts| scripts.teams.get(&0))
+                .and_then(|team| team.body)
+                .or_else(|| {
+                    graphs
+                        .find_graph(|graph| {
+                            graph.nodes.iter().any(|node| {
+                                node.class == "STU_33A46033"
+                                    && node.field("m_7E42F868.m_value").and_then(|v| {
+                                        v.as_u64().or_else(|| v.as_bool().map(u64::from))
+                                    }) == Some(0)
+                                    && node.field("m_D82DB14B.m_value").and_then(|v| {
+                                        v.as_u64().or_else(|| v.as_bool().map(u64::from))
+                                    }) == Some(0)
+                            })
+                        })
+                        .map(|graph| graph.index)
+                })
+                .filter(|&graph| graphs.graph(graph).is_some())
+                .ok_or(OwnerBodyPreparationError::MissingModeRoot)?;
             let public_roots = roots
                 .iter()
                 .position(Root::is_server_only)
@@ -304,10 +324,7 @@ impl PlayerBodyFactory {
                 .map_or(0, |root| root.id)
                 .checked_add(1)
                 .ok_or(OwnerBodyPreparationError::ModeRootId)?;
-            if graphs.graph(DEFENDER_BODY_GRAPH).is_none() {
-                return Err(OwnerBodyPreparationError::MissingModeRoot);
-            }
-            roots.insert(public_roots, Root::new(id, DEFENDER_BODY_GRAPH));
+            roots.insert(public_roots, Root::new(id, defender_body_graph));
         }
         if let Some(graph) = body.authored_charge_graph {
             let mut mounted = roots.iter().filter(|root| root.graph == graph);
@@ -335,7 +352,7 @@ impl PlayerBodyFactory {
                 .find(|primary| primary.hero.as_deref().and_then(parse_guid) == Some(hero.guid))
                 .and_then(|primary| primary.target_tags.clone())
         });
-        let charge_route = charge::ChargeRoute::prepare(body, mode, &roots)?;
+        let charge_route = charge::ChargeRoute::prepare(&graphs, body, mode, &roots)?;
         let continuous_corrections = roots_allow_continuous_corrections(&graphs, &roots);
         let unpossess_messages = authored_unpossess_messages(&graphs, hero.guid, hero.body);
         Ok(Self {
@@ -449,9 +466,13 @@ impl PlayerBodyFactory {
             return Err(OwnerBodyStartupError::Clock);
         }
         let has_authored_pools = self
-            .roots
-            .iter()
-            .any(|root| !root.is_server_only() && root.graph == BODY_GRAPH);
+            .graphs
+            .common_body_health_graph()
+            .is_some_and(|body_graph| {
+                self.roots
+                    .iter()
+                    .any(|root| !root.is_server_only() && root.graph == body_graph)
+            });
         use crate::room_script_world::components::*;
         let mut ecs = bevy_ecs::world::World::new();
         let mut env = ScriptEnvResource::new(Arc::clone(&self.graphs), self.mode);

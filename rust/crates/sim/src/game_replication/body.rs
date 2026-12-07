@@ -1,5 +1,5 @@
 use super::{delivery::*, *};
-use crate::{script_control::LEGACY_PROJECTILE_CONTROL, script_snapshot_wire::SnapshotError};
+use crate::script_snapshot_wire::SnapshotError;
 
 pub(super) struct StepBuffers<'a> {
     pub(super) frame: &'a mut u32,
@@ -365,9 +365,7 @@ impl BodyScript {
                 flight,
                 stun: projectile.stun,
                 mine: projectile.mine,
-                hit_effect: projectile
-                    .stun
-                    .and_then(|_| LEGACY_PROJECTILE_CONTROL.flight_site(&projectile.shot)),
+                hit_effect: projectile.hit_effect,
                 impact_spawn: projectile.impact_spawn,
                 presentation: projectile.presentation,
             });

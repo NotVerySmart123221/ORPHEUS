@@ -366,7 +366,7 @@ fn catalogs_only_unconditional_spawners_and_preserves_the_hint_sequence() {
     assert_eq!(bots[0].yaw, 16384.0);
     assert_eq!(
         bots[0].spawn.placement_graphs,
-        [PATROL, 0x0580_0000_0000_0b92]
+        [0x0580_0000_0000_0b8e, 0x0580_0000_0000_0b92]
     );
     assert_eq!(
         bots[0].spawn.route,

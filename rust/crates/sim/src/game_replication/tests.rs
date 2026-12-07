@@ -2474,6 +2474,12 @@ fn admitted_owner_projectile_preserves_gravity_and_expiry_blast() {
     script.launch_projectile(
         PosedProjectile {
             stun: crate::game_combat::Stun::from_seconds(0.8),
+            hit_effect: Some(crate::script_init::Site {
+                entity: id.entity,
+                instance: 1,
+                graph: 0x01e9,
+                node: Some(7),
+            }),
             shot: ShotEvent {
                 entity: id.entity,
                 instance: 1,
@@ -2584,6 +2590,7 @@ fn room_flight_outcomes_release_only_the_current_owner_alias() {
         script.launch_projectile(
             PosedProjectile {
                 stun: None,
+                hit_effect: None,
                 gravity: None,
                 predicted: true,
                 shot: ShotEvent {
@@ -3577,6 +3584,7 @@ fn fixture_projectile_flight(
         .unwrap();
     let posed = PosedProjectile {
         stun: None,
+        hit_effect: None,
         gravity: None,
         predicted: true,
         shot: ShotEvent {

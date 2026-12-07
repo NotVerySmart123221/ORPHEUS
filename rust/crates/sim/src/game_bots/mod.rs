@@ -40,7 +40,6 @@ pub const SETTLE_TICKS: u32 = 63;
 pub const BOT_RESPAWN_TIME: Duration = Duration::from_secs(3);
 pub const BOT_RECORD_DELAY: u32 = 8;
 
-const PATROL: u64 = 0x0580_0000_0000_0b8e;
 const ARRIVED: f64 = 0.05;
 const MAX_DETOUR_SAMPLES: usize = 64;
 const STEP_UP: f64 = 0.6;
@@ -126,7 +125,7 @@ impl BotCatalog {
                     .iter()
                     .map(|graph| guid(graph))
                     .collect::<io::Result<Vec<_>>>()?;
-                let route = if placement_graphs.contains(&PATROL) {
+                let route = if !placement_graphs.is_empty() && !row.vars.route.is_empty() {
                     row.vars
                         .route
                         .iter()

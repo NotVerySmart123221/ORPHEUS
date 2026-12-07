@@ -7,15 +7,13 @@ use crate::{
     game_content::is_junkenstein_mode,
     game_replication::OwnerRoomActivity,
     script_expr::{Scope, Variable},
-    script_graph::Body,
+    script_graph::{Body, GraphStore, asset_guid, graph_asset_index},
     script_init::{Root, Snapshot, State, StateKind, named_pool_records},
     script_wire::{Value, Variables},
 };
 
 use super::{OwnerBodyPreparationError, lifecycle::PlayerBodyRuntime, unsupported};
 
-const COMMON_CHARGE_PARENT_GRAPH: u32 = 0x004b;
-const COMMON_CHARGE_GRAPH: u32 = 0x0b8b;
 const COMMON_CHARGE_ADMISSION_VAR: u32 = 2426;
 #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
 const COMMON_ULT_CHARGE_VAR: u32 = 342;
@@ -58,24 +56,38 @@ pub(super) enum ChargeRoute {
 
 impl ChargeRoute {
     pub(super) fn prepare(
+        graphs: &GraphStore,
         body: &Body,
         mode: u64,
         roots: &[Root],
     ) -> Result<Self, OwnerBodyPreparationError> {
+        let common_charge_graph = discover_common_charge_graph(graphs);
         let Some(profile) = &body.charge_compatibility else {
             if body.authored_charge_graph.is_some() {
                 return Ok(Self::Disabled);
             }
+            let Some(charge_graph) = common_charge_graph else {
+                return Ok(Self::Disabled);
+            };
             // Data-driven common retail ult-charge binding: any hero whose roots mount
-            // the retail 1.74 common charge graph (`0x004B` -> `0x0B8B`, or `0x0B8B` directly)
+            // the retail common charge graph directly or via a STU_37D754C8 SubScript
             // gets passive, damage (`0x0012`), and healing (`0x0044`) charge admission.
-            // `0x0B8B` itself inhibits gain while an ultimate is active via `shared_var[842]`.
-            let mounts_common_charge = roots
-                .iter()
-                .any(|root| matches!(root.graph, COMMON_CHARGE_PARENT_GRAPH | COMMON_CHARGE_GRAPH));
+            let mounts_common_charge = roots.iter().any(|root| {
+                root.graph == charge_graph
+                    || graphs.graph(root.graph).is_some_and(|graph| {
+                        graph.nodes.iter().any(|node| {
+                            node.class == "STU_37D754C8"
+                                && node
+                                    .field("m_36F7B64C.m_36F7B64C.m_C974E369.m_graph")
+                                    .and_then(asset_guid)
+                                    .and_then(graph_asset_index)
+                                    == Some(charge_graph)
+                        })
+                    })
+            });
             return Ok(if mounts_common_charge {
                 Self::Configured(ChargeBinding {
-                    recipient: ChargeRecipient::CommonGraph(COMMON_CHARGE_GRAPH),
+                    recipient: ChargeRecipient::CommonGraph(charge_graph),
                     admission: COMMON_CHARGE_ADMISSION_VAR,
                     damage_message: COMMON_DAMAGE_CHARGE_MESSAGE,
                     heal_message: Some(COMMON_HEAL_CHARGE_MESSAGE),
@@ -110,11 +122,14 @@ impl ChargeRoute {
                 instance: root.id,
             },
         };
+        let handles_heal = graphs
+            .graph(graph)
+            .is_some_and(|g| g.has_message_entry(COMMON_HEAL_CHARGE_MESSAGE));
         Ok(Self::Configured(ChargeBinding {
             recipient,
             admission: profile.admission_variable,
             damage_message: profile.damage_message,
-            heal_message: (graph == COMMON_CHARGE_GRAPH).then_some(COMMON_HEAL_CHARGE_MESSAGE),
+            heal_message: handles_heal.then_some(COMMON_HEAL_CHARGE_MESSAGE),
             inhibited_by: profile
                 .inhibit
                 .as_ref()
@@ -129,6 +144,25 @@ impl ChargeRoute {
             Self::Configured(binding) => Some(*binding),
         }
     }
+}
+
+fn discover_common_charge_graph(graphs: &GraphStore) -> Option<u32> {
+    graphs
+        .find_graph(|graph| {
+            graph.has_message_entry(COMMON_DAMAGE_CHARGE_MESSAGE)
+                && graph.has_message_entry(COMMON_HEAL_CHARGE_MESSAGE)
+                && graph
+                    .sync_vars
+                    .iter()
+                    .any(|var| var.0 == Some(COMMON_CHARGE_ADMISSION_VAR))
+        })
+        .or_else(|| {
+            graphs.find_graph(|graph| {
+                graph.has_message_entry(COMMON_DAMAGE_CHARGE_MESSAGE)
+                    && graph.has_message_entry(COMMON_HEAL_CHARGE_MESSAGE)
+            })
+        })
+        .map(|graph| graph.index)
 }
 
 impl ChargeBinding {

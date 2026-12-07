@@ -290,7 +290,7 @@ fn late_observers_receive_live_deployables_and_their_retirement() {
     assert_eq!(fixture["evidence"], "synthetic-rust");
     let case: Input = serde_json::from_value(fixture["input"].clone()).unwrap();
     let definition = orpheus_core::parse_guid(&case.definition).unwrap();
-    let body_graph = crate::game_pools::BODY_GRAPH;
+    let body_graph: u32 = 0x0033;
     let schema = json!({
         "version": 1, "missing": [], "bodies": {},
         "graphs": [{

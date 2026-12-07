@@ -25,10 +25,6 @@ const PLAYER_FILTER: u64 = 0x0004_0001;
 const TEAM_BIT: u64 = 0x0080_0000;
 pub const HERO_BIT: u64 = 0x1;
 pub const DEAD_BIT: u64 = 0x10;
-const MODE_UI: u32 = 0x0cb6;
-const MODE_UI_STATE: usize = 21;
-const MODE_PHASE_RECEIVER: u32 = 0x0cbb;
-const MODE_WAIT_HUD: u32 = 0x1feb;
 const MODE_COUNTDOWN: u32 = 1303;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -302,7 +298,6 @@ pub fn mode_ui(graphs: &GraphStore, variables: &Variables) -> io::Result<BitWrit
 }
 
 pub const MATCH_ELAPSED_VAR: u32 = 2499;
-const MODE_UI_GUID: u64 = 0x0580_0000_0000_0cb6;
 const MSG_SCOREBOARD_ENABLE: u64 = 0x0240_0000_0000_06df;
 const MSG_PHASE_WAITING: u64 = 0x0240_0000_0000_0692;
 const MSG_PHASE_ASSEMBLE: u64 = 0x0240_0000_0000_0700;
@@ -375,16 +370,65 @@ fn subscript_graph_guid(node: &crate::script_graph::Node) -> Option<u64> {
         .and_then(orpheus_core::parse_guid)
 }
 
-fn direct_mode_ui_host(graph: &crate::script_graph::Graph) -> Option<(u16, bool)> {
+fn find_mode_ui_graph(graphs: &GraphStore) -> Option<(&Graph, usize)> {
+    let graph = graphs.find_graph(|g| {
+        g.sync_vars.iter().any(|v| v.0 == Some(14206))
+            && g.sync_vars.iter().any(|v| v.0 == Some(14463))
+            && g.nodes.iter().any(|n| n.class == "STU_9D7BF987")
+    })?;
+    let state = graph
+        .states
+        .iter()
+        .enumerate()
+        .find_map(|(s, &pos)| (graph.node(pos?)?.class == "STU_9D7BF987").then_some(s))?;
+    Some((graph, state))
+}
+
+fn find_phase_receiver_graph(graphs: &GraphStore) -> Option<&Graph> {
+    graphs.find_graph(|g| {
+        g.sync_vars.iter().any(|v| v.0 == Some(19528))
+            && g.sync_vars.iter().any(|v| v.0 == Some(19529))
+            && g.nodes
+                .iter()
+                .any(|n| n.class == "STUStatescriptStateGameMessageEntry")
+    })
+}
+
+fn find_waiting_hud_graph(graphs: &GraphStore) -> Option<(&Graph, usize)> {
+    let graph = graphs.find_graph(|g| {
+        g.sync_vars.iter().any(|v| v.0 == Some(1923))
+            && g.sync_vars.iter().any(|v| v.0 == Some(19529))
+            && g.remote_positions().iter().any(|&pos| {
+                g.node(pos)
+                    .is_some_and(|n| n.class == "STUStatescriptStateUXPresenter")
+            })
+    })?;
+    let state = graph.states.iter().enumerate().find_map(|(s, &pos)| {
+        let node = graph.node(pos?)?;
+        (node.class == "STUStatescriptStateUXPresenter"
+            && graph.remote_positions().contains(&node.pos))
+        .then_some(s)
+    })?;
+    Some((graph, state))
+}
+
+fn direct_mode_ui_host(
+    graph: &crate::script_graph::Graph,
+    mode_ui_guid: u64,
+) -> Option<(u16, bool)> {
     graph.nodes.iter().find_map(|node| {
-        (subscript_graph_guid(node) == Some(MODE_UI_GUID))
+        (subscript_graph_guid(node) == Some(mode_ui_guid))
             .then_some(node.state.map(|state| (state, node.client_only)))
             .flatten()
     })
 }
 
-fn mode_ui_chain(graphs: &GraphStore, graph: &crate::script_graph::Graph) -> Option<ModeUiChain> {
-    if let Some((host_state, client_only)) = direct_mode_ui_host(graph) {
+fn mode_ui_chain(
+    graphs: &GraphStore,
+    graph: &crate::script_graph::Graph,
+    mode_ui_guid: u64,
+) -> Option<ModeUiChain> {
+    if let Some((host_state, client_only)) = direct_mode_ui_host(graph, mode_ui_guid) {
         return Some(ModeUiChain::Direct {
             host_state,
             client_only,
@@ -398,7 +442,7 @@ fn mode_ui_chain(graphs: &GraphStore, graph: &crate::script_graph::Graph) -> Opt
         }
         let child_index = (guid & 0xffff_ffff) as u32;
         let child = graphs.graph(child_index)?;
-        let (host_state, host_client_only) = direct_mode_ui_host(child)?;
+        let (host_state, host_client_only) = direct_mode_ui_host(child, mode_ui_guid)?;
         Some(ModeUiChain::Wrapped {
             wrapper_state: state,
             wrapper_client_only: node.client_only,
@@ -425,10 +469,11 @@ fn mode_instances_for_mode(
     else {
         return mode_instances(graphs, None);
     };
-    let Some(chain) = mode_ui_chain(graphs, mode_graph) else {
+    let Some((ui_graph, _)) = find_mode_ui_graph(graphs) else {
         return mode_instances(graphs, None);
     };
-    let Some(ui_graph) = graphs.graph(MODE_UI) else {
+    let mode_ui_guid = 0x0580_0000_0000_0000 | u64::from(ui_graph.index);
+    let Some(chain) = mode_ui_chain(graphs, mode_graph, mode_ui_guid) else {
         return mode_instances(graphs, None);
     };
     match chain {
@@ -578,17 +623,19 @@ pub fn custom_mode_presentation(
             .and_then(|graph| sender(graph).map(|state| (graph, state)))
             .or_else(|| {
                 matches!(phase, MatchPhase::Waiting | MatchPhase::Assemble)
-                    .then(|| graphs.graph(0x0f4a))
+                    .then(|| {
+                        graphs
+                            .graphs()
+                            .find_map(|graph| sender(graph).map(|state| (graph, state)))
+                    })
                     .flatten()
-                    .and_then(|graph| sender(graph).map(|state| (graph, state)))
             });
         if let Some((graph, state)) = phase_sender {
             let mut instance = Instance::new(2, Layout::try_from(graph).map_err(invalid)?, None);
             activate_mode_state(&mut instance, graph, usize::from(state), false)?;
             instances.push(instance);
-            let graph = graphs
-                .graph(MODE_PHASE_RECEIVER)
-                .ok_or_else(|| invalid("missing 0CBB"))?;
+            let graph = find_phase_receiver_graph(graphs)
+                .ok_or_else(|| invalid("missing mode phase receiver graph"))?;
             let mut receiver = Instance::new(3, Layout::try_from(graph).map_err(invalid)?, None);
             activate_mode_state(&mut receiver, graph, listener, true)?;
             for state in [for_code, stack] {
@@ -605,14 +652,13 @@ pub fn custom_mode_presentation(
         }
     }
     if phase == MatchPhase::Waiting {
-        let graph = graphs
-            .graph(MODE_WAIT_HUD)
-            .ok_or_else(|| invalid("missing 1FEB"))?;
+        let (graph, wait_state) = find_waiting_hud_graph(graphs)
+            .ok_or_else(|| invalid("missing mode waiting HUD graph"))?;
         let mut hud = Instance::new(4, Layout::try_from(graph).map_err(invalid)?, None);
         hud.variables
             .insert(1923, Value::Asset(0x0de0_0000_0000_0105));
         hud.variables.insert(19529, Value::Bool(true));
-        activate_mode_state(&mut hud, graph, 16, false)?;
+        activate_mode_state(&mut hud, graph, wait_state, false)?;
         instances.push(hud);
     }
     script_wire::remote_full(&instances, &values).map_err(invalid)
@@ -685,36 +731,39 @@ fn junkenstein_presentation_instances(
     ) {
         let _ = enable_remote_message(root_wire, root_graph, MSG_SCOREBOARD_ENABLE)?;
     }
-    // The outcome voice entries and the post-match screen manager are
-    // separate children of the common HUD in the authored mode tree.
-    let mut mount = |index, parent, listener| {
-        let (&id, instance) = encounter
+    let post_match_listener = |graph: &Graph, instance: &crate::script_init::Instance| {
+        instance.states.iter().find_map(|(&raw, state)| {
+            if !(state.active && state.kind == StateKind::MessageIdle) {
+                return None;
+            }
+            let node = graph.state(usize::from(raw))?;
+            (node.class == "STUStatescriptStateGameMessageEntry"
+                && node
+                    .field("m_gameMessage.m_gameMessage")
+                    .and_then(crate::script_graph::asset_guid)
+                    == Some(crate::pve_encounter::messages::POST_MATCH_PHASE))
+            .then_some(raw)
+        })
+    };
+    let mut mount_instance = |id: u16, require_post_match: bool| -> io::Result<u16> {
+        let instance = encounter
             .instances
-            .iter()
-            .find(|(_, instance)| instance.graph == index && instance.parent == Some(parent))
-            .ok_or_else(|| invalid(format!("missing Junkenstein HUD graph {index:04X}")))?;
+            .get(&id)
+            .ok_or_else(|| invalid("missing Junkenstein HUD instance"))?;
         let graph = graphs
-            .graph(index)
-            .ok_or_else(|| invalid(format!("missing graph {index:04X}")))?;
-        let mut wire = Instance::new(id, Layout::try_from(graph).map_err(invalid)?, Some(parent));
-        if let Some(raw) = listener {
+            .graph(instance.graph)
+            .ok_or_else(|| invalid(format!("missing graph {:04X}", instance.graph)))?;
+        let mut wire = Instance::new(
+            id,
+            Layout::try_from(graph).map_err(invalid)?,
+            instance.parent,
+        );
+        if require_post_match {
+            let raw = post_match_listener(graph, instance)
+                .ok_or_else(|| invalid("missing Junkenstein post-match listener"))?;
             let node = graph
                 .state(usize::from(raw))
-                .filter(|node| {
-                    node.class == "STUStatescriptStateGameMessageEntry"
-                        && node
-                            .field("m_gameMessage.m_gameMessage")
-                            .and_then(crate::script_graph::asset_guid)
-                            == Some(crate::pve_encounter::messages::POST_MATCH_PHASE)
-                })
                 .ok_or_else(|| invalid("missing Junkenstein post-match listener"))?;
-            if !instance
-                .states
-                .get(&raw)
-                .is_some_and(|state| state.active && state.kind == StateKind::MessageIdle)
-            {
-                return Err(invalid("Junkenstein post-match listener is inactive"));
-            }
             let slot = graph
                 .remote_positions()
                 .iter()
@@ -726,15 +775,70 @@ fn junkenstein_presentation_instances(
             wire.states.insert(slot, bits);
         }
         instances.push(wire);
-        Ok::<u16, io::Error>(id)
+        Ok(id)
     };
-    let hud = mount(0x0cbb, (2, 6), Some(0))?;
-    mount(0x03f2, (hud, 44), None)?;
-    mount(0x180a, (hud, 45), Some(2))?;
+    let receiver_index = find_phase_receiver_graph(graphs)
+        .ok_or_else(|| invalid("missing Junkenstein HUD phase receiver graph"))?
+        .index;
+    let hud_id = encounter
+        .instances
+        .iter()
+        .find_map(|(&id, inst)| {
+            (inst.graph == receiver_index && inst.parent.map(|(p, _)| p) == Some(2)).then_some(id)
+        })
+        .ok_or_else(|| invalid("missing Junkenstein HUD receiver instance"))?;
+    let hud = mount_instance(hud_id, true)?;
+    let mut hud_children: Vec<(u16, u16, bool)> = encounter
+        .instances
+        .iter()
+        .filter_map(|(&id, inst)| {
+            let (parent_id, parent_state) = inst.parent?;
+            if parent_id != hud {
+                return None;
+            }
+            let graph = graphs.graph(inst.graph)?;
+            let has_post_match = post_match_listener(graph, inst).is_some();
+            Some((parent_state, id, has_post_match))
+        })
+        .collect();
+    hud_children.sort_by_key(|&(parent_state, id, _)| (parent_state, id));
+    let mut mounted_post_match = false;
+    for (_, child_id, has_post_match) in hud_children {
+        if has_post_match {
+            mounted_post_match = true;
+        }
+        mount_instance(child_id, has_post_match)?;
+    }
+    if !mounted_post_match {
+        return Err(invalid("missing Junkenstein post-match screen manager"));
+    }
     // This sibling owns the authored mission notifications. Its client-only
     // presenters start locally, while the two server message entries must be
     // present before they can drive those presenters.
-    let notifications = mount(0x1188, (2, 68), None)?;
+    let notif_id = encounter
+        .instances
+        .iter()
+        .find_map(|(&id, inst)| {
+            if id == hud || inst.parent.map(|(p, _)| p) != Some(2) {
+                return None;
+            }
+            let graph = graphs.graph(inst.graph)?;
+            let has_active_msg_entry = inst.states.iter().any(|(&raw, state)| {
+                state.active
+                    && state.kind == StateKind::MessageIdle
+                    && graph
+                        .state(usize::from(raw))
+                        .is_some_and(|node| node.class == "STUStatescriptStateGameMessageEntry")
+            });
+            (has_active_msg_entry
+                && graph
+                    .nodes
+                    .iter()
+                    .any(|node| node.class == "STUStatescriptStateUXPresenter"))
+            .then_some(id)
+        })
+        .ok_or_else(|| invalid("missing Junkenstein notification instance"))?;
+    let notifications = mount_instance(notif_id, false)?;
     let instance = &encounter.instances[&notifications];
     let graph = graphs
         .graph(instance.graph)
@@ -761,11 +865,10 @@ fn junkenstein_presentation_instances(
 }
 
 fn mode_instances(graphs: &GraphStore, encounter: Option<u32>) -> io::Result<Vec<Instance>> {
-    let graph = graphs
-        .graph(MODE_UI)
-        .ok_or_else(|| invalid("missing game mode UI graph 0CB6"))?;
+    let (graph, ui_state) = find_mode_ui_graph(graphs)
+        .ok_or_else(|| invalid("missing game mode UI shared-variable graph"))?;
     let state = graph
-        .state(MODE_UI_STATE)
+        .state(ui_state)
         .filter(|node| node.class == "STU_9D7BF987")
         .ok_or_else(|| invalid("missing verified mode UI shared-variable state"))?;
     let slot = graph
@@ -773,6 +876,7 @@ fn mode_instances(graphs: &GraphStore, encounter: Option<u32>) -> io::Result<Vec
         .iter()
         .position(|&pos| pos == state.pos)
         .ok_or_else(|| invalid("mode UI shared-variable state has no remote slot"))?;
+    let mode_ui_guid = 0x0580_0000_0000_0000 | u64::from(graph.index);
     let mut instance = Instance::new(1, Layout::try_from(graph).map_err(invalid)?, None);
     let mut active = BitWriter::new();
     // The verified 9D7BF987 remote-full layout has X/A bits and no payload.
@@ -785,15 +889,11 @@ fn mode_instances(graphs: &GraphStore, encounter: Option<u32>) -> io::Result<Vec
         let encounter = graphs
             .graph(encounter)
             .ok_or_else(|| invalid("missing Junkenstein encounter graph"))?;
-        let ui = encounter.state(67).filter(|node| {
-            node.class == "STU_37D754C8"
-                && node
-                    .field("m_36F7B64C.m_36F7B64C.m_C974E369.m_graph")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(orpheus_core::parse_guid)
-                    == Some(0x0580_0000_0000_0cb6)
-        });
-        if ui.is_none() {
+        let has_ui_subscript = encounter
+            .nodes
+            .iter()
+            .any(|node| subscript_graph_guid(node) == Some(mode_ui_guid));
+        if !has_ui_subscript {
             return Err(invalid("missing Junkenstein common UI SubScript"));
         }
         instances.push(Instance::new(
@@ -1084,7 +1184,7 @@ mod tests {
                 2,
                 "expected mode graph + 0CB6 for {mode:#x}"
             );
-            assert_eq!(instances[1].layout.graph, MODE_UI as u16);
+            assert_eq!(instances[1].layout.graph, 0x0cb6);
             assert!(
                 !instances[0].states.is_empty(),
                 "expected 06DF active for {mode:#x}"

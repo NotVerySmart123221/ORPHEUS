@@ -1252,7 +1252,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                         b.graphs
                             .iter()
                             .filter_map(|binding| binding.graph)
-                            .find(|&g| !matches!(g, 0x0015 | 0x0033 | 0x0043 | 0x004b | 0x08b6))
+                            .find(|&g| !graphs_ref.is_shared_hero_base_graph(g))
                             .map(|idx| 0x0580_0000_0000_0000 | u64::from(idx))
                     });
                     Some(ImpactSpawn {
@@ -1323,8 +1323,15 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     } else {
                         None
                     };
+                    let hit_effect = stun.map(|_| crate::script_init::Site {
+                        entity: shot.entity,
+                        instance: shot.instance,
+                        graph: shot.graph,
+                        node: Some(node.pos),
+                    });
                     posed.push(PosedShot::Projectile(Box::new(PosedProjectile {
                         stun,
+                        hit_effect,
                         shot,
                         ballistics,
                         origin,
@@ -1368,9 +1375,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     } else {
                         None
                     };
+                    let hit_effect = stun.map(|_| crate::script_init::Site {
+                        entity: shot.entity,
+                        instance: shot.instance,
+                        graph: shot.graph,
+                        node: Some(node.pos),
+                    });
                     for direction in directions {
                         posed.push(PosedShot::Projectile(Box::new(PosedProjectile {
                             stun,
+                            hit_effect,
                             shot,
                             ballistics: ballistics.clone(),
                             origin,

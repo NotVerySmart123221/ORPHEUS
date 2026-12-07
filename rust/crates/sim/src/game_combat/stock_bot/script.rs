@@ -296,9 +296,12 @@ impl StockBotScript {
                 return None;
             }
         };
-        let has_body_graph = roots
-            .iter()
-            .any(|root| !root.is_server_only() && root.graph == crate::game_pools::BODY_GRAPH);
+        let common_body_graph = catalog.graphs.common_body_health_graph();
+        let has_body_graph = common_body_graph.is_some_and(|body_graph| {
+            roots
+                .iter()
+                .any(|root| !root.is_server_only() && root.graph == body_graph)
+        });
         let initial = Variables::from([
             (OWNER_HEALTH, Value::Float(bot.spawn.health)),
             (HUD_HEALTH, Value::Float(bot.spawn.health)),

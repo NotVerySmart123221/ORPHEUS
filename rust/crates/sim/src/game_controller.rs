@@ -4,20 +4,12 @@ use std::{collections::BTreeMap, io};
 
 use crate::{
     bits::BitWriter,
-    game_content::{PRACTICE_RANGE_MODE, is_junkenstein_mode},
-    script_graph::{Graph, GraphStore},
+    script_graph::{Graph, GraphStore, asset_guid, graph_asset_index},
     script_wire::{
         Instance, InstanceVariableDelta, Layout, Value, Variables, WireError, owner_full,
         owner_state_delta, owner_variable_delta, remote_full, subscript,
     },
 };
-
-const PRACTICE: u32 = 0x13c1;
-const PVP: u32 = 0x0c90;
-const HUD: u32 = 0x20e4;
-const HERO_SELECT_HOST: u32 = 0x288a;
-const HERO_SELECT: u32 = 0x288b;
-const TEAM_ENTRY: u32 = 0x288d;
 
 const ALLOW_SELECT: u32 = 8419;
 const ASSEMBLING: u32 = 25377;
@@ -160,60 +152,111 @@ impl Controller {
     }
 
     pub fn load(graphs: &GraphStore, mode_guid: u64) -> io::Result<Self> {
-        let (root_id, hero_select, start_host, start_hud) = if mode_guid == PRACTICE_RANGE_MODE {
-            (PRACTICE, 29, 43, Some(42))
+        let controller_id = graphs
+            .mode_scripts(mode_guid)
+            .and_then(|mode| {
+                mode.teams
+                    .get(&0)
+                    .or_else(|| mode.teams.get(&1))
+                    .and_then(|team| team.controller)
+            })
+            .or_else(|| fallback_pvp_controller_graph(graphs))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "missing controller graph for selected mode",
+                )
+            })?;
+        let candidate = graph(graphs, controller_id)?;
+        let (root, parent) = if presence_bit(candidate, ALLOW_SELECT).is_ok() {
+            (candidate, None)
         } else {
-            (PVP, 1, 119, None)
-        };
-        let root = graph(graphs, root_id)?;
-        let host = graph(graphs, HERO_SELECT_HOST)?;
-        let screen = graph(graphs, HERO_SELECT)?;
-        let entry = graph(graphs, TEAM_ENTRY)?;
-        let parent = if is_junkenstein_mode(mode_guid) {
-            let team = graphs
-                .mode_scripts(mode_guid)
-                .and_then(|mode| mode.teams.get(&0))
+            let (wrapper_state, inner) = subscript_children(graphs, candidate)
+                .find(|(_, child_only, child)| {
+                    !*child_only && presence_bit(child, ALLOW_SELECT).is_ok()
+                })
+                .map(|(state, _, child)| (state, child))
                 .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "missing Junkenstein defender team scripts",
+                        "missing common controller SubScript on mode controller wrapper",
                     )
                 })?;
-            let wrapper = graph(
-                graphs,
-                team.controller.ok_or_else(|| {
+            (
+                inner,
+                Some((
+                    layout(candidate)?,
+                    owner_slot(candidate, wrapper_state as u16)?,
+                )),
+            )
+        };
+        let hero_select = root
+            .states
+            .iter()
+            .enumerate()
+            .find_map(|(state, &pos)| {
+                let node = root.node(pos?)?;
+                (node.class == "STU_0E913A0B"
+                    && node
+                        .field("m_0FC04765.m_identifier")
+                        .and_then(serde_json::Value::as_u64)
+                        == Some(u64::from(ALLOW_SELECT)))
+                .then_some(state)
+            })
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "missing hero-select gate state on controller graph",
+                )
+            })?;
+        let (start_host, host, start_screen, screen, start_entry, entry) =
+            subscript_children(graphs, root)
+                .filter(|(_, client_only, _)| !*client_only)
+                .find_map(|(host_state, _, host)| {
+                    let mut screen = None;
+                    let mut entry = None;
+                    for (child_state, child_client_only, child) in subscript_children(graphs, host)
+                    {
+                        if child_client_only {
+                            continue;
+                        }
+                        if screen.is_none() && presence_bit(child, ASSEMBLING).is_ok() {
+                            screen = Some((child_state, child));
+                        } else if entry.is_none()
+                            && child.presence_vars().next().is_none()
+                            && child.states.len() <= 4
+                        {
+                            entry = Some((child_state, child));
+                        }
+                    }
+                    let ((screen_state, screen), (entry_state, entry)) = (screen?, entry?);
+                    Some((host_state, host, screen_state, screen, entry_state, entry))
+                })
+                .ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "missing Junkenstein defender controller",
+                        "missing hero-select host SubScript chain on controller graph",
                     )
-                })?,
-            )?;
-            let state = wrapper.state(0).filter(|node| {
-                node.class == "STU_37D754C8"
-                    && node
-                        .field("m_36F7B64C.m_36F7B64C.m_C974E369.m_graph")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(orpheus_core::parse_guid)
-                        == Some(0x0580_0000_0000_0c90)
-            });
-            if state.is_none() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "missing Junkenstein common controller SubScript",
-                ));
-            }
-            Some((layout(wrapper)?, owner_slot(wrapper, 0)?))
-        } else {
-            None
-        };
-        let hud = start_hud
-            .map(|index| {
-                let hud = graph(graphs, HUD)?;
+                })?;
+        let hud = subscript_children(graphs, root)
+            .filter(|(_, client_only, _)| !*client_only)
+            .find_map(|(hud_state, _, hud_graph)| {
+                let is_weapon_hud = hud_graph.sync_vars.iter().any(|v| v.0 == Some(18405))
+                    && hud_graph.sync_vars.iter().any(|v| v.0 == Some(17906));
+                if !is_weapon_hud {
+                    return None;
+                }
+                let shared_vars_state =
+                    hud_graph.states.iter().enumerate().find_map(|(s, &pos)| {
+                        (hud_graph.node(pos?)?.class == "STU_9D7BF987").then_some(s)
+                    })?;
+                Some((hud_state, hud_graph, shared_vars_state))
+            })
+            .map(|(hud_state, hud_graph, shared_vars_state)| {
                 Ok::<_, io::Error>(Hud {
-                    layout: layout(hud)?,
-                    root_state: owner_slot(root, index)?,
-                    // 20E4's EntryClientOnlySharedVars initializes raw state 25.
-                    shared_vars: owner_slot(hud, 25)?.wire,
+                    layout: layout(hud_graph)?,
+                    root_state: owner_slot(root, hud_state as u16)?,
+                    shared_vars: owner_slot(hud_graph, shared_vars_state as u16)?.wire,
                 })
             })
             .transpose()?;
@@ -240,10 +283,10 @@ impl Controller {
             allow_sync,
             root_sync: root.sync_vars.len(),
             root_states: root.states.len(),
-            hero_select: owner_slot(root, hero_select)?.wire,
-            start_host: owner_slot(root, start_host)?,
-            start_screen: owner_slot(host, 0)?,
-            start_entry: owner_slot(host, 1)?,
+            hero_select: owner_slot(root, hero_select as u16)?.wire,
+            start_host: owner_slot(root, start_host as u16)?,
+            start_screen: owner_slot(host, start_screen as u16)?,
+            start_entry: owner_slot(host, start_entry as u16)?,
             assembling,
             screen_sync: screen.sync_vars.len(),
             screen_states: screen.states.len(),
@@ -463,6 +506,40 @@ fn graph(graphs: &GraphStore, index: u32) -> io::Result<&Graph> {
     })
 }
 
+fn subscript_children<'a>(
+    graphs: &'a GraphStore,
+    parent: &'a Graph,
+) -> impl Iterator<Item = (usize, bool, &'a Graph)> {
+    parent
+        .states
+        .iter()
+        .enumerate()
+        .filter_map(move |(state, &pos)| {
+            let node = parent.node(pos?)?;
+            if node.class != "STU_37D754C8" {
+                return None;
+            }
+            let child_index = node
+                .field("m_36F7B64C.m_36F7B64C.m_C974E369.m_graph")
+                .and_then(asset_guid)
+                .and_then(graph_asset_index)?;
+            let child = graphs.graph(child_index)?;
+            Some((state, node.client_only, child))
+        })
+}
+
+fn fallback_pvp_controller_graph(graphs: &GraphStore) -> Option<u32> {
+    graphs
+        .find_graph(|graph| {
+            presence_bit(graph, ALLOW_SELECT).is_ok()
+                && subscript_children(graphs, graph).any(|(_, client_only, child)| {
+                    client_only && child.nodes.iter().any(|node| node.class == "STU_9D7BF987")
+                })
+        })
+        .or_else(|| graphs.find_graph(|graph| presence_bit(graph, ALLOW_SELECT).is_ok()))
+        .map(|graph| graph.index)
+}
+
 /// Owner payload of a `switch` state (after the active bit).
 fn switch_payload(current: bool) -> BitWriter {
     let mut out = BitWriter::new();
@@ -572,6 +649,8 @@ fn presence_bit(graph: &Graph, id: u32) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_content::PRACTICE_RANGE_MODE;
+    const TEAM_ENTRY: u32 = 0x288d;
     use std::path::PathBuf;
 
     const SOLDIER: u64 = 0x02e0_0000_0000_006e;

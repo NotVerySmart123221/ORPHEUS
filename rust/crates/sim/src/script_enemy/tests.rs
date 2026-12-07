@@ -1214,7 +1214,21 @@ fn projectile_control_fixture(
     mode: u64,
     extra: &[Json],
 ) -> (Arc<GraphStore>, EnemyBinding, EnemyScripts, Vitals) {
-    let (graphs, _, definition, _) = fixture_with_graphs(false, extra);
+    let mut all_extra = Vec::with_capacity(extra.len() + 1);
+    all_extra.push(serde_json::json!({
+        "index": 0x01e9,
+        "items": 8,
+        "header": {"m_nodesBitCount": 4, "m_statesBitCount": 4, "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4},
+        "entries": [], "states": [], "remote": [], "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+        "nodes": [{
+            "pos": 7, "uid": 7, "rid": 7, "remote": -1, "state": null,
+            "client_only": false, "server_only": false,
+            "class": "STUStatescriptStateWeaponVolley",
+            "fields": {"m_projectileEntity": {"m_entityDef": {"m_entityDef": "0x040000000000037D"}}}
+        }]
+    }));
+    all_extra.extend_from_slice(extra);
+    let (graphs, _, definition, _) = fixture_with_graphs(false, &all_extra);
     let binding = EnemyBinding {
         body: 0xc0001000,
         controller: 0xc0001001,
@@ -1261,6 +1275,7 @@ fn shared_flashbang_effect_dispatch_contract() {
         let (graphs, binding, mut scripts, mut vitals) =
             projectile_control_fixture(mode, &[contract["input"]["graph"].clone()]);
         scripts.queue_legacy_projectile_effect(
+            &graphs,
             &binding,
             Site {
                 entity: u32::try_from(case["source"].as_u64().unwrap()).unwrap(),

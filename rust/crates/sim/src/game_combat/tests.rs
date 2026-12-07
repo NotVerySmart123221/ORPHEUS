@@ -48,12 +48,12 @@ fn autonomous_pet_movement_remains_separate_from_reliable_health() {
     use crate::{
         game_egress::{GameEgress, RecordSource},
         game_heroes::HeroCatalog,
-        game_pools::BODY_GRAPH,
         game_replication::WorldDelivery,
         match_scene::{PlayerAppearance, PlayerCard},
         scene_assets::PreparedScene,
         script_graph::GraphStore,
     };
+    const BODY_GRAPH: u32 = 0x0033;
     use serde_json::{Value, json};
 
     let fixture: Value = serde_json::from_str(include_str!(
@@ -5235,11 +5235,11 @@ fn lua_mod_abi_v2_dance_party_chat_bots_status_and_voice_cues() {
 #[test]
 fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
     use crate::{
-        contact_world::ContactWorld, game_heroes::HeroCatalog, game_pools::BODY_GRAPH,
-        game_projectiles::ImpactSpawn, game_replication::BodyId, mover::Mover,
-        mover_settings::MoverSettings, scene_assets::PreparedScene, script_expr::Value,
-        script_graph::GraphStore,
+        contact_world::ContactWorld, game_heroes::HeroCatalog, game_projectiles::ImpactSpawn,
+        game_replication::BodyId, mover::Mover, mover_settings::MoverSettings,
+        scene_assets::PreparedScene, script_expr::Value, script_graph::GraphStore,
     };
+    const BODY_GRAPH: u32 = 0x0033;
     use serde_json::{Value as Json, json};
 
     let contract: Json = serde_json::from_str(include_str!(

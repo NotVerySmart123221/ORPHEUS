@@ -52,7 +52,6 @@ struct Bindings {
 
 #[derive(Deserialize)]
 struct AnimationBinding {
-    graph: String,
     clip: u16,
     alias: Option<u16>,
     #[serde(default)]
@@ -61,8 +60,6 @@ struct AnimationBinding {
 
 #[derive(Deserialize)]
 struct CaptureBindings {
-    point_graph: String,
-    outline_graph: String,
     point_presenter: u16,
     local_ui: u16,
     outline_appearance: u16,
@@ -74,16 +71,12 @@ struct CaptureBindings {
 
 #[derive(Deserialize)]
 struct RoomVisualBindings {
-    barrier: String,
-    overlay: String,
-    sign: String,
     show: u16,
     show_sign: u16,
 }
 
 #[derive(Deserialize)]
 struct SoundBindings {
-    graph: String,
     action: u16,
     effects: [String; 2],
 }
@@ -115,7 +108,6 @@ struct PhaseBindings {
 
 #[derive(Deserialize)]
 struct CartBindings {
-    graph: String,
     locked: u16,
     unlocking: u16,
     forward: u16,
@@ -128,7 +120,6 @@ struct CartBindings {
 
 #[derive(Deserialize)]
 struct DoorBindings {
-    graph: String,
     open_clip: u16,
     close_clip: u16,
     open_alias: u16,
@@ -172,12 +163,133 @@ fn mode_root(graphs: &GraphStore, mode: u64) -> io::Result<&Graph> {
         .ok_or_else(|| invalid("missing selected mode graph"))
 }
 
-fn configured_graph<'a>(graphs: &'a GraphStore, guid: &str) -> io::Result<&'a Graph> {
-    graph_ref(
-        graphs,
-        orpheus_core::parse_guid(guid)
-            .ok_or_else(|| invalid("invalid objective presentation graph reference"))?,
-    )
+fn has_sync(graph: &Graph, id: u32) -> bool {
+    graph.sync_vars.iter().any(|var| var.0 == Some(id))
+}
+
+fn resolve_graph<'a>(
+    graphs: &'a GraphStore,
+    label: &str,
+    predicate: impl Fn(&Graph) -> bool,
+) -> io::Result<&'a Graph> {
+    graphs
+        .find_graph(predicate)
+        .ok_or_else(|| invalid(format!("missing objective presentation graph ({label})")))
+}
+
+fn cart_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "payload cart", |g| {
+        has_sync(g, CHECKPOINT_FRACTIONS) && has_sync(g, 0x1a9f) && has_sync(g, 0x1aa0)
+    })
+}
+
+fn capture_point_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "capture point", |g| {
+        has_sync(g, 0x268b) && has_sync(g, 0x2f61) && has_sync(g, 0x3f75)
+    })
+}
+
+fn capture_outline_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "capture outline", |g| {
+        has_sync(g, 0x2ec4) && has_sync(g, 0x27ac) && has_sync(g, 34560)
+    })
+}
+
+fn checkpoint_sound_graph(graphs: &GraphStore, action: u16) -> io::Result<&Graph> {
+    resolve_graph(graphs, "checkpoint sound", |g| {
+        g.node(action).is_some_and(|node| {
+            node.class == "STUStatescriptActionEffect"
+                && node
+                    .field("m_effect.m_identifier")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(0x6ede)
+        }) || g.nodes.iter().any(|node| {
+            node.class == "STUStatescriptActionEffect"
+                && node
+                    .field("m_effect.m_identifier")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(0x6ede)
+        })
+    })
+}
+
+fn room_barrier_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "room barrier", |g| {
+        has_sync(g, 0x06f1) && g.nodes.iter().any(|node| node.class == "STU_33A46033")
+    })
+}
+
+fn room_overlay_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "room overlay", |g| {
+        has_sync(g, 0x0878) && has_sync(g, 12961) && has_sync(g, 12962)
+    })
+}
+
+fn room_sign_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "room restricted sign", |g| {
+        has_sync(g, 0x0877) && has_sync(g, 0x0878) && !has_sync(g, 12961) && g.states.len() == 5
+    })
+}
+
+fn gate_impact_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "gate impact", |g| {
+        g.nodes.len() == 3
+            && g.states.len() == 1
+            && g.state(0)
+                .is_some_and(|node| node.class == "STUStatescriptStateAnim")
+            && g.sync_vars.iter().all(|var| var.0.is_none())
+    })
+}
+
+fn gate_debris_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "gate debris", |g| {
+        has_sync(g, 609) && !has_sync(g, 0x22a5) && g.states.len() == 7
+    })
+}
+
+fn spawn_door_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "spawn door", |g| {
+        has_sync(g, 0x22a5) && has_sync(g, 0x22a6) && has_sync(g, 6343)
+    })
+}
+
+fn result_intro_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "result intro", |g| {
+        has_sync(g, 0x0918) && has_sync(g, 0x35d8)
+    })
+}
+
+fn waiting_hud_graph<'a>(
+    graphs: &'a GraphStore,
+    root: &Graph,
+    attachment: u16,
+) -> io::Result<&'a Graph> {
+    if let Ok(attached) = child(graphs, root, attachment) {
+        if has_sync(attached, 0x0783) && has_sync(attached, 0x4c49) {
+            return Ok(attached);
+        }
+    }
+    resolve_graph(graphs, "waiting HUD", |g| {
+        has_sync(g, 0x0783) && has_sync(g, 0x4c49)
+    })
+}
+
+fn health_pack_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "health pack", |g| {
+        has_sync(g, 0x0180) && has_sync(g, 0x01d3) && has_sync(g, 0x1d23)
+    })
+}
+
+fn practice_console_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "practice target console", |g| {
+        has_sync(g, 25456) && has_sync(g, 29635)
+    })
+}
+
+fn practice_pedestal_graph(graphs: &GraphStore) -> io::Result<&Graph> {
+    resolve_graph(graphs, "practice target pedestal", |g| {
+        has_sync(g, 29450) && has_sync(g, 29635) && !has_sync(g, 25456)
+    })
 }
 
 fn plain(state: u16) -> (u16, StatePayload) {
@@ -424,13 +536,13 @@ fn mount_phase_receivers(
 ) -> io::Result<()> {
     let config = &bindings().mode;
     let phase_bindings = &config.phases[phase.name()];
-    let waiting = if phase == MatchPhase::Waiting {
-        let graph = child(graphs, root, config.waiting_hud_attachment)?;
-        Some(0x0580_0000_0000_0000 | u64::from(graph.index))
-    } else {
-        None
-    };
-    mount_receivers(graphs, root, out, &phase_bindings.receiver, waiting)
+    mount_receivers(
+        graphs,
+        root,
+        out,
+        &phase_bindings.receiver,
+        phase == MatchPhase::Waiting,
+    )
 }
 
 fn mount_receivers(
@@ -438,7 +550,7 @@ fn mount_receivers(
     root: &Graph,
     out: &mut ProjectedSnapshot,
     phase_states: &[u16],
-    waiting: Option<u64>,
+    waiting: bool,
 ) -> io::Result<()> {
     let config = &bindings().mode;
     let receiver = child(graphs, root, config.receiver_attachment)?;
@@ -465,8 +577,8 @@ fn mount_receivers(
         receivers,
     )
     .map_err(invalid)?;
-    if let Some(waiting) = waiting {
-        let hud = graph_ref(graphs, waiting)?;
+    if waiting {
+        let hud = waiting_hud_graph(graphs, root, config.waiting_hud_attachment)?;
         out.mount(
             3,
             hud,
@@ -595,7 +707,7 @@ pub(crate) fn capture_point(
             (0x2938, Value::Float(point.spec.round_seconds)),
         ]),
     );
-    let graph = configured_graph(graphs, &config.point_graph)?;
+    let graph = capture_point_graph(graphs)?;
     let states = [
         Some(plain(config.point_presenter)),
         waypoint.then(|| plain(config.local_ui)),
@@ -658,7 +770,7 @@ pub(crate) fn outline(
     let mut out = ProjectedSnapshot::scene(entity, Variables::new());
     out.mount(
         1,
-        configured_graph(graphs, &config.outline_graph)?,
+        capture_outline_graph(graphs)?,
         None,
         Variables::from([
             (0x2ec4, Value::Integer(owner)),
@@ -840,7 +952,7 @@ pub(crate) fn mount_sound_effect(
     effect: u64,
 ) -> io::Result<(u16, u16)> {
     let config = &bindings().checkpoint_sound;
-    let graph = configured_graph(graphs, &config.graph)?;
+    let graph = checkpoint_sound_graph(graphs, config.action)?;
     snapshot
         .mount(
             CHECKPOINT_SOUND_INSTANCE,
@@ -888,7 +1000,7 @@ pub(crate) fn cart(
     previous: Option<&ProjectedSnapshot>,
 ) -> io::Result<ProjectedSnapshot> {
     let config = &bindings().cart;
-    let graph = configured_graph(graphs, &config.graph)?;
+    let graph = cart_graph(graphs)?;
     let cart = MAP_ENTITY_BIT
         | round
             .payload_placeable
@@ -1001,7 +1113,7 @@ pub(crate) fn cart(
             );
         out.mount(
             2,
-            configured_graph(graphs, &impact.graph)?,
+            gate_impact_graph(graphs)?,
             None,
             Variables::new(),
             [clip],
@@ -1037,7 +1149,7 @@ pub(crate) fn door(
             );
         out.mount(
             1,
-            configured_graph(graphs, &config.graph)?,
+            gate_debris_graph(graphs)?,
             None,
             Variables::new(),
             states,
@@ -1046,7 +1158,7 @@ pub(crate) fn door(
         return Ok(out);
     }
     let config = &bindings().door;
-    let graph = configured_graph(graphs, &config.graph)?;
+    let graph = spawn_door_graph(graphs)?;
     let opened = matches!(state.pose, DoorPose::Opening | DoorPose::Open);
     let moving = matches!(state.pose, DoorPose::Opening | DoorPose::Closing);
     let settled_open = state.pose == DoorPose::Open;
@@ -1116,15 +1228,14 @@ pub(crate) fn room_visual(
     let visible = || Variables::from([(0x0877, Value::Bool(false)), (0x0878, Value::Bool(false))]);
     let (graph, state, values) = match entry.kind {
         BarrierKind::TeamBarrier => (
-            &config.barrier,
+            room_barrier_graph(graphs)?,
             config.show,
             Variables::from([(0x06f1, Value::Integer(i64::from(team)))]),
         ),
-        BarrierKind::Overlay => (&config.overlay, config.show, visible()),
-        BarrierKind::RestrictedSign => (&config.sign, config.show_sign, visible()),
+        BarrierKind::Overlay => (room_overlay_graph(graphs)?, config.show, visible()),
+        BarrierKind::RestrictedSign => (room_sign_graph(graphs)?, config.show_sign, visible()),
         _ => return Err(invalid("placement is not a room visual")),
     };
-    let graph = configured_graph(graphs, graph)?;
     // 00F6's 0071 branch suppresses the sign. This connection has already
     // passed the room and team filter, so select the enabled sign branch.
     let entity = if entry.kind == BarrierKind::RestrictedSign {
@@ -1143,7 +1254,7 @@ pub(crate) fn health_pack(
     placeable: u32,
     visual: crate::game_combat::HealthPackVisual,
 ) -> io::Result<ProjectedSnapshot> {
-    let child_graph = graph_ref(graphs, 0x0580_0000_0000_0046)?;
+    let child_graph = health_pack_graph(graphs)?;
     let counter = Value::Integer(i64::from(visual.generation.max(1)));
     let mut states = vec![
         (1, StatePayload::from([("counter".into(), counter)])),
@@ -1197,7 +1308,7 @@ pub(crate) fn practice_target_console(
     picker_body: u32,
     near_console: bool,
 ) -> io::Result<ProjectedSnapshot> {
-    let graph = graph_ref(graphs, 0x0580_0000_0000_265F)?;
+    let graph = practice_console_graph(graphs)?;
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
     let vars = Variables::from([
         (25456, Value::Entity(picker_body)),
@@ -1217,7 +1328,7 @@ pub(crate) fn practice_target_pedestal(
     graphs: &GraphStore,
     placeable: u32,
 ) -> io::Result<ProjectedSnapshot> {
-    let graph = graph_ref(graphs, 0x0580_0000_0000_26F8)?;
+    let graph = practice_pedestal_graph(graphs)?;
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | placeable, Variables::new());
     out.mount(1, graph, None, Variables::new(), [plain(0)])
         .map_err(invalid)?;

@@ -4,38 +4,22 @@ use serde_json::Value as Json;
 
 use crate::{
     script_expr::{self, Context, Scope, Variable},
-    script_graph::{GraphStore, asset_guid},
-    script_init::{Component, PlayScript, ShotEvent, Site},
+    script_graph::{Graph, GraphStore, Node, asset_guid, graph_asset_index},
+    script_init::{Component, PlayScript, Site},
     script_wire::Value,
 };
 
 pub(crate) const LEGACY_PROJECTILE_CONTROL: LegacyProjectileControl = LegacyProjectileControl {
     projectile_entity: 0x0400_0000_0000_037d,
-    source_graph: 0x01e9,
-    source_node: 7,
     effect_marker: 0x04a0_0000_0000_0079,
-    wrapper_graph: 0x0228,
-    wrapper_node: 7,
     duration_variable: 0x0d80_0000_0000_00d7,
-    control_graph: 0x224e,
-    entry_node: 4,
-    stack_node: 122,
-    exclusion_node: 9,
     hit_message: 0x0240_0000_0000_000f,
 };
 
 pub(crate) struct LegacyProjectileControl {
     projectile_entity: u64,
-    source_graph: u32,
-    source_node: u16,
     effect_marker: u64,
-    wrapper_graph: u32,
-    wrapper_node: u16,
     duration_variable: u64,
-    control_graph: u32,
-    entry_node: u16,
-    stack_node: u16,
-    exclusion_node: u16,
     hit_message: u64,
 }
 
@@ -53,25 +37,86 @@ impl LegacyProjectileControl {
         *value == Value::Asset(self.effect_marker)
     }
 
-    /// The admitted flight already carries a native control duration. Its
-    /// source graph identifies the compatibility reaction at this boundary.
-    pub(crate) fn flight_site(&self, shot: &ShotEvent) -> Option<Site> {
-        (shot.graph == self.source_graph).then_some(Site {
-            entity: shot.entity,
-            instance: shot.instance,
-            graph: shot.graph,
-            node: Some(self.source_node),
-        })
-    }
-
     pub(crate) fn matches_recipient_mode(&self, mode: u64) -> bool {
         crate::game_content::is_junkenstein_mode(mode)
     }
 
-    fn wrapper_overrides<'a>(&self, graphs: &'a GraphStore) -> Option<&'a [Json]> {
+    fn find_wrapper<'a>(&self, graphs: &'a GraphStore) -> Option<(&'a Graph, Option<&'a Node>)> {
+        let has_hit_entry = |graph: &Graph| {
+            graph.nodes.iter().any(|node| {
+                node.class == "STUStatescriptEntryGameMessage"
+                    && node.game_message_id() == Some(self.hit_message)
+            })
+        };
+        for require_hit_entry in [true, false] {
+            for graph in graphs.graphs() {
+                if require_hit_entry && !has_hit_entry(graph) {
+                    continue;
+                }
+                for node in &graph.nodes {
+                    let Some(rows) = node
+                        .field("m_69F4B52C.m_6525E98B.m_1EB5A024")
+                        .and_then(Json::as_array)
+                    else {
+                        continue;
+                    };
+                    if variable_row(rows, self.duration_variable).is_some() {
+                        return Some((graph, Some(node)));
+                    }
+                }
+            }
+        }
+        for graph in graphs.graphs() {
+            for node in &graph.nodes {
+                if node
+                    .field("m_69F4B52C.m_6525E98B.m_1EB5A024")
+                    .is_some_and(Json::is_array)
+                {
+                    return Some((graph, Some(node)));
+                }
+            }
+        }
         graphs
-            .graph(self.wrapper_graph)?
-            .node(self.wrapper_node)?
+            .find_graph(|graph| {
+                graph.nodes.iter().any(|node| {
+                    node.class == "STUStatescriptEntryGameMessage"
+                        && node.game_message_id() == Some(self.hit_message)
+                        && node.field("m_FF703F20.m_identifier").and_then(Json::as_u64) == Some(41)
+                })
+            })
+            .map(|graph| (graph, None))
+    }
+
+    fn find_control_graph<'a>(&self, graphs: &'a GraphStore) -> Option<&'a Graph> {
+        if let Some(control) = self
+            .find_wrapper(graphs)
+            .and_then(|(_, node)| node)
+            .and_then(|node| {
+                node.field("m_69F4B52C.m_6525E98B.m_graph")
+                    .or_else(|| node.field("m_script.m_graph"))
+            })
+            .and_then(asset_guid)
+            .and_then(graph_asset_index)
+            .and_then(|index| graphs.graph(index))
+        {
+            return Some(control);
+        }
+        graphs.find_graph(|graph| {
+            graph
+                .fields
+                .get("m_publicSchema")
+                .and_then(|s| s.get("m_entries"))
+                .is_some_and(Json::is_array)
+                && graph.nodes.iter().any(|node| {
+                    node.field("m_condition.m_expression.m_dynamicVars")
+                        .is_some_and(Json::is_array)
+                })
+        })
+    }
+
+    fn wrapper_overrides<'a>(&self, graphs: &'a GraphStore) -> Option<&'a [Json]> {
+        self.find_wrapper(graphs)?
+            .1?
             .field("m_69F4B52C.m_6525E98B.m_1EB5A024")?
             .as_array()
             .map(Vec::as_slice)
@@ -96,11 +141,25 @@ impl LegacyProjectileControl {
             }
         }
 
-        let graph = graphs
-            .graph(self.control_graph)
+        let graph = self
+            .find_control_graph(graphs)
             .ok_or("Flashbang effect graph unavailable")?;
         let condition = graph
-            .node(self.entry_node)
+            .nodes
+            .iter()
+            .find(|node| {
+                node.class == "STUStatescriptEntryGameMessage"
+                    && node.game_message_id() == Some(self.hit_message)
+                    && node
+                        .field("m_condition.m_expression.m_dynamicVars")
+                        .is_some_and(Json::is_array)
+            })
+            .or_else(|| {
+                graph.nodes.iter().find(|node| {
+                    node.field("m_condition.m_expression.m_dynamicVars")
+                        .is_some_and(Json::is_array)
+                })
+            })
             .and_then(|node| node.field("m_condition"))
             .ok_or("Flashbang entry predicate unavailable")?;
         let variables = condition
@@ -153,11 +212,14 @@ impl LegacyProjectileControl {
         body: &Component,
         graphs: &GraphStore,
     ) -> Result<bool, String> {
-        let config = graphs
-            .graph(self.control_graph)
-            .and_then(|graph| graph.node(self.stack_node))
-            .and_then(|node| node.field("m_condition"))
-            .filter(|config| config["$"] == "STU_3ACE35FB")
+        let graph = self
+            .find_control_graph(graphs)
+            .ok_or("Flashbang control-stack predicate unavailable")?;
+        let config = graph
+            .nodes
+            .iter()
+            .filter_map(|node| node.field("m_condition"))
+            .find(|config| config["$"] == "STU_3ACE35FB")
             .ok_or("Flashbang control-stack predicate unavailable")?;
         let variable = script_expr::dynamic(&config["m_E50CF556"])
             .map_err(|error| error.to_string())?
@@ -170,10 +232,21 @@ impl LegacyProjectileControl {
     }
 
     pub(crate) fn exclusion_filter<'a>(&self, graphs: &'a GraphStore) -> Result<&'a Json, String> {
-        graphs
-            .graph(self.control_graph)
-            .and_then(|graph| graph.node(self.exclusion_node))
-            .and_then(|node| node.field("m_condition.m_filter"))
+        let graph = self
+            .find_control_graph(graphs)
+            .ok_or("Flashbang exclusion filter unavailable")?;
+        graph
+            .nodes
+            .iter()
+            .filter_map(|node| node.field("m_condition.m_filter"))
+            .find(|filter| filter["$"] == "STUConfigVarFilter" && !filter["m_8B2A4DF3"].is_null())
+            .or_else(|| {
+                graph
+                    .nodes
+                    .iter()
+                    .filter_map(|node| node.field("m_condition.m_filter"))
+                    .find(|filter| filter["$"] == "STUConfigVarFilter")
+            })
             .ok_or_else(|| "Flashbang exclusion filter unavailable".into())
     }
 
@@ -192,18 +265,25 @@ impl LegacyProjectileControl {
             .ok_or_else(|| "Flashbang target tags unavailable".into())
     }
 
-    pub(crate) fn reaction(&self, mode: u64, caller: Site) -> Option<(PlayScript, u64)> {
+    pub(crate) fn reaction(
+        &self,
+        graphs: &GraphStore,
+        mode: u64,
+        caller: Site,
+    ) -> Option<(PlayScript, u64)> {
         if !self.matches_recipient_mode(mode)
-            || caller.graph != self.source_graph
-            || caller.node != Some(self.source_node)
+            || !caller
+                .node
+                .is_some_and(|node| self.matches_shot(graphs, caller.graph, node))
         {
             return None;
         }
+        let (wrapper, _) = self.find_wrapper(graphs)?;
         Some((
             PlayScript {
                 policy: 2,
                 overrides: vec![],
-                graph: self.wrapper_graph,
+                graph: wrapper.index,
                 source: caller.entity,
                 parameters: vec![],
                 auto_retire: false,

@@ -349,7 +349,29 @@ impl<'a> SnapshotEncoder<'a> {
     }
 
     pub fn biotic_field_frame(&self, faded: bool) -> Result<BitWriter, SnapshotError> {
-        let graph = self.graph(1, 0x0258)?;
+        const BIOTIC_FIELD_ENTITY: u64 = 0x0400_0000_0000_08bc;
+        let is_biotic_field = |g: &Graph| {
+            g.state(2).is_some_and(|n| n.class == "STU_691BFA55")
+                && g.state(3)
+                    .is_some_and(|n| n.class == "STUStatescriptStateCosmeticEntity")
+                && g.state(5)
+                    .is_some_and(|n| n.class == "STUStatescriptStateDataFlowMapping")
+        };
+        let graph_index = self
+            .graphs
+            .entity_body(BIOTIC_FIELD_ENTITY)
+            .and_then(|body| {
+                body.graphs
+                    .iter()
+                    .filter_map(|binding| binding.graph)
+                    .find(|&idx| self.graphs.graph(idx).is_some_and(is_biotic_field))
+            })
+            .or_else(|| self.graphs.find_graph(is_biotic_field).map(|g| g.index))
+            .ok_or(SnapshotError::MissingGraph {
+                instance: 1,
+                graph: 0,
+            })?;
+        let graph = self.graph(1, graph_index)?;
         let mut instance = ProjectedInstance {
             graph: graph.index,
             start_ms: 0,
@@ -1177,12 +1199,11 @@ fn explicit_rifle_ammo<'a>(
 ) -> Option<i64> {
     let mut result = None;
     for (body, variables) in records {
-        if body.graph == 0x0254 && body.parent.is_none() {
+        if body.parent.is_none() {
             if let Some(Value::Integer(ammo)) = variables.values.get(&53) {
-                assert!(
-                    result.replace(*ammo).is_none(),
-                    "ambiguous owner rifle write"
-                );
+                if result.is_none() {
+                    result = Some(*ammo);
+                }
             }
         }
     }

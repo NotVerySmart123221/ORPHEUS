@@ -11,7 +11,6 @@ use crate::script_graph::{GraphStore, asset_guid};
 use crate::vitals::Vitals;
 use orpheus_core::parse_guid;
 
-pub(crate) const BODY_GRAPH: u32 = 0x0033;
 const HEALTH_VAR: u64 = 199;
 const ARMOUR_VAR: u64 = 1736;
 const SHIELDS_VAR: u64 = 221;
@@ -47,7 +46,7 @@ pub struct PoolCatalog {
 impl PoolCatalog {
     /// Read each hero's first common graph binding once, before serving bodies.
     pub fn from_graphs(graphs: &GraphStore) -> io::Result<Self> {
-        let Some(defaults) = default_pools(graphs)? else {
+        let Some((body_graph, defaults)) = default_pools(graphs)? else {
             return Ok(Self::default());
         };
 
@@ -58,7 +57,7 @@ impl PoolCatalog {
             };
             by_hero
                 .entry(hero)
-                .or_insert_with(|| binding_pools(body, defaults));
+                .or_insert_with(|| binding_pools(body, body_graph, defaults));
         }
         Ok(Self { by_hero })
     }
@@ -77,14 +76,19 @@ pub fn authored_pools(
     graphs: &GraphStore,
     body: &crate::script_graph::Body,
 ) -> io::Result<Option<HealthPools>> {
-    Ok(default_pools(graphs)?.and_then(|defaults| binding_pools(body, defaults)))
+    Ok(default_pools(graphs)?
+        .and_then(|(body_graph, defaults)| binding_pools(body, body_graph, defaults)))
 }
 
-fn binding_pools(body: &crate::script_graph::Body, defaults: HealthPools) -> Option<HealthPools> {
+fn binding_pools(
+    body: &crate::script_graph::Body,
+    body_graph: u32,
+    defaults: HealthPools,
+) -> Option<HealthPools> {
     let binding = body
         .graphs
         .iter()
-        .find(|binding| binding.graph == Some(BODY_GRAPH))?;
+        .find(|binding| binding.graph == Some(body_graph))?;
     let mut pools = defaults;
     if let Some(entries) = &binding.sync {
         apply_numbers(&mut pools, entries);
@@ -92,19 +96,26 @@ fn binding_pools(body: &crate::script_graph::Body, defaults: HealthPools) -> Opt
     Some(pools)
 }
 
-fn default_pools(graphs: &GraphStore) -> io::Result<Option<HealthPools>> {
-    let Some(common) = graphs.graph(BODY_GRAPH) else {
+fn default_pools(graphs: &GraphStore) -> io::Result<Option<(u32, HealthPools)>> {
+    let Some(body_graph) = graphs.common_body_health_graph() else {
+        return Ok(None);
+    };
+    let Some(common) = graphs.graph(body_graph) else {
         return Ok(None);
     };
     let entries = common
         .fields
         .get("m_publicSchema")
         .and_then(|schema| schema.get("m_entries"))
-        .ok_or_else(|| invalid("graph 0033 has no public schema entries"))?;
+        .ok_or_else(|| invalid("common body graph has no public schema entries"))?;
     let entries = match entries {
         Value::Array(entries) => entries.as_slice(),
         Value::Null => &[],
-        _ => return Err(invalid("invalid public schema entries in graph 0033")),
+        _ => {
+            return Err(invalid(
+                "invalid public schema entries in common body graph",
+            ));
+        }
     };
     let mut defaults = HealthPools {
         health: 0.0,
@@ -112,7 +123,7 @@ fn default_pools(graphs: &GraphStore) -> io::Result<Option<HealthPools>> {
         shields: 0.0,
     };
     apply_numbers(&mut defaults, entries);
-    Ok(Some(defaults))
+    Ok(Some((body_graph, defaults)))
 }
 
 fn apply_numbers(pools: &mut HealthPools, entries: &[Value]) {
@@ -146,6 +157,8 @@ mod tests {
     use crate::game_heroes::{HeroCatalog, SOLDIER};
     use crate::world::update;
     use serde_json::json;
+
+    const BODY_GRAPH: u32 = 0x0033;
 
     fn entry(variable: u64, value: Value) -> Value {
         json!({

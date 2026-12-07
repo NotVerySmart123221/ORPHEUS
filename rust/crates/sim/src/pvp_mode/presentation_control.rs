@@ -26,7 +26,6 @@ struct ControlBindings {
     slow_motion: u16,
     overtime: Vec<u16>,
     overtime_countdown: u16,
-    result_intro_graph: String,
     result_intro_state: u16,
     marker: u64,
     assembly_music: u16,
@@ -129,7 +128,7 @@ pub(crate) fn point(
     let capture = &bindings().capture;
     out.mount(
         1,
-        configured_graph(graphs, &capture.point_graph)?,
+        capture_point_graph(graphs)?,
         None,
         Variables::from([
             (
@@ -400,7 +399,7 @@ pub(crate) fn mode(
         root,
         &mut out,
         &profile.receivers,
-        (phase == MatchPhase::Waiting).then_some(0x0580_0000_0000_1feb),
+        phase == MatchPhase::Waiting,
     )?;
     if phase == MatchPhase::Complete && round_result {
         let graph = child(graphs, root, config.summary_attachment)?;
@@ -438,7 +437,7 @@ pub(crate) fn mode(
         .map_err(invalid)?;
     }
     if final_result && previous_audio.is_some_and(|old| old.winner.is_none()) {
-        let graph = configured_graph(graphs, &config.result_intro_graph)?;
+        let graph = result_intro_graph(graphs)?;
         out.mount(
             RESULT_INTRO,
             graph,
@@ -475,7 +474,7 @@ pub(crate) fn mode(
         .map_err(invalid)?;
     } else if final_result && previous.is_some_and(|snapshot| snapshot.has_instance(RESULT_INTRO)) {
         // The result layer owns its animation past this transition.
-        let graph = configured_graph(graphs, &config.result_intro_graph)?;
+        let graph = result_intro_graph(graphs)?;
         let vars = previous
             .and_then(|snapshot| snapshot.instance_variables(RESULT_INTRO))
             .cloned()

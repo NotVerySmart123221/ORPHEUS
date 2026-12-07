@@ -588,9 +588,30 @@ fn charge_admission_preserves_profile_scope_and_requires_a_live_instance_for_cre
                     "m_remoteSyncNodesBitCount":4, "m_syncVarsBitCount":4}
             })
         };
+        let charge_graph = serde_json::json!({
+            "index": 0x004b, "items": 2, "states": [], "entries": [0, 1], "remote": [],
+            "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+            "header": {"m_nodesBitCount":4, "m_statesBitCount":4,
+                "m_remoteSyncNodesBitCount":4, "m_syncVarsBitCount":4},
+            "nodes": [
+                {"pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null, "client_only": false, "server_only": false,
+                 "class": "STUStatescriptEntryGameMessage",
+                 "fields": {"m_gameMessage": {"m_gameMessage": "0x0240000000000012"}}},
+                {"pos": 1, "uid": 1, "rid": 1, "remote": -1, "state": null, "client_only": false, "server_only": false,
+                 "class": "STUStatescriptEntryGameMessage",
+                 "fields": {"m_gameMessage": {"m_gameMessage": "0x0240000000000044"}}}
+            ]
+        });
         let bundle = serde_json::json!({
             "version": 1, "missing": [],
-            "graphs": [empty_graph(42), empty_graph(0x004b), empty_graph(0x0ca5)],
+            "mode_scripts": {
+                format!("0x{mode:016X}"): {
+                    "pve": is_junkenstein_mode(mode),
+                    "scripted_loading": false,
+                    "teams": { "0": { "body": "0x0580000000000CA5" } }
+                }
+            },
+            "graphs": [empty_graph(42), charge_graph, empty_graph(0x0ca5)],
             "bodies": {
                 format!("0x{body:016X}"): {
                     "hero": format!("0x{hero_guid:016X}"),
@@ -731,6 +752,13 @@ fn declared_charge_root_uses_settled_health_events_without_legacy_credit() {
             "m_nodesBitCount":4, "m_statesBitCount":4, "m_remoteSyncNodesBitCount":4, "m_syncVarsBitCount":4
         }
     }));
+    bundle["mode_scripts"] = json!({
+        format!("0x{JUNKENSTEIN_REVENGE:016X}"): {
+            "pve": true,
+            "scripted_loading": false,
+            "teams": { "0": { "body": "0x0580000000000CA5" } }
+        }
+    });
     bundle["bodies"][BODY]["hero"] = json!(format!("0x{CASSIDY:016X}"));
     let hero = Hero {
         guid: CASSIDY,
@@ -783,11 +811,19 @@ fn declared_charge_root_uses_settled_health_events_without_legacy_credit() {
     ));
 
     bundle["graphs"].as_array_mut().unwrap().push(json!({
-        "index": 0x004b, "items": 0, "nodes": [], "states": [], "entries": [], "remote": [],
+        "index": 0x004b, "items": 2, "states": [], "entries": [0, 1], "remote": [],
         "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
         "header": {
             "m_nodesBitCount":4, "m_statesBitCount":4, "m_remoteSyncNodesBitCount":4, "m_syncVarsBitCount":4
-        }
+        },
+        "nodes": [
+            {"pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null, "client_only": false, "server_only": false,
+             "class": "STUStatescriptEntryGameMessage",
+             "fields": {"m_gameMessage": {"m_gameMessage": "0x0240000000000012"}}},
+            {"pos": 1, "uid": 1, "rid": 1, "remote": -1, "state": null, "client_only": false, "server_only": false,
+             "class": "STUStatescriptEntryGameMessage",
+             "fields": {"m_gameMessage": {"m_gameMessage": "0x0240000000000044"}}}
+        ]
     }));
     bundle["bodies"][BODY]["graphs"]
         .as_array_mut()
@@ -5620,7 +5656,7 @@ fn authored_armour_and_shield_roots_reproduce_the_reference_body_pools() {
         let roots = crate::script_init::player_roots(body, &graphs)
             .unwrap()
             .into_iter()
-            .filter(|root| root.graph == BODY_GRAPH)
+            .filter(|root| root.graph == 0x0033)
             .collect();
         let health = pools.total();
         let (mut ecs, subject) = spawn_test_ecs(

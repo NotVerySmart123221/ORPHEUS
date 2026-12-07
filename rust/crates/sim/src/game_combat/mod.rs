@@ -221,6 +221,7 @@ impl Stun {
 
 pub struct PosedProjectile {
     pub stun: Option<Stun>,
+    pub hit_effect: Option<crate::script_init::Site>,
     pub gravity: Option<f32>,
     pub shot: ShotEvent,
     pub ballistics: ProjectileBallistics,

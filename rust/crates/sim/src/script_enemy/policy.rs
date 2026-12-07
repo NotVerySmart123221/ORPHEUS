@@ -1,3 +1,4 @@
+use crate::room_script_world::components::ScriptNpcPairComponent;
 use crate::script_control::LEGACY_PROJECTILE_CONTROL;
 
 use super::{
@@ -18,7 +19,7 @@ impl EnemyScripts {
         let admission = self.legacy_projectile_control_allowed(graphs, binding);
         // VM reaction delivery owns its own filtering. Queue it even if the
         // room's control admission fails or the recipient reports an error.
-        self.queue_legacy_projectile_effect(binding, caller);
+        self.queue_legacy_projectile_effect(graphs, binding, caller);
         admission
     }
 
@@ -39,8 +40,14 @@ impl EnemyScripts {
     }
 
     /// Queue the compatibility wrapper before its hit entry.
-    pub fn queue_legacy_projectile_effect(&mut self, binding: &EnemyBinding, caller: Site) {
-        let Some((request, message)) = LEGACY_PROJECTILE_CONTROL.reaction(binding.mode, caller)
+    pub fn queue_legacy_projectile_effect(
+        &mut self,
+        graphs: &GraphStore,
+        binding: &EnemyBinding,
+        caller: Site,
+    ) {
+        let Some((request, message)) =
+            LEGACY_PROJECTILE_CONTROL.reaction(graphs, binding.mode, caller)
         else {
             return;
         };
@@ -378,21 +385,21 @@ impl EnemyScripts {
         detach: Option<(u32, u16)>,
         attach: Option<(u32, f64)>,
     ) -> Result<Option<u16>, String> {
+        let staff_graph = graphs
+            .witch_staff_status_graph()
+            .ok_or_else(|| "missing witch staff status graph".to_string())?;
         self.with_body_world(graphs, binding, vitals, |body, world| {
             if let Some((source, instance)) = detach {
-                body.detach_witch_staff(instance, world)?;
-                if let Some(mut npc) = world
-                    .world
-                    .get_mut::<crate::room_script_world::components::ScriptNpcPairComponent>(
-                    world.subject,
-                ) {
+                body.detach_witch_staff(instance, staff_graph, world)?;
+                if let Some(mut npc) = world.world.get_mut::<ScriptNpcPairComponent>(world.subject)
+                {
                     npc.control_records
                         .witch_staff_sources
                         .shift_remove(&source);
                 }
             }
             attach
-                .map(|(source, amount)| body.attach_witch_staff(source, amount, world))
+                .map(|(source, amount)| body.attach_witch_staff(staff_graph, source, amount, world))
                 .transpose()
         })
     }
@@ -1388,14 +1395,11 @@ impl EnemyScripts {
                 }
             }
         }
-        // The common body graph owns its pools. Keep the profile's initial
-        // bindings, then let its live states register each pool exactly once.
-        // NPCs using 0C89's capacity binding retain their catalog-owned pools.
-        if roots
-            .iter()
-            .any(|root| !root.is_server_only() && root.graph == crate::game_pools::BODY_GRAPH)
-        {
-            *vitals = Vitals::empty();
+        // Common body graph owns its pools; capacity-only NPCs retain catalog pools.
+        if let Some(bg) = graphs.common_body_health_graph() {
+            if roots.iter().any(|r| !r.is_server_only() && r.graph == bg) {
+                *vitals = Vitals::empty();
+            }
         }
         let (mut ecs, subject) = build_npc_ecs_world(
             Arc::clone(&graphs),

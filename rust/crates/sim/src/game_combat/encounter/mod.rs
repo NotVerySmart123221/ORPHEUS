@@ -795,19 +795,15 @@ impl RoomSimulation {
         else {
             return Ok(None);
         };
-        let parent = (ENCOUNTER_INSTANCE, 13);
-        let Some((&id, instance)) = snapshot
-            .instances
-            .iter()
-            .find(|(_, instance)| instance.graph == 0x0cc7 && instance.parent == Some(parent))
-        else {
-            return Ok(None);
-        };
-        let Some(raw) = [2, 11].into_iter().find(|raw| {
-            instance.states.get(raw).is_some_and(|state| {
-                state.active && state.kind == StateKind::PersistentSend(RESULT_SUMMARY)
+        let Some((&id, instance, parent, raw)) =
+            snapshot.instances.iter().find_map(|(id, inst)| {
+                let parent = inst.parent.filter(|(p, _)| *p == ENCOUNTER_INSTANCE)?;
+                let (&raw, _) = inst.states.iter().find(|(_, state)| {
+                    state.active && state.kind == StateKind::PersistentSend(RESULT_SUMMARY)
+                })?;
+                Some((id, inst, parent, raw))
             })
-        }) else {
+        else {
             return Ok(None);
         };
         let graph = encounter
@@ -819,7 +815,16 @@ impl RoomSimulation {
                 .filter_map(|&id| variables.get(&id).map(|value| (id, value.clone())))
                 .collect()
         };
-        let (entity_ids, instance_ids): (&[u32], &[u32]) = if raw == 2 {
+        let is_early_summary = graph.states.iter().enumerate().find_map(|(slot, &pos)| {
+            let node = graph.node(pos?)?;
+            (node.class == "STU_38EE1100"
+                && node
+                    .field("m_gameMessage.m_gameMessage")
+                    .and_then(crate::script_graph::asset_guid)
+                    == Some(RESULT_SUMMARY))
+            .then_some(slot as u16)
+        }) == Some(raw);
+        let (entity_ids, instance_ids): (&[u32], &[u32]) = if is_early_summary {
             (&[8525, 8642, 8643], &[])
         } else {
             (&[1303], &[176, 11817])
