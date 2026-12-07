@@ -289,12 +289,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             let Some(value) = self.evaluate(id, node, field(row, "m_value"), None) else {
                 return Ok(None);
             };
-            let mut values = Vec::new();
-            let mut pending = match value {
-                Value::Array(items) => items,
-                Value::Null => Vec::new(),
-                item => vec![item],
+            let Value::Array(mut pending) = value else {
+                params.push((parameter, value));
+                continue;
             };
+            let mut values = Vec::new();
             pending.reverse();
             while let Some(item) = pending.pop() {
                 self.spend("PlayScript parameter item")?;
