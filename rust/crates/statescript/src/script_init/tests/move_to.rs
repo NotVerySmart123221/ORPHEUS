@@ -152,3 +152,66 @@ fn move_result_only_ends_the_activation_that_requested_it() {
     assert!(snapshot.instances[&9].states[&0].move_request().is_none());
     assert_eq!(snapshot.variables.get(&73), Some(&Value::Integer(1)));
 }
+
+#[test]
+fn timed_move_to_freezes_the_actual_destination_and_requires_a_contact_result() {
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/statescript-move-to-duration-v1.json"
+    ))
+    .unwrap();
+    struct Positioned([f64; 3]);
+    impl World for Positioned {
+        fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+            Some(self.0)
+        }
+        fn entity_variable(&mut self, _entity: u32, _id: u32) -> Option<Value> {
+            None
+        }
+    }
+    let graphs = Arc::new(GraphStore::from_json(fixture["bundle"].to_string().as_bytes()).unwrap());
+    for placement in fixture["placements"].as_array().unwrap() {
+        let graph = placement["graph"].as_u64().unwrap() as u32;
+        let raw = placement["move_raw"].as_u64().unwrap() as u16;
+        let mut world = Positioned([0., 1., 0.]);
+        let mut component = Component::start(
+            Arc::clone(&graphs),
+            71,
+            Variables::new(),
+            vec![Root::new(9, graph)],
+            0,
+            &mut world,
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let state = &component.snapshot().unwrap().instances[&9].states[&raw];
+        assert_eq!(state.move_request(), Some(([2., 1., 0.], 10.)));
+        let key = MoveToKey {
+            instance: 9,
+            raw,
+            activation: state.activation,
+            start_ms: state.start_ms,
+        };
+        world.0 = [0.5, 1., 0.];
+        component.advance_frame(20, &mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert_eq!(
+            snapshot.instances[&9].states[&raw].move_request(),
+            Some(([2., 1., 0.], 10.)),
+            "elapsed duration alone must not finish travel or shrink the speed"
+        );
+        assert_eq!(
+            snapshot.variables.get(&8171),
+            None,
+            "no OnEnd before physical completion"
+        );
+        component
+            .queue_move_result(21, key, MoveOutcome::Arrived)
+            .unwrap();
+        component.advance_frame(21, &mut world).unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(!snapshot.instances[&9].states[&raw].active);
+        assert_eq!(snapshot.variables.get(&8171), Some(&Value::Integer(1)));
+        assert_eq!(snapshot.variables.get(&8172), Some(&Value::Integer(1)));
+        assert_eq!(snapshot.variables.get(&8173), None);
+    }
+}

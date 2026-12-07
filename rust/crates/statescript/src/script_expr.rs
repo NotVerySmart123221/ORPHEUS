@@ -374,6 +374,22 @@ pub trait Context {
         None
     }
 
+    /// World-space affine frame of a configured model hardpoint. Column vectors
+    /// sit at 0..3 (right), 4..7 (up), 8..11 (forward), and 12..15 (position).
+    fn body_hardpoint_frame(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 16]> {
+        None
+    }
+
+    /// Native position-only fallback when an admitted actor's model hardpoint
+    /// frame cannot be queried. This does not supply hardpoint membership or axes.
+    fn body_hardpoint_fallback_position(
+        &mut self,
+        _entity: u32,
+        _hardpoint: u64,
+    ) -> Option<[f64; 3]> {
+        None
+    }
+
     /// Hardpoint membership of the body's current model, if that model is known.
     fn body_has_hardpoint(&mut self, _entity: u32, _hardpoint: u64) -> Option<bool> {
         None
@@ -884,6 +900,33 @@ pub fn body_space_point(
     }
     let world = [wx, wy + y, wz];
     world.iter().all(|v| v.is_finite()).then_some(world)
+}
+
+pub const IDENTITY_FRAME: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+pub fn body_space_frame(
+    origin: [f64; 3],
+    forward: Option<[f64; 3]>,
+    local: [f64; 16],
+) -> Option<[f64; 16]> {
+    if !local.iter().all(|v| v.is_finite())
+        || [local[3], local[7], local[11], local[15]] != [0.0, 0.0, 0.0, 1.0]
+    {
+        return None;
+    }
+    let mut world = [0.0; 16];
+    for base in [0, 4, 8, 12] {
+        let point = body_space_point(
+            if base == 12 { origin } else { [0.0; 3] },
+            forward,
+            [local[base], local[base + 1], local[base + 2]],
+        )?;
+        world[base..base + 3].copy_from_slice(&point);
+    }
+    world[15] = 1.0;
+    Some(world)
 }
 
 fn first_scalar(mut value: &Value) -> Option<&Value> {

@@ -637,7 +637,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let site = self.site(key.instance, node);
         let generic_player = self.world.admits_generic_player_runtime(site);
         let speed_config = field(&node.fields, "m_speed");
-        if speed_config.is_null()
+        let duration_config = field(&node.fields, "m_5BEFF040");
+        if (speed_config.is_null() && duration_config.is_null())
             || (!generic_player && field(&node.fields, "m_B060F688").as_u64() != Some(0))
         {
             return Ok(());
@@ -651,20 +652,33 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         key: StateKey,
         node: &Node,
     ) -> Result<(), InitFault> {
-        // An unavailable operand must not keep driving the previous request.
+        // native 104319 registration 158D49B binds 5BEFF040 to +150;
+        // D3404F derives target speed as distance / duration.
+        let duration_config = field(&node.fields, "m_5BEFF040");
+        let duration = if duration_config.is_null() {
+            None
+        } else {
+            self.evaluate(key.instance, node, duration_config, None)
+                .and_then(pool_number)
+                .filter(|seconds| seconds.is_finite() && *seconds > 1e-6)
+        };
+        let tracking = self
+            .evaluate(key.instance, node, field(&node.fields, "m_84D349FB"), None)
+            .is_some_and(|value| script_expr::truthy(&value));
+        if duration.is_some()
+            && !tracking
+            && self
+                .state(key)
+                .is_some_and(|state| state.move_request().is_some())
+        {
+            // D31180 latches the initial controller when 84D349FB is false.
+            return Ok(());
+        }
+        // an unavailable operand must not keep driving the previous request.
         if let Some(state) = self.state_mut(key) {
             state.kind = StateKind::MoveTo { movement: None };
         }
         let speed_config = field(&node.fields, "m_speed");
-        let constraint = field(&node.fields, "m_5BEFF040");
-        if !constraint.is_null()
-            && !matches!(
-                self.evaluate(key.instance, node, constraint, None),
-                None | Some(Value::Null | Value::Integer(0) | Value::Float(0.0))
-            )
-        {
-            return Ok(());
-        }
         let bone_config = field(&node.fields, "m_destinationBone");
         let bone = if bone_config.is_null() {
             0
@@ -714,10 +728,25 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             None if bone == 0 => point,
             None => return Ok(()),
         };
-        let speed = match self.evaluate(key.instance, node, speed_config, None) {
-            Some(Value::Integer(n)) => n as f64,
-            Some(Value::Float(f)) => f,
-            _ => return Ok(()),
+        let speed = if let Some(seconds) = duration {
+            let site = self.site(key.instance, node);
+            let Some(position) = self.world.position(site.entity) else {
+                return Ok(());
+            };
+            let distance = destination
+                .into_iter()
+                .zip(position)
+                .map(|(target, current)| (target - current).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            // D3404F divides f32 distance by authored f32 duration with divss.
+            f64::from((distance as f32) / (seconds as f32))
+        } else {
+            match self.evaluate(key.instance, node, speed_config, None) {
+                Some(Value::Integer(n)) => n as f64,
+                Some(Value::Float(f)) => f,
+                _ => return Ok(()),
+            }
         };
         self.set_move_request(key, destination, speed);
         Ok(())

@@ -694,6 +694,16 @@ pub trait World {
         None
     }
 
+    /// The native world-space affine frame for a configured model hardpoint.
+    fn body_hardpoint_frame(&self, _entity: u32, _hardpoint: u64) -> Option<[f64; 16]> {
+        None
+    }
+
+    /// Position-only fallback for an admitted actor with unavailable model data.
+    fn body_hardpoint_fallback_position(&self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
+        None
+    }
+
     /// A zero bone selects the body frame. A named bone requires its selected model's transform.
     fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
         if bone != 0 || !crate::script_expr::valid_entity(entity) {
