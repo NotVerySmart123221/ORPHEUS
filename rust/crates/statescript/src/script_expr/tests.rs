@@ -9,6 +9,7 @@ mod body_points;
 mod degree_trigonometry;
 mod direction_limits;
 mod entity_ray_cast;
+mod participant_query;
 mod radian_trigonometry;
 
 #[test]

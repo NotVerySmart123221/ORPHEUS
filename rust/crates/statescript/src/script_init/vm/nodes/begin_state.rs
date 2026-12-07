@@ -449,11 +449,17 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 StateKind::Plain
             }
             "STU_441B50E4"
-                if registration.shape(is_self_stat_timer(node))
-                    && (self.world.player_stats_available(self.site(id, node)) == Some(false)
-                        || (self.world.player_stats_available(self.site(id, node))
-                            == Some(true)
-                            && self.world.player_stats_sink_ready(self.site(id, node)))) =>
+                if registration.shape(is_self_stat_timer(node)) && {
+                    let site = self.site(id, node);
+                    let stats_available = if is_self_target(node, "m_targets") {
+                        self.world.player_stats_available(site)
+                    } else {
+                        self.world.player_stats_service_available(site)
+                    };
+                    stats_available == Some(false)
+                        || (stats_available == Some(true)
+                            && self.world.player_stats_sink_ready(site))
+                } =>
             {
                 StateKind::Plain
             }

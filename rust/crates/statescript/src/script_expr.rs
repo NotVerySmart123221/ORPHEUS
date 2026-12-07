@@ -29,6 +29,7 @@ pub struct Variable {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntityRelation {
+    Participant,
     OwningController,
     CurrentPossessor,
     PossessedBody,

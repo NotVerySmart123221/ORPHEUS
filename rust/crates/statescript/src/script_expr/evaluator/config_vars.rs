@@ -632,6 +632,31 @@ impl Evaluator {
                     _ => initial,
                 }
             }
+            "STU_0340A42A" => {
+                if !native_shape(config, class, Some("m_entity")) {
+                    return Err(EvalError::UnsupportedConfig(class.into()));
+                }
+                let selected = self.scalar_config(
+                    child(config, "m_entity"),
+                    context,
+                    nested,
+                    Value::Entity(0),
+                )?;
+                let entity = entity_scalar(&selected);
+                if !valid_entity(entity) {
+                    return Ok(initial);
+                }
+                let participant = context
+                    .related_entity(EntityRelation::Participant, entity)
+                    .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
+                if participant == 0 {
+                    return Ok(initial);
+                }
+                if !valid_entity(participant) {
+                    return Err(EvalError::UnsupportedConfig(class.into()));
+                }
+                Value::Entity(participant)
+            }
             "STU_2B2E2F6D" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 if !native_fields(config, &["m_81A364DE", "m_7BDB02D1"]) {
