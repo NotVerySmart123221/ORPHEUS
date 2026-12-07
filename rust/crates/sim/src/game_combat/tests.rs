@@ -306,7 +306,7 @@ fn check_spatial_candidates_frame(free_for_all: bool) {
     .unwrap();
 
     room.prepare_spatial_frame(frame).unwrap();
-    assert!(room.spatial_frame.is_none());
+    assert!(room.spatial().spatial_frame.is_none());
 
     room.enable_spatial_queries(
         free_for_all,
@@ -314,7 +314,7 @@ fn check_spatial_candidates_frame(free_for_all: bool) {
         crate::script_graph::RoomSpatialNeeds::EntityTags,
     );
     room.prepare_spatial_frame(frame).unwrap();
-    let (captured, initial) = room.spatial_frame.as_ref().unwrap();
+    let (captured, initial) = room.spatial().spatial_frame.as_ref().unwrap();
     assert_eq!(*captured, frame);
     assert_eq!(initial.candidates().len(), 3);
     assert!(!RoomScriptRequests::default().queue_health(initial, player.entity, -1.0));
@@ -358,11 +358,11 @@ fn check_spatial_candidates_frame(free_for_all: bool) {
     .unwrap();
     assert!(room.retire_player_body(player));
     room.prepare_spatial_frame(frame).unwrap();
-    let (_, same_frame) = room.spatial_frame.as_ref().unwrap();
+    let (_, same_frame) = room.spatial().spatial_frame.as_ref().unwrap();
     assert!(Arc::ptr_eq(same_frame, &initial));
 
     room.prepare_spatial_frame(frame + 1).unwrap();
-    let (captured, next) = room.spatial_frame.as_ref().unwrap();
+    let (captured, next) = room.spatial().spatial_frame.as_ref().unwrap();
     assert_eq!(*captured, frame + 1);
     assert_eq!(
         next.candidates(),
@@ -549,7 +549,7 @@ fn spatial_actor_poses_follow_room_frames_and_body_generations() {
         RoomSpatialNeeds::EntityFacts,
     );
     room.prepare_spatial_frame(frame).unwrap();
-    let initial = Arc::clone(&room.spatial_frame.as_ref().unwrap().1);
+    let initial = Arc::clone(&room.spatial().spatial_frame.as_ref().unwrap().1);
     assert_eq!(initial.actor_pose(bot_wire), Some(bot_poses[0]));
     assert_eq!(initial.actor_eye_position(bot_wire), None);
     assert_eq!(initial.actor_pose(body.entity), Some(player_poses[0]));
@@ -566,7 +566,7 @@ fn spatial_actor_poses_follow_room_frames_and_body_generations() {
     };
     spawn(&mut room, replacement, player_poses[1]);
     room.prepare_spatial_frame(frame).unwrap();
-    let same_frame = &room.spatial_frame.as_ref().unwrap().1;
+    let same_frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert!(Arc::ptr_eq(&initial, same_frame));
     assert_eq!(same_frame.actor_pose(bot_wire), Some(bot_poses[0]));
     assert_eq!(same_frame.actor_pose(body.entity), Some(player_poses[0]));
@@ -576,13 +576,16 @@ fn spatial_actor_poses_follow_room_frames_and_body_generations() {
     );
 
     room.prepare_spatial_frame(frame + 1).unwrap();
-    let next = &room.spatial_frame.as_ref().unwrap().1;
+    let next = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert_eq!(next.actor_pose(bot_wire), Some(bot_poses[1]));
     assert_eq!(next.actor_pose(body.entity), Some(player_poses[1]));
     assert_eq!(next.actor_eye_position(body.entity), Some(player_eyes[1]));
     let new_player = next.script_targets[&body.entity].entity;
     assert_ne!(new_player, old_player);
-    assert_eq!(new_player, room.players_by_wire[&body.entity]);
+    assert_eq!(
+        new_player,
+        room.actors_index().players_by_wire[&body.entity]
+    );
 
     let death = Death {
         time: 0.0,
@@ -593,7 +596,7 @@ fn spatial_actor_poses_follow_room_frames_and_body_generations() {
     assert!(state.vitals.damage(damage, death).killed);
     assert!(room.retire_player_body(replacement));
     room.prepare_spatial_frame(frame + 2).unwrap();
-    let terminal = &room.spatial_frame.as_ref().unwrap().1;
+    let terminal = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert_eq!(terminal.actor_pose(bot_wire), None);
     assert_eq!(terminal.actor_pose(body.entity), None);
     assert_eq!(terminal.actor_eye_position(body.entity), None);
@@ -765,7 +768,7 @@ fn owner_startup_spatial_frame_excludes_the_frozen_body_on_each_replacement() {
         assert_eq!(detached.actor_eye_position(dead.entity), None);
         assert!(room.owner_startup_spatial_frame(owners.owner).is_none());
         room.prepare_spatial_frame(frame).unwrap();
-        let frozen = Arc::clone(&room.spatial_frame.as_ref().unwrap().1);
+        let frozen = Arc::clone(&room.spatial().spatial_frame.as_ref().unwrap().1);
         room.player_body_mut(other).unwrap().mover = mover(poses[1]);
         let current = room.capture_spatial_frame(frame).unwrap().unwrap();
         assert_eq!(current.actor_pose(other.entity), Some(poses[1]));
@@ -810,7 +813,7 @@ fn owner_startup_spatial_frame_excludes_the_frozen_body_on_each_replacement() {
             assert!(!facts.contains_key(&dead.entity));
         }
         assert!(Arc::ptr_eq(
-            &room.spatial_frame.as_ref().unwrap().1,
+            &room.spatial().spatial_frame.as_ref().unwrap().1,
             &frozen
         ));
         assert_eq!(frozen.actor_pose(first.entity), Some(poses[0]));
@@ -839,7 +842,7 @@ fn spatial_candidates_exclude_vitals_death_before_bot_reconciliation() {
         RoomSpatialNeeds::EntityFacts,
     );
     room.prepare_spatial_frame(frame).unwrap();
-    let initial = Arc::clone(&room.spatial_frame.as_ref().unwrap().1);
+    let initial = Arc::clone(&room.spatial().spatial_frame.as_ref().unwrap().1);
     assert_eq!(initial.candidates()[0].entity, wire);
     assert!(initial.entity_facts().unwrap()[&wire].alive);
 
@@ -855,11 +858,11 @@ fn spatial_candidates_exclude_vitals_death_before_bot_reconciliation() {
     room.prepare_spatial_frame(frame).unwrap();
     assert!(Arc::ptr_eq(
         &initial,
-        &room.spatial_frame.as_ref().unwrap().1
+        &room.spatial().spatial_frame.as_ref().unwrap().1
     ));
 
     room.prepare_spatial_frame(frame + 1).unwrap();
-    let next = &room.spatial_frame.as_ref().unwrap().1;
+    let next = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert_eq!(
         next.entity_facts().unwrap()[&wire].alive,
         expected["next_frame_alive"].as_bool().unwrap()
@@ -883,7 +886,7 @@ fn spatial_visibility_blocks_only_hits_before_the_target() {
         crate::script_graph::RoomSpatialNeeds::Queries,
     );
     room.prepare_spatial_frame(1).unwrap();
-    let (_, spatial) = room.spatial_frame.as_ref().unwrap();
+    let (_, spatial) = room.spatial().spatial_frame.as_ref().unwrap();
     assert!(spatial.entity_facts().is_none());
     let origin = [-2.0, 0.5, 0.25];
 
@@ -1005,7 +1008,7 @@ fn actor_rays_sample_capsules_once_and_respect_occlusion_and_replacement() {
     room.spawn_player_body(player(1, [-2.0, 0.0, 0.25]))
         .unwrap();
     room.prepare_spatial_frame(1).unwrap();
-    let first = Arc::clone(&room.spatial_frame.as_ref().unwrap().1);
+    let first = Arc::clone(&room.spatial().spatial_frame.as_ref().unwrap().1);
     let capsules = first.actor_capsules.as_ref().unwrap();
     let original_identity = first.actor_identity(7).unwrap();
     assert_eq!(original_identity, first.script_targets[&7].entity.to_bits());
@@ -1104,7 +1107,10 @@ fn actor_rays_sample_capsules_once_and_respect_occlusion_and_replacement() {
         );
     }
     room.prepare_spatial_frame(1).unwrap();
-    assert!(Arc::ptr_eq(&first, &room.spatial_frame.as_ref().unwrap().1));
+    assert!(Arc::ptr_eq(
+        &first,
+        &room.spatial().spatial_frame.as_ref().unwrap().1
+    ));
     assert_eq!(
         first.actor_ray_cast(SCRIPT_RAY_SITE, 17, origin, direction, 4.0, &[7]),
         Some(Some(SpatialActorRayHit {
@@ -1140,7 +1146,7 @@ fn actor_rays_sample_capsules_once_and_respect_occlusion_and_replacement() {
         .unwrap();
     assert!(crouched.mover.crouched());
     room.prepare_spatial_frame(2).unwrap();
-    let next = &room.spatial_frame.as_ref().unwrap().1;
+    let next = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert_eq!(next.actor_capsules.as_ref().unwrap()[&7].height, 0.5);
     assert_eq!(next.actor_capsules.as_ref().unwrap()[&7].radius, 0.125);
     assert_ne!(next.script_targets[&7].entity, old_entity);
@@ -1235,7 +1241,8 @@ fn script_ray_diagnostics_preserve_capture_identity_and_distinguish_query_outcom
         .ray_cast(SCRIPT_RAY_SITE, 50, origin, direction, 4.0)
         .unwrap()
         .unwrap();
-    room.spatial_frame
+    room.spatial()
+        .spatial_frame
         .as_ref()
         .unwrap()
         .1
@@ -1470,7 +1477,7 @@ fn room_messages_and_host_health_events_reach_npc_bodies_on_their_next_frames() 
     room.prepare_spatial_frame(context.tick).unwrap();
 
     let stage = |room: &RoomSimulation, payload| {
-        let frame = &room.spatial_frame.as_ref().unwrap().1;
+        let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
         let mut outbox = RoomScriptRequests::default();
         let message = RoomMessage {
             id: MESSAGE,
@@ -1631,7 +1638,7 @@ fn room_messages_and_host_health_events_reach_npc_bodies_on_their_next_frames() 
     let replacement = room.world.spawn(body).id();
     assert_ne!(replacement, sender_body.entity);
     assert_eq!(
-        room.by_wire.insert(sender, replacement),
+        room.actors_index_mut().by_wire.insert(sender, replacement),
         Some(sender_body.entity)
     );
     room.settle_script_request(stale, sender_body, tick + 2, now + 2 * TICK_PERIOD)
@@ -1693,7 +1700,7 @@ fn scene_enemy_creation_is_atomic_and_retains_late_join_health_and_skin() {
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
     for fail in [true, false, false] {
         let (graphs, codecs, definition, request) = fixture(fail);
-        let next = room.next_bot;
+        let next = room.actors_index().next_bot;
         let count = room.bodies().unwrap().len();
         let result = room.create_enemy(EnemySpawn {
             graphs,
@@ -1708,14 +1715,14 @@ fn scene_enemy_creation_is_atomic_and_retains_late_join_health_and_skin() {
         });
         if fail {
             assert!(result.unwrap_err().starts_with("enemy controller startup:"));
-            assert_eq!(room.next_bot, next);
+            assert_eq!(room.actors_index().next_bot, next);
             assert_eq!(room.bodies().unwrap().len(), count);
             assert!(room.take_created().is_empty());
             continue;
         }
         let entity = result.unwrap();
         assert_eq!(entity, next);
-        assert_eq!(room.next_bot, next + 2);
+        assert_eq!(room.actors_index().next_bot, next + 2);
         assert_eq!(room.bodies().unwrap().len(), count + 1);
         let updates = room.take_created();
         assert_eq!(updates.len(), 1);
@@ -1951,7 +1958,7 @@ fn authored_zomnic_starts_both_components_before_room_publication() {
         })
         .unwrap();
     assert_eq!(entity, BOT_ENTITY);
-    assert_eq!(room.next_bot, BOT_ENTITY + 2);
+    assert_eq!(room.actors_index().next_bot, BOT_ENTITY + 2);
     assert_eq!(room.bodies().unwrap().len(), 1);
     assert_eq!(room.world.entities().len(), 1);
     assert_eq!(room.take_created().len(), 1);
@@ -2008,7 +2015,7 @@ fn boss_controller_mismatch_is_rejected_before_room_allocation() {
         let definition = encounter_definition(None, &graphs, &heroes, hero).unwrap();
         for controller in [None, Some(0x0400_0000_0000_ffff)] {
             let mut room = RoomSimulation::new(Vec::new()).unwrap();
-            let next = room.next_bot;
+            let next = room.actors_index().next_bot;
             let request = EntityCreation {
                 position: [74.0, 12.6, -99.0],
                 kind: CreationKind::Hero {
@@ -2035,7 +2042,7 @@ fn boss_controller_mismatch_is_rejected_before_room_allocation() {
                 result.unwrap_err(),
                 "scene enemy creation differs from its validated definition"
             );
-            assert_eq!(room.next_bot, next);
+            assert_eq!(room.actors_index().next_bot, next);
             assert_eq!(room.bodies().unwrap().len(), 0);
             assert!(room.take_created().is_empty());
         }
@@ -2694,7 +2701,7 @@ pub(super) const FIXTURE_CONTEXT: ShotContext = ShotContext {
 };
 
 pub(super) fn state(bots: &RoomSimulation, wire_id: u32) -> Option<&BotState> {
-    bots.world.get(*bots.by_wire.get(&wire_id)?)
+    bots.world.get(*bots.actors_index().by_wire.get(&wire_id)?)
 }
 
 pub(super) fn flight_fixture(owner: BodyId, speed: f64) -> AdmittedFlight {
@@ -3124,17 +3131,20 @@ fn npc_weapons_share_calibrated_body_contact_and_target_admission() {
             None,
         )
         .unwrap();
-        let handle = room
+        let order = room.alloc_ecs_order();
+        let _handle = room
             .world
-            .spawn(EnemyProjectile {
-                source,
-                team: 1,
-                flight,
-                damage_tags: Arc::from([]),
-                split: None,
-            })
+            .spawn((
+                EnemyProjectile {
+                    source,
+                    team: 1,
+                    flight,
+                    damage_tags: Arc::from([]),
+                    split: None,
+                },
+                EnemyFlightOrderComponent(order),
+            ))
             .id();
-        room.enemy_projectiles.push(handle);
         let mut damage = Vec::new();
         room.advance_enemy_projectiles(&queries, FIXTURE_CONTEXT.tick, &mut damage)
             .unwrap();
@@ -3178,8 +3188,14 @@ fn projectile_flights_keep_peer_generation_and_report_terminal_outcomes() {
             .unwrap();
         assert!(outcomes.is_empty() && hits.is_empty());
     }
-    let old_handle = simulation.projectiles[&7].order[0];
-    let other_handle = simulation.projectiles[&8].order[0];
+    let old_handle = simulation
+        .player_flight_entities_by_connection(7)
+        .unwrap()
+        .1[0];
+    let other_handle = simulation
+        .player_flight_entities_by_connection(8)
+        .unwrap()
+        .1[0];
 
     context.tick += 3;
     let owner = BodyId {
@@ -3220,7 +3236,7 @@ fn projectile_flights_keep_peer_generation_and_report_terminal_outcomes() {
         .unwrap();
     assert!(hits.is_empty());
     assert!(matches!(outcomes.as_slice(), [FlightOutcome::Failed(observed)] if *observed == token));
-    assert!(simulation.projectiles.is_empty());
+    assert!(simulation.player_flight_entities_by_connection(7).is_none());
     assert!(simulation.world.entities().is_empty());
 }
 
@@ -3235,8 +3251,8 @@ fn broken_bot_indexes_are_errors_and_do_not_partially_respawn_a_batch() {
     let mut simulation = RoomSimulation::new(fixture_bots()).unwrap();
     let first = BOT_ENTITY;
     let second = first + 1;
-    let first_handle = simulation.by_wire[&first];
-    let broken_handle = simulation.by_wire[&second];
+    let first_handle = simulation.actors_index().by_wire[&first];
+    let broken_handle = simulation.actors_index().by_wire[&second];
     simulation
         .apply_bot_impact(7, context.tick, context, &fixture_impact(first, 100.0))
         .unwrap();
@@ -3259,15 +3275,15 @@ fn broken_bot_indexes_are_errors_and_do_not_partially_respawn_a_batch() {
             .err()
             .unwrap(),
     );
-    let next_bot = simulation.next_bot;
+    let next_bot = simulation.actors_index().next_bot;
     missing(
         simulation
             .respawn_due(context.tick + 1, context.now + BOT_RESPAWN_TIME)
             .err()
             .unwrap(),
     );
-    assert_eq!(simulation.next_bot, next_bot);
-    assert_eq!(simulation.by_wire[&first], first_handle);
+    assert_eq!(simulation.actors_index().next_bot, next_bot);
+    assert_eq!(simulation.actors_index().by_wire[&first], first_handle);
     assert!(state(&simulation, first).unwrap().bot.dead);
 
     // A present component with a different wire identity is also invalid,
@@ -3302,7 +3318,10 @@ fn missing_flight_component_is_explicit_and_retirement_is_idempotent() {
             |_| true,
         )
         .unwrap();
-    let entity = simulation.projectiles[&7].order[0];
+    let entity = simulation
+        .player_flight_entities_by_connection(7)
+        .unwrap()
+        .1[0];
     simulation
         .world
         .entity_mut(entity)
@@ -3316,7 +3335,7 @@ fn missing_flight_component_is_explicit_and_retirement_is_idempotent() {
     simulation.clear_projectiles();
     simulation.clear_projectiles();
     assert!(simulation.world.entities().is_empty());
-    assert!(simulation.projectiles.is_empty());
+    assert!(simulation.player_flight_entities_by_connection(7).is_none());
 }
 
 #[test]
@@ -3345,7 +3364,10 @@ fn stale_generation_does_not_retire_or_advance_the_replacement_flight() {
             |_| true,
         )
         .unwrap();
-    let handle = simulation.projectiles[&7].order[0];
+    let handle = simulation
+        .player_flight_entities_by_connection(7)
+        .unwrap()
+        .1[0];
     let later = ShotContext {
         tick: FIXTURE_CONTEXT.tick + 3,
         ..FIXTURE_CONTEXT
@@ -3361,7 +3383,13 @@ fn stale_generation_does_not_retire_or_advance_the_replacement_flight() {
         )
         .unwrap();
     assert!(outcomes.is_empty() && hits.is_empty());
-    assert_eq!(simulation.projectiles[&7].order, [handle]);
+    assert_eq!(
+        simulation
+            .player_flight_entities_by_connection(7)
+            .unwrap()
+            .1,
+        [handle]
+    );
     assert_eq!(simulation.world.entities().len(), 1);
     assert!(matches!(
         simulation.advance_projectiles(
@@ -3412,8 +3440,8 @@ fn bot_damage_history_and_respawn_follow_identity_after_scene_reorder() {
     bots.activate_combat();
     let first = BOT_ENTITY;
     let second = BOT_ENTITY + 1;
-    let first_handle = bots.by_wire[&first];
-    let second_handle = bots.by_wire[&second];
+    let first_handle = bots.actors_index().by_wire[&first];
+    let second_handle = bots.actors_index().by_wire[&second];
     let context = FIXTURE_CONTEXT;
     let pose = TargetPose {
         feet: state(&bots, first).unwrap().bot.position,
@@ -3436,7 +3464,7 @@ fn bot_damage_history_and_respawn_follow_identity_after_scene_reorder() {
         .history
         .record(context.tick, second_pose);
 
-    bots.by_wire.swap_indices(0, 1);
+    bots.actors_index_mut().by_wire.swap_indices(0, 1);
     bots.body_mut(first).unwrap().position = [7.0, 0.0, 0.0];
     let result = bots
         .apply_bot_impact(7, context.tick, context, &fixture_impact(first, 100.0))
@@ -3484,12 +3512,16 @@ fn bot_damage_history_and_respawn_follow_identity_after_scene_reorder() {
     assert_eq!(replacement.retired, first);
     assert_eq!(fresh, BOT_ENTITY + 2);
     assert_eq!(
-        bots.by_wire.keys().copied().collect::<Vec<_>>(),
+        bots.actors_index()
+            .by_wire
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
         [second, fresh]
     );
     assert!(state(&bots, first).is_none());
     assert!(bots.world.get::<BotState>(first_handle).is_none());
-    assert_eq!(bots.by_wire[&second], second_handle);
+    assert_eq!(bots.actors_index().by_wire[&second], second_handle);
     let target = state(&bots, fresh).unwrap();
     assert!(!target.bot.dead);
     assert_eq!(target.bot.position, pose.feet);
@@ -3511,7 +3543,10 @@ fn bot_damage_history_and_respawn_follow_identity_after_scene_reorder() {
 fn failed_respawn_batch_preserves_all_due_bodies() {
     let mut bots = RoomSimulation::new(fixture_bots()).unwrap();
     let identities = [BOT_ENTITY, BOT_ENTITY + 1];
-    let handles = [bots.by_wire[&identities[0]], bots.by_wire[&identities[1]]];
+    let handles = [
+        bots.actors_index().by_wire[&identities[0]],
+        bots.actors_index().by_wire[&identities[1]],
+    ];
     let context = FIXTURE_CONTEXT;
     for identity in identities {
         bots.apply_bot_impact(7, context.tick, context, &fixture_impact(identity, 100.0))
@@ -3519,13 +3554,20 @@ fn failed_respawn_batch_preserves_all_due_bodies() {
     }
     let due = context.now + BOT_RESPAWN_TIME;
     let first_free = u32::MAX - 1;
-    bots.next_bot = first_free;
+    bots.actors_index_mut().next_bot = first_free;
 
     assert!(bots.respawn_due(context.tick + 1, due).is_err());
-    assert_eq!(bots.next_bot, first_free);
-    assert_eq!(bots.by_wire.keys().copied().collect::<Vec<_>>(), identities);
+    assert_eq!(bots.actors_index().next_bot, first_free);
+    assert_eq!(
+        bots.actors_index()
+            .by_wire
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        identities
+    );
     for (identity, handle) in identities.into_iter().zip(handles) {
-        assert_eq!(bots.by_wire[&identity], handle);
+        assert_eq!(bots.actors_index().by_wire[&identity], handle);
         let target = state(&bots, identity).unwrap();
         assert!(target.bot.dead);
         assert_eq!(target.vitals.total(), 0.0);
@@ -3606,10 +3648,11 @@ fn biotic_field_replicates_healing_only_for_live_allies_in_range() {
     let mut field = BioticField::new([0.0; 3]);
     field.advance(100);
     let pulse = field.advance(117).0.unwrap();
-    bots.by_wire.swap_indices(
-        bots.by_wire.get_index_of(&near).unwrap(),
-        bots.by_wire.get_index_of(&enemy).unwrap(),
-    );
+    let near_idx = bots.actors_index().by_wire.get_index_of(&near).unwrap();
+    let enemy_idx = bots.actors_index().by_wire.get_index_of(&enemy).unwrap();
+    bots.actors_index_mut()
+        .by_wire
+        .swap_indices(near_idx, enemy_idx);
     let updates = bots.heal_bots(&queries, 0, &[pulse]).unwrap();
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].entity, near);
@@ -3630,8 +3673,8 @@ fn respawn_encoding_failure_preserves_its_source_and_the_entire_batch() {
     let mut bots = fixture_bots();
     std::sync::Arc::get_mut(&mut bots[1].spawn).unwrap().team = u8::MAX;
     let mut simulation = RoomSimulation::new(bots).unwrap();
-    let before = simulation.by_wire.clone();
-    let next_bot = simulation.next_bot;
+    let before = simulation.actors_index().by_wire.clone();
+    let next_bot = simulation.actors_index().next_bot;
     let context = FIXTURE_CONTEXT;
     for identity in [BOT_ENTITY, BOT_ENTITY + 1] {
         simulation
@@ -3644,8 +3687,8 @@ fn respawn_encoding_failure_preserves_its_source_and_the_entire_batch() {
         .unwrap();
     assert!(matches!(&error, CombatError::RespawnCreate { wire, .. } if *wire == next_bot + 1));
     assert!(std::error::Error::source(&error).unwrap().is::<io::Error>());
-    assert_eq!(simulation.by_wire, before);
-    assert_eq!(simulation.next_bot, next_bot);
+    assert_eq!(simulation.actors_index().by_wire, before);
+    assert_eq!(simulation.actors_index().next_bot, next_bot);
     assert!(simulation.bodies().unwrap().all(|bot| bot.dead));
 }
 
@@ -5128,7 +5171,7 @@ fn lua_mod_abi_v2_dance_party_chat_bots_status_and_voice_cues() {
     assert!((g_scale - 0.25).abs() < 1e-6 && (s_scale - 0.5).abs() < 1e-6);
 
     // 4. `!bot tracer 1` spawns a brand-new bot dynamically and queues its EntityUpdate create!
-    let bot_count_before = room.by_wire.len();
+    let bot_count_before = room.actors_index().by_wire.len();
     let _ = room.mod_dispatch_chat_from(
         Some(1),
         "HeroTester",
@@ -5136,7 +5179,7 @@ fn lua_mod_abi_v2_dance_party_chat_bots_status_and_voice_cues() {
         6,
         Duration::from_millis(1064),
     );
-    assert_eq!(room.by_wire.len(), bot_count_before + 1);
+    assert_eq!(room.actors_index().by_wire.len(), bot_count_before + 1);
     assert!(!room.take_created().is_empty());
 
     // 5. Verify OW 1.74 ability1 (0x0008) -> PlayVoiceCue, and reload (0x0400) -> lethal Kill -> PlayerDeath!
@@ -5347,25 +5390,45 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
         "m_81A364DE": {"$": "STU_B5A0CAF0"},
         "m_7BDB02D1": 0
     });
-    let eval_world = |comp: &mut crate::script_init::Component,
-                      world: &mut super::deployables::DeployableWorld| {
-        let instance = *comp.snapshot().unwrap().instances.keys().next().unwrap();
-        comp.evaluate_state_config(
-            instance,
-            0,
-            &creator_query,
-            &mut super::RoomScriptWorld::deployable(world),
-        )
-    };
     let eval_pet = |room: &mut RoomSimulation, id: u32| {
-        let mut p = room.pet_mut(id).unwrap();
-        let p = &mut *p;
-        eval_world(p.component.as_mut().unwrap(), p.world.as_mut().unwrap())
+        let entity = room.actors_index().pet_entities[&id];
+        let mut comp = room
+            .world
+            .get_mut::<super::deployables::RoomPet>(entity)
+            .unwrap()
+            .component
+            .take()
+            .unwrap();
+        let instance = *comp.snapshot().unwrap().instances.keys().next().unwrap();
+        let res = {
+            let mut host = crate::room_script_world::EcsScriptWorld::new(&mut room.world, entity);
+            comp.evaluate_state_config(instance, 0, &creator_query, &mut host)
+        };
+        room.world
+            .get_mut::<super::deployables::RoomPet>(entity)
+            .unwrap()
+            .component = Some(comp);
+        res
     };
     let eval_dep = |room: &mut RoomSimulation, id: u32| {
-        let mut d = room.deployable_mut(id).unwrap();
-        let d = &mut *d;
-        eval_world(d.component.as_mut().unwrap(), d.world.as_mut().unwrap())
+        let entity = room.actors_index().deployable_entities[&id];
+        let mut comp = room
+            .world
+            .get_mut::<super::deployables::RoomDeployable>(entity)
+            .unwrap()
+            .component
+            .take()
+            .unwrap();
+        let instance = *comp.snapshot().unwrap().instances.keys().next().unwrap();
+        let res = {
+            let mut host = crate::room_script_world::EcsScriptWorld::new(&mut room.world, entity);
+            comp.evaluate_state_config(instance, 0, &creator_query, &mut host)
+        };
+        room.world
+            .get_mut::<super::deployables::RoomDeployable>(entity)
+            .unwrap()
+            .component = Some(comp);
+        res
     };
 
     assert_eq!(eval_pet(room, pet), Ok(Value::Entity(before_swap_creator)));
@@ -5398,10 +5461,11 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
         })
     );
     assert_eq!(
-        !room.pet_entities.contains_key(&pet) && !room.deployable_entities.contains_key(&dep),
+        !room.actors_index().pet_entities.contains_key(&pet)
+            && !room.actors_index().deployable_entities.contains_key(&dep),
         retired_after_owner_retire
     );
-    assert!(room.pet_entities.contains_key(&other_pet));
+    assert!(room.actors_index().pet_entities.contains_key(&other_pet));
 }
 
 #[test]
@@ -5483,10 +5547,15 @@ fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
     }
 
     let sim = scene.simulation_mut();
-    let target_pos = sim.practice_target_bot.as_ref().unwrap().position;
-    let initial_entity = sim.practice_target_bot.as_ref().unwrap().entity;
+    let target_pos = sim
+        .services()
+        .practice_target_bot
+        .as_ref()
+        .unwrap()
+        .position;
+    let initial_entity = sim.services().practice_target_bot.as_ref().unwrap().entity;
     sim.try_cycle_practice_target_bot(target_pos, 100);
-    let next_entity = sim.practice_target_bot.as_ref().unwrap().entity;
+    let next_entity = sim.services().practice_target_bot.as_ref().unwrap().entity;
     assert_ne!(initial_entity, next_entity);
     assert!(!sim.take_created().is_empty());
 }

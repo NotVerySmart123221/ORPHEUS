@@ -161,7 +161,7 @@ impl RoomSimulation {
         free_for_all: bool,
         movers: Arc<MoverCatalog>,
     ) {
-        self.movement_contacts = Some(MovementContacts {
+        self.spatial_mut().movement_contacts = Some(MovementContacts {
             free_for_all,
             movers,
             frame: None,
@@ -171,15 +171,16 @@ impl RoomSimulation {
     }
 
     pub(crate) fn movement_contact_frame(&self) -> Option<Arc<MovementContactFrame>> {
-        let (_, frame) = self.movement_contacts.as_ref()?.frame.as_ref()?;
+        let (_, frame) = self.spatial().movement_contacts.as_ref()?.frame.as_ref()?;
         Some(Arc::clone(frame))
     }
 
     /// Input batches are resolved in scheduler order. Each peer sees the poses
     /// already committed by earlier peers, even within the same room tick.
     pub fn prepare_peer_movement_frame(&mut self, tick: u32) -> Result<(), CombatError> {
-        let refresh = self.players_by_wire.len() > 1
+        let refresh = self.actors_index().players_by_wire.len() > 1
             || self
+                .spatial()
                 .movement_contacts
                 .as_ref()
                 .is_some_and(|contacts| contacts.refresh_for_peer);
@@ -188,8 +189,8 @@ impl RoomSimulation {
 
     /// Freeze current player poses once before advancing any NPCs.
     pub(crate) fn prepare_npc_movement_frame(&mut self, tick: u32) -> Result<(), CombatError> {
-        self.capture_movement_frame(tick, !self.players_by_wire.is_empty())?;
-        if let Some(contacts) = &mut self.movement_contacts {
+        self.capture_movement_frame(tick, !self.actors_index().players_by_wire.is_empty())?;
+        if let Some(contacts) = &mut self.spatial_mut().movement_contacts {
             // NPC and combat stages can still use this frozen frame. The next
             // input stage must see the NPC movement those stages commit.
             contacts.refresh_for_peer = true;
@@ -203,10 +204,10 @@ impl RoomSimulation {
     }
 
     fn capture_movement_frame(&mut self, tick: u32, refresh: bool) -> Result<(), CombatError> {
-        let Some(contacts) = self.movement_contacts.as_ref() else {
+        let Some(contacts) = self.spatial().movement_contacts.as_ref() else {
             return Ok(());
         };
-        let player_count = self.players_by_wire.len();
+        let player_count = self.actors_index().players_by_wire.len();
         if !refresh
             && contacts.captured_player_count == player_count
             && contacts
@@ -239,7 +240,7 @@ impl RoomSimulation {
                 );
             }
         }
-        for (&wire, &entity) in &self.players_by_wire {
+        for (&wire, &entity) in &self.actors_index().players_by_wire {
             let state = self
                 .world
                 .get::<PlayerBodyState>(entity)
@@ -259,7 +260,7 @@ impl RoomSimulation {
         for (wire, pose) in self.solid_wall_capsules() {
             actors.insert(wire, (None, pose));
         }
-        if let Some(contacts) = &mut self.movement_contacts {
+        if let Some(contacts) = &mut self.spatial_mut().movement_contacts {
             contacts.frame = Some((tick, Arc::new(MovementContactFrame { actors })));
             contacts.captured_player_count = player_count;
             contacts.refresh_for_peer = false;

@@ -6,8 +6,8 @@ use serde_json::{Value as Json, json};
 use crate::{
     game_bots::BotWalk,
     game_combat::{
-        CombatError, ENCOUNTER_INSTANCE, EncounterPhase, EncounterRegistration, EncounterWorld,
-        GateDamageStage, GateHealth, GateState, GateWorld, RoomSimulation,
+        CombatError, ENCOUNTER_INSTANCE, EncounterPhase, EncounterRegistration, GateDamageStage,
+        GateHealth, GateState, RoomSimulation,
     },
     game_heroes::HeroCatalog,
     mover_settings::{MoverCatalog, MoverSettings},
@@ -719,56 +719,59 @@ fn build_registration(
     let gate = synthetic_gate();
     let mut gate_state = GateState::default();
     let mode_variables = Variables::from([(8439, Value::Entity(gate.entity))]);
-    let gate_script = script_init::Component::start(
-        Arc::clone(&graphs),
-        gate.entity,
-        Variables::new(),
-        vec![Root::new(1, gate.graph)],
-        0,
-        &mut super::RoomScriptWorld::gate(GateWorld {
-            graphs: &graphs,
-            mode: FIXTURE_MODE,
-            entity: gate.entity,
-            state: &mut gate_state,
-            bodies: room,
-            mode_variables: &mode_variables,
-        }),
-        script_init::MAX_INIT_WORK,
-    )
-    .unwrap();
+    let gate_script = room
+        .with_gate_script_world(
+            Arc::clone(&graphs),
+            FIXTURE_MODE,
+            gate.entity,
+            &mut gate_state,
+            Arc::new(mode_variables.clone()),
+            |world| {
+                script_init::Component::start(
+                    Arc::clone(&graphs),
+                    gate.entity,
+                    Variables::new(),
+                    vec![Root::new(1, gate.graph)],
+                    0,
+                    world,
+                    script_init::MAX_INIT_WORK,
+                )
+            },
+        )
+        .unwrap();
     let gate_variables = gate_script
         .snapshot()
         .expect("started gate script")
         .variables
         .clone();
-    let anchors = SpawnAnchors::default();
+    let anchors = Arc::new(SpawnAnchors::default());
     let mut result_action = None;
     let mut screens_complete = false;
-    let script = {
-        let mut startup = super::RoomScriptWorld::encounter(EncounterWorld {
-            graphs: &graphs,
-            mode: FIXTURE_MODE,
-            gate: &gate,
-            anchors: &anchors,
-            gate_variables: &gate_variables,
-            bodies: room,
-            creator: None,
-            result_action: &mut result_action,
-            screens_complete: &mut screens_complete,
-            team: 0,
-            difficulty: 0,
-        });
-        script_init::Component::start(
+    let script = room
+        .with_encounter_script_world(
             Arc::clone(&graphs),
-            GAME_MODE_ENTITY,
-            mode_variables,
-            vec![Root::new(1, 0x0c8e), Root::new(ENCOUNTER_INSTANCE, 0x0c8c)],
+            FIXTURE_MODE,
+            gate,
+            anchors,
+            gate_variables,
             0,
-            &mut startup,
-            script_init::MAX_INIT_WORK,
+            0,
+            None,
+            &mut result_action,
+            &mut screens_complete,
+            |startup| {
+                script_init::Component::start(
+                    Arc::clone(&graphs),
+                    GAME_MODE_ENTITY,
+                    mode_variables,
+                    vec![Root::new(1, 0x0c8e), Root::new(ENCOUNTER_INSTANCE, 0x0c8c)],
+                    0,
+                    startup,
+                    script_init::MAX_INIT_WORK,
+                )
+            },
         )
-        .unwrap()
-    };
+        .unwrap();
     assert!(
         script.snapshot().unwrap().initialization_complete(),
         "encounter diagnostics: {:?}",
@@ -815,10 +818,11 @@ fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
         "../../../../../../fixtures/behavior/script-mode-rulesets-v1.json"
     ))
     .unwrap();
-    let graphs =
-        GraphStore::from_json(&serde_json::to_vec(&contract["input"]["bundle"]).unwrap()).unwrap();
+    let graphs = Arc::new(
+        GraphStore::from_json(&serde_json::to_vec(&contract["input"]["bundle"]).unwrap()).unwrap(),
+    );
     let gate = synthetic_gate();
-    let anchors = SpawnAnchors::default();
+    let anchors = Arc::new(SpawnAnchors::default());
     let variables = Variables::new();
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
     let gate_site = Site {
@@ -835,33 +839,35 @@ fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
     };
     for (mode, expected) in [(0xa1, false), (0xa4, true)] {
         let mut gate_state = GateState::default();
-        let gate_world = super::RoomScriptWorld::gate(GateWorld {
-            graphs: &graphs,
-            mode,
-            entity: gate.entity,
-            state: &mut gate_state,
-            bodies: &room,
-            mode_variables: &variables,
-        });
         let expected = EngineSetting::Present(Value::Bool(expected));
-        assert_eq!(gate_world.engine_setting(gate_site, 101), expected);
+        room.with_gate_script_world(
+            Arc::clone(&graphs),
+            mode,
+            gate.entity,
+            &mut gate_state,
+            Arc::new(variables.clone()),
+            |gate_world| {
+                assert_eq!(gate_world.engine_setting(gate_site, 101), expected);
+            },
+        );
 
         let mut result_action = None;
         let mut screens_complete = false;
-        let encounter = super::RoomScriptWorld::encounter(EncounterWorld {
-            graphs: &graphs,
+        room.with_encounter_script_world(
+            Arc::clone(&graphs),
             mode,
-            gate: &gate,
-            anchors: &anchors,
-            gate_variables: &variables,
-            bodies: &mut room,
-            creator: None,
-            result_action: &mut result_action,
-            screens_complete: &mut screens_complete,
-            team: 0,
-            difficulty: 0,
-        });
-        assert_eq!(encounter.engine_setting(mode_site, 101), expected);
+            gate.clone(),
+            Arc::clone(&anchors),
+            variables.clone(),
+            0,
+            0,
+            None,
+            &mut result_action,
+            &mut screens_complete,
+            |encounter| {
+                assert_eq!(encounter.engine_setting(mode_site, 101), expected);
+            },
+        );
     }
 }
 
@@ -1107,7 +1113,7 @@ fn gate_and_encounter_registration_roll_back_cleanly_on_invalid_inputs() {
         Err(CombatError::MissingEncounterGate)
     ));
     assert_eq!(room.world.entities().len(), initial_entities);
-    assert!(room.mode_voice_set.is_none());
+    assert!(room.config().mode_voice_set.is_none());
 
     // Invalid gate entity == 0 and NaN position.
     let bad_entity = JunkensteinGate {
@@ -1153,7 +1159,7 @@ fn gate_and_encounter_registration_roll_back_cleanly_on_invalid_inputs() {
     ));
     assert_eq!(room.world.entities().len(), after_gate_entities);
     assert!(room.encounter_snapshot().is_none());
-    assert!(room.mode_voice_set.is_none());
+    assert!(room.config().mode_voice_set.is_none());
 
     // Register valid encounter, then reject duplicate registration.
     let valid_reg = build_registration(&mut room, Arc::clone(&graphs), Arc::clone(&codecs));

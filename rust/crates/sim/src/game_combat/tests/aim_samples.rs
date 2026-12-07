@@ -105,7 +105,14 @@ fn mover(position: Vec3, yaw: i32) -> Mover {
 fn advance_aim(room: &mut RoomSimulation, source: BodyId, frame: u32, available: bool) {
     room.prepare_spatial_frame(frame).unwrap();
     if !available {
-        let mut unavailable = room.spatial_frame.as_ref().unwrap().1.as_ref().clone();
+        let mut unavailable = room
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .unwrap()
+            .1
+            .as_ref()
+            .clone();
         unavailable.actor_capsules = None;
         room.player_body_mut(source)
             .unwrap()
@@ -413,7 +420,14 @@ fn advance_held_aim(
 ) {
     room.prepare_spatial_frame(frame).unwrap();
     if !available {
-        let mut unavailable = room.spatial_frame.as_ref().unwrap().1.as_ref().clone();
+        let mut unavailable = room
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .unwrap()
+            .1
+            .as_ref()
+            .clone();
         unavailable.actor_capsules = None;
         room.player_body_mut(source)
             .unwrap()
@@ -921,7 +935,7 @@ fn npc_facing_claim_controls_live_ray_samples_before_navigation_publication() {
         assert_point(*point, hit_point);
     }
     {
-        let handle = room.by_wire[&entity];
+        let handle = room.actors_index().by_wire[&entity];
         let mut state = room.world.get_mut::<BotState>(handle).unwrap();
         let queued = state
             .enemy

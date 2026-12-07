@@ -21,7 +21,7 @@ fn contact_damage_and_impulse_follow_room_team_wall_and_body_admission() {
         room.enable_spatial_actor_rays(Arc::new(MoverCatalog::default()));
         let tick = 7;
         room.prepare_spatial_frame(tick).unwrap();
-        let frame = &room.spatial_frame.as_ref().unwrap().1;
+        let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
         let targets = frame
             .hostile_contact_targets(source, [2.0, 0.5, 0.0], [1.0, 0.5, 0.0], 0.25, 0x18)
             .unwrap();
@@ -182,7 +182,9 @@ fn prepared_stock_quick_melee_reapplies_damage_and_knockback_each_swing() {
             .unwrap();
         let room = scene.simulation_mut();
         room.prepare_spatial_frame(frame).unwrap();
-        runtime.set_spatial_frame(Arc::clone(&room.spatial_frame.as_ref().unwrap().1));
+        runtime.set_spatial_frame(Arc::clone(
+            &room.spatial().spatial_frame.as_ref().unwrap().1,
+        ));
         runtime.advance(command, &mover, BodyStep::Posed).unwrap();
         let source = room.sample_health_body(id.entity).unwrap();
         let requests = runtime.take_script_requests();
@@ -265,7 +267,7 @@ fn authored_health_settlement_uses_bot_health_and_death_lifecycle() {
     let tick = 3;
     let now = Duration::from_millis(48);
     room.prepare_spatial_frame(tick).unwrap();
-    let frame = Arc::clone(&room.spatial_frame.as_ref().unwrap().1);
+    let frame = Arc::clone(&room.spatial().spatial_frame.as_ref().unwrap().1);
     let mut requests = RoomScriptRequests::default();
     assert!(!requests.queue_health(&frame, target, f64::NAN));
     assert!(!requests.queue_health(&frame, target, 0.0));
@@ -341,14 +343,14 @@ fn scripted_kill_respawns_once_when_combat_is_inactive() {
     room.prepare_spatial_frame(tick).unwrap();
 
     let mut requests = RoomScriptRequests::default();
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert!(requests.queue_health(frame, target, contract.input.health_change));
     for request in requests.take() {
         room.settle_script_request(request, source_body, tick, now)
             .unwrap();
     }
     assert_eq!(room.observed_bot_death(target).unwrap().unwrap().1, due);
-    assert!(!room.combat_active);
+    assert!(!room.config().combat_active);
 
     let early = room.finish_tick(&queries, tick + 1, due - one_ns).unwrap();
     assert_eq!(early.len(), before_due);
@@ -379,7 +381,7 @@ fn scripted_kill_respawns_once_when_combat_is_inactive() {
     assert_eq!(repeated.len(), after_due);
     assert!(room.sample_health_body(fresh) == Some(fresh_body));
     assert!(room.sample_health_body(source) == Some(source_body));
-    assert!(!room.combat_active);
+    assert!(!room.config().combat_active);
 }
 
 #[test]
@@ -393,7 +395,7 @@ fn authored_health_queue_has_a_body_local_limit() {
         crate::script_graph::RoomSpatialNeeds::Queries,
     );
     room.prepare_spatial_frame(3).unwrap();
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     let mut requests = RoomScriptRequests::default();
     for _ in 0..MAX_BODY_SCRIPT_REQUESTS {
         assert!(requests.queue_health(frame, target, -1.0));
@@ -421,7 +423,7 @@ fn admitted_health_batches_keep_order_and_skip_replaced_targets_at_settlement() 
     let tick = 3;
     let now = Duration::from_millis(48);
     room.prepare_spatial_frame(tick).unwrap();
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert!(requests.queue_health_changes(frame, &[(second, -20.0), (first, -10.0)]));
     assert_eq!(room.body_healths().unwrap()[&first], 100.0);
     assert_eq!(room.body_healths().unwrap()[&second], 100.0);
@@ -438,15 +440,18 @@ fn admitted_health_batches_keep_order_and_skip_replaced_targets_at_settlement() 
     );
 
     room.prepare_spatial_frame(tick + 1).unwrap();
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert!(requests.queue_health_changes(frame, &[(second, 10.0), (first, -5.0)]));
     // Model replacement between admission and settlement while keeping the public ID.
-    let previous = room.by_wire[&second];
+    let previous = room.actors_index().by_wire[&second];
     let body = room.world.entity_mut(previous).take::<BotState>().unwrap();
     assert!(room.world.despawn(previous));
     let replacement = room.world.spawn(body).id();
     assert_ne!(previous, replacement);
-    assert_eq!(room.by_wire.insert(second, replacement), Some(previous));
+    assert_eq!(
+        room.actors_index_mut().by_wire.insert(second, replacement),
+        Some(previous)
+    );
     for request in requests.take() {
         room.settle_script_request(request, source, tick + 1, now)
             .unwrap();

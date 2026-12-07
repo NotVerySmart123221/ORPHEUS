@@ -45,7 +45,7 @@ fn room_cues_reach_only_selected_live_player_generations() {
     room.enable_spatial_queries(false, Arc::new(fixture_ground()), RoomSpatialNeeds::Queries);
     room.prepare_spatial_frame(1).unwrap();
 
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     let source = frame.script_targets[&speaker].entity;
     let sender = SampledBody {
         wire: speaker,
@@ -127,7 +127,7 @@ fn room_cues_reach_only_selected_live_player_generations() {
     assert!(room.take_player_cues().is_empty());
 
     room.prepare_spatial_frame(2).unwrap();
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     assert!(outbox.queue_cue(frame, outsider.entity, &[first.entity], mode_cue));
     let request = outbox.take().pop().unwrap();
     let outsider_sender = room.sample_health_body(outsider.entity).unwrap();

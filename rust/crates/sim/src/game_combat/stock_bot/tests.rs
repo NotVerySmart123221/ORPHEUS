@@ -100,7 +100,7 @@ fn stock_bot_criteria_uses_shared_cue_delivery_to_living_allies() {
         }
         let mut state = room
             .world
-            .get_mut::<BotState>(room.by_wire[&speaker])
+            .get_mut::<BotState>(room.actors_index().by_wire[&speaker])
             .unwrap();
         assert_eq!(
             state
@@ -180,7 +180,7 @@ fn stock_bot_room_messages_run_in_the_next_frame_and_expire_on_death() {
     let send = |room: &mut RoomSimulation, value| {
         let mut state = room
             .world
-            .get_mut::<super::super::BotState>(room.by_wire[&sender])
+            .get_mut::<super::super::BotState>(room.actors_index().by_wire[&sender])
             .unwrap();
         let script = state.stock_script.as_mut().unwrap();
         for (id, value) in [
@@ -188,13 +188,11 @@ fn stock_bot_room_messages_run_in_the_next_frame_and_expire_on_death() {
             (2, Value::Integer(value)),
             (3, Value::Vector(fixture_vector)),
         ] {
+            let mut host =
+                crate::room_script_world::EcsScriptWorld::new(&mut script.ecs, script.subject);
             script
                 .component
-                .set_entity_variable(
-                    id,
-                    value,
-                    &mut super::super::RoomScriptWorld::stock_bot(&mut script.world),
-                )
+                .set_entity_variable(id, value, &mut host)
                 .unwrap();
         }
         assert_eq!(
@@ -208,7 +206,7 @@ fn stock_bot_room_messages_run_in_the_next_frame_and_expire_on_death() {
     let received = |room: &RoomSimulation| {
         let state = room
             .world
-            .get::<super::super::BotState>(room.by_wire[&receiver])
+            .get::<super::super::BotState>(room.actors_index().by_wire[&receiver])
             .unwrap();
         let script = state.stock_script.as_ref().unwrap();
         let snapshot = script.component.snapshot().unwrap();
@@ -390,7 +388,7 @@ fn prepared_friendly_bot_nameplate_uses_settled_damage_and_healing() {
         let state = room.state_mut(wire).unwrap().unwrap();
         assert_eq!(state.vitals.total(), expected);
         let script = state.stock_script.as_ref().unwrap();
-        assert_eq!(script.world.vitals.total(), expected);
+        assert_eq!(script.vitals().total(), expected);
         let snapshot = script.projection().unwrap().snapshot;
         assert!(
             snapshot
@@ -912,7 +910,7 @@ fn prepared_stock_firing_bot_returns_after_room_knockback() {
                 && state
                     .stock_script
                     .as_ref()
-                    .is_some_and(|script| !script.world.placement_graphs.is_empty())
+                    .is_some_and(|script| !script.subject_comp().placement_graphs.is_empty())
         })
         .expect("stock firing bot");
     let wire = target.bot.entity;
@@ -1263,7 +1261,7 @@ fn prepared_stock_bot_hello_drives_wave_animation_and_voice() {
         }
         let state = room
             .world
-            .get::<super::super::BotState>(room.by_wire[&bot_wire])
+            .get::<super::super::BotState>(room.actors_index().by_wire[&bot_wire])
             .unwrap();
         let script = state.stock_script.as_ref().unwrap();
         assert!(!script.faulted, "stock bot faulted during hello wave");
@@ -1342,7 +1340,7 @@ fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
         let room = prepared.simulation_mut();
         let state = room
             .world
-            .get::<super::super::BotState>(room.by_wire[&bot_wire])
+            .get::<super::super::BotState>(room.actors_index().by_wire[&bot_wire])
             .unwrap();
         assert!(!state.stock_script.as_ref().unwrap().faulted);
         let hp = state.vitals.total();
@@ -1371,7 +1369,9 @@ fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
     {
         let room = prepared.simulation_mut();
         assert_eq!(
-            room.ability_rules.status_script(ANA_NANO_BOOST_EFFECT),
+            room.config()
+                .ability_rules
+                .status_script(ANA_NANO_BOOST_EFFECT),
             Some(0x0b9f),
             "status_scripts_174.json must bind Ana Nano Boost 0x04A0...0269 -> 0x0B9F"
         );
@@ -1392,7 +1392,7 @@ fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
         );
         let state = room
             .world
-            .get::<super::super::BotState>(room.by_wire[&bot_wire])
+            .get::<super::super::BotState>(room.actors_index().by_wire[&bot_wire])
             .unwrap();
         assert!(
             state.vitals.total() > hp_before_nano + 50.0,
@@ -1487,7 +1487,7 @@ fn prepared_stock_bot_nano_boost_heal_and_mercy_resurrect() {
         .expect("resurrected friendly bot should respawn immediately");
     let revived = room
         .world
-        .get::<super::super::BotState>(room.by_wire[&replacement.created.entity])
+        .get::<super::super::BotState>(room.actors_index().by_wire[&replacement.created.entity])
         .unwrap();
     assert!(!revived.bot.dead);
     let dist = (revived.bot.position[0] - bot_pos[0]).hypot(revived.bot.position[2] - bot_pos[2]);

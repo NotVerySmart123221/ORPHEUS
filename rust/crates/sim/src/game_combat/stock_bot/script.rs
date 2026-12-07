@@ -2,7 +2,8 @@ use super::*;
 
 pub(crate) struct StockBotScript {
     pub(super) component: Component,
-    pub(super) world: StockBotWorld,
+    pub(super) ecs: EcsWorld,
+    pub(super) subject: Entity,
     pub(super) graphs: Arc<GraphStore>,
     pub(super) codecs: Arc<CodecTable>,
     pub(super) frame: u32,
@@ -17,6 +18,108 @@ pub(in super::super) enum BodyEntry {
 }
 
 impl StockBotScript {
+    pub(super) fn subject_comp(&self) -> &ScriptSubjectComponent {
+        self.ecs
+            .get::<ScriptSubjectComponent>(self.subject)
+            .expect("stock bot subject")
+    }
+
+    fn subject_comp_mut(&mut self) -> &mut ScriptSubjectComponent {
+        self.ecs
+            .get_mut::<ScriptSubjectComponent>(self.subject)
+            .expect("stock bot subject")
+            .into_inner()
+    }
+
+    fn pose(&self) -> &ScriptPoseComponent {
+        self.ecs
+            .get::<ScriptPoseComponent>(self.subject)
+            .expect("stock bot pose")
+    }
+
+    fn pose_mut(&mut self) -> &mut ScriptPoseComponent {
+        self.ecs
+            .get_mut::<ScriptPoseComponent>(self.subject)
+            .expect("stock bot pose")
+            .into_inner()
+    }
+
+    pub(super) fn vitals(&self) -> &Vitals {
+        &self
+            .ecs
+            .get::<ScriptVitalsComponent>(self.subject)
+            .expect("stock bot vitals")
+            .vitals
+    }
+
+    fn vitals_mut(&mut self) -> &mut Vitals {
+        &mut self
+            .ecs
+            .get_mut::<ScriptVitalsComponent>(self.subject)
+            .expect("stock bot vitals")
+            .into_inner()
+            .vitals
+    }
+
+    fn tags_mods(&self) -> &ScriptTagsAndModsComponent {
+        self.ecs
+            .get::<ScriptTagsAndModsComponent>(self.subject)
+            .expect("stock bot tags/mods")
+    }
+
+    fn ai_control_mut(&mut self) -> &mut ScriptAiControlComponent {
+        self.ecs
+            .get_mut::<ScriptAiControlComponent>(self.subject)
+            .expect("stock bot ai control")
+            .into_inner()
+    }
+
+    fn snapshot_rollback(
+        &self,
+    ) -> (
+        ScriptSubjectComponent,
+        ScriptVitalsComponent,
+        ScriptTagsAndModsComponent,
+        ScriptMotionOutboxComponent,
+        ScriptAiControlComponent,
+        ScriptRequestsOutboxComponent,
+    ) {
+        (
+            self.subject_comp().clone(),
+            self.ecs
+                .get::<ScriptVitalsComponent>(self.subject)
+                .expect("stock bot vitals")
+                .clone(),
+            self.tags_mods().clone(),
+            self.ecs
+                .get::<ScriptMotionOutboxComponent>(self.subject)
+                .expect("stock bot motion")
+                .clone(),
+            self.ecs
+                .get::<ScriptAiControlComponent>(self.subject)
+                .expect("stock bot ai")
+                .clone(),
+            self.ecs
+                .get::<ScriptRequestsOutboxComponent>(self.subject)
+                .expect("stock bot requests")
+                .clone(),
+        )
+    }
+
+    fn restore_rollback(
+        &mut self,
+        saved: (
+            ScriptSubjectComponent,
+            ScriptVitalsComponent,
+            ScriptTagsAndModsComponent,
+            ScriptMotionOutboxComponent,
+            ScriptAiControlComponent,
+            ScriptRequestsOutboxComponent,
+        ),
+    ) {
+        self.ecs.entity_mut(self.subject).insert(saved);
+    }
+
     pub(in super::super::super) fn status_script(
         &mut self,
         op: super::super::status_scripts::StatusScriptOp<'_>,
@@ -24,23 +127,26 @@ impl StockBotScript {
         if self.faulted {
             return Ok(None);
         }
-        let mut world = self.world.clone();
-        let outcome = op
-            .run(
-                &mut self.component,
-                &mut super::super::RoomScriptWorld::stock_bot(&mut world),
-            )
-            .map_err(|error| error.to_string())?;
-        self.world = world;
-        self.drain_self_play_scripts();
-        Ok(outcome)
+        let saved = self.snapshot_rollback();
+        let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+        let outcome = op.run(&mut self.component, &mut host);
+        match outcome {
+            Ok(value) => {
+                self.drain_self_play_scripts();
+                Ok(value)
+            }
+            Err(error) => {
+                self.restore_rollback(saved);
+                Err(error.to_string())
+            }
+        }
     }
 
     pub(in super::super::super) fn set_anim_timing(
         &mut self,
         timing: Arc<crate::anim_timing::AnimationTiming>,
     ) {
-        self.world.anim_timing = Some(timing);
+        self.ecs.resource_mut::<ScriptEnvResource>().anim_timing = Some(timing);
     }
 
     pub(in super::super::super) fn combat_modifiers(&self) -> (f64, f64, f64, f64, bool) {
@@ -50,7 +156,7 @@ impl StockBotScript {
         const IN_HEAL: u64 = 0x0d80_0000_0000_031a;
         let (mut out_d, mut in_d, mut out_h, mut in_h, mut cc_immune) =
             (1.0_f64, 1.0_f64, 1.0_f64, 1.0_f64, false);
-        for entry in self.world.combat_mods.values() {
+        for entry in self.tags_mods().combat_mods.values() {
             cc_immune |= entry.cc_immune;
             let apply = |slot: &mut f64| {
                 if entry.multiplicative {
@@ -76,56 +182,49 @@ impl StockBotScript {
         )
     }
 
-    /// Snapshot the bot's StateScript vitals before a step/status call so callers
-    /// can detect temporary shield/armor pool mutations and replicate Component 51.
     pub(in super::super::super) fn vitals_snapshot(&self) -> Vitals {
-        self.world.vitals.clone()
+        self.vitals().clone()
     }
 
-    /// Copy StateScript-authored vitals changes (e.g. Sound Barrier temporary
-    /// shields, Rally/Repair Pack armor pools) into the room's authoritative
-    /// `BotState::vitals`. Returns `true` when the pools changed.
     pub(in super::super::super) fn sync_vitals_into(
         &self,
         previous: &Vitals,
         target: &mut Vitals,
     ) -> bool {
-        if self.world.vitals == *previous {
+        let current = self.vitals();
+        if *current == *previous {
             return false;
         }
-        *target = self.world.vitals.clone();
+        *target = current.clone();
         true
     }
 
     pub(super) fn drain_self_play_scripts(&mut self) {
-        if self.faulted || self.world.dead {
-            self.world.pending_self_play_scripts.clear();
+        if self.faulted || self.subject_comp().dead {
+            self.ai_control_mut().pending_self_play_scripts.clear();
             return;
         }
         let mut depth = 0usize;
-        while !self.world.pending_self_play_scripts.is_empty() && depth < 4 {
+        while !self.ai_control_mut().pending_self_play_scripts.is_empty() && depth < 4 {
             depth += 1;
-            let pending = std::mem::take(&mut self.world.pending_self_play_scripts);
+            let pending = std::mem::take(&mut self.ai_control_mut().pending_self_play_scripts);
             for (caller, request) in pending {
-                let mut world = self.world.clone();
+                let saved = self.snapshot_rollback();
+                let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
                 if self
                     .component
-                    .receive_room_play_script(
-                        caller,
-                        &request,
-                        &mut super::super::RoomScriptWorld::stock_bot(&mut world),
-                    )
-                    .is_ok()
+                    .receive_room_play_script(caller, &request, &mut host)
+                    .is_err()
                 {
-                    self.world = world;
+                    self.restore_rollback(saved);
                 }
             }
         }
-        self.world.pending_self_play_scripts.clear();
+        self.ai_control_mut().pending_self_play_scripts.clear();
     }
 
     pub(in super::super::super) fn on_hello(&mut self, speaker: u32) -> bool {
-        if self.faulted || self.world.dead {
+        if self.faulted || self.subject_comp().dead {
             return false;
         }
         let queued =
@@ -133,11 +232,10 @@ impl StockBotScript {
                 .queue_entity_message_from(speaker, HELLO_MESSAGE, Variables::new());
         match queued {
             Ok(count) if count > 0 => {
-                let result = self
-                    .component
-                    .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                        &mut self.world,
-                    ));
+                let result = {
+                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    self.component.run_now(&mut host)
+                };
                 self.drain_self_play_scripts();
                 self.check_projection(result);
                 !self.faulted
@@ -151,7 +249,7 @@ impl StockBotScript {
     }
 
     pub(in super::super::super) fn on_resurrected(&mut self, healer: u32) {
-        if self.faulted || self.world.dead {
+        if self.faulted || self.subject_comp().dead {
             return;
         }
         let result = self
@@ -161,10 +259,8 @@ impl StockBotScript {
                 if count == 0 {
                     Ok(())
                 } else {
-                    self.component
-                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                            &mut self.world,
-                        ))
+                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    self.component.run_now(&mut host)
                 }
             });
         self.drain_self_play_scripts();
@@ -174,8 +270,18 @@ impl StockBotScript {
     pub(in super::super::super) fn take_velocity_changes(
         &mut self,
     ) -> Vec<(u32, crate::mover::VelocityChange)> {
-        std::mem::take(&mut self.world.velocity_changes)
+        std::mem::take(
+            &mut self
+                .ecs
+                .get_mut::<ScriptMotionOutboxComponent>(self.subject)
+                .expect("stock bot motion")
+                .velocity_changes,
+        )
+        .into_iter()
+        .map(|(f, c, _)| (f, c))
+        .collect()
     }
+
     pub(in super::super::super) fn start(
         catalog: &StockBotCatalog,
         bot: &Bot,
@@ -227,63 +333,98 @@ impl StockBotScript {
                 }
             }
         }
-        let mut world = StockBotWorld {
-            graphs: Arc::clone(&catalog.graphs),
-            mode: catalog.mode,
-            entity: bot.entity,
-            hero: bot.spawn.hero,
-            body: bot.spawn.body,
-            team: bot.spawn.team,
-            dead: bot.dead,
-            position: bot.position,
-            velocity: bot.velocity,
-            forward: forward_from_yaw(bot.yaw),
-            movement: sample_bot_movement(bot, tick),
-            walk_speed: bot.walk_speed(),
-            vitals: if has_body_graph {
-                Vitals::empty()
-            } else {
-                Vitals::new(bot.spawn.health, 0.0, 0.0)
-            },
-            target_tag_effects: TargetTagEffects::default(),
-            display_names: HashMap::new(),
-            ai_control_overrides: BTreeMap::new(),
-            combat_mods: BTreeMap::new(),
-            anim_timing: catalog.anim_timing.clone(),
-            placement_graphs,
-            spatial_frame: None,
-            script_requests: RoomScriptRequests::default(),
-            pending_self_play_scripts: Vec::new(),
-            velocity_changes: Vec::new(),
-            voice_variant_counter: 0,
-        };
-        let component = match Component::start_with_public_schema(
-            Arc::clone(&catalog.graphs),
-            bot.entity,
-            initial,
-            roots,
-            tick,
-            &mut super::super::RoomScriptWorld::stock_bot(&mut world),
-            MAX_INIT_WORK,
-        ) {
-            Ok(component) => component,
-            Err(error) => {
-                eprintln!("stock bot {:08X} startup stopped: {error}", bot.entity);
-                return None;
+        let mut ecs = EcsWorld::new();
+        let mut env = ScriptEnvResource::new(Arc::clone(&catalog.graphs), catalog.mode);
+        env.anim_timing = catalog.anim_timing.clone();
+        env.frame = tick;
+        ecs.insert_resource(env);
+        let subject = ecs
+            .spawn((
+                ScriptSubjectComponent {
+                    entity: bot.entity,
+                    controller: 0,
+                    owner: 0,
+                    hero: bot.spawn.hero,
+                    body_definition: bot.spawn.body,
+                    team: Some(bot.spawn.team),
+                    body_filter: 0,
+                    pool_types_known: true,
+                    dead: bot.dead,
+                    placement_graphs,
+                    admits_velocity_ops: true,
+                    admits_generic_runtime: true,
+                    admits_generic_beam: false,
+                    admits_dynamic_rigid_bodies_query: true,
+                    admits_local_command_query: true,
+                    in_transfer_startup: false,
+                    controller_on_fire: false,
+                    voice_variant_counter: 0,
+                    voice_cooldowns: BTreeMap::new(),
+                },
+                ScriptPoseComponent {
+                    position: bot.position,
+                    velocity: bot.velocity,
+                    forward: forward_from_yaw(bot.yaw),
+                    movement_sample: sample_bot_movement(bot, tick),
+                    walk_speed: bot.walk_speed(),
+                    ..Default::default()
+                },
+                ScriptVitalsComponent {
+                    vitals: if has_body_graph {
+                        Vitals::empty()
+                    } else {
+                        Vitals::new(bot.spawn.health, 0.0, 0.0)
+                    },
+                    death_source: None,
+                    local_health_changes: Vec::new(),
+                },
+                ScriptTagsAndModsComponent {
+                    base_target_tags: None,
+                    target_tag_effects: TargetTagEffects::default(),
+                    combat_mods: BTreeMap::new(),
+                    deflect: BTreeMap::new(),
+                    display_names: HashMap::new(),
+                    active_auras: BTreeMap::new(),
+                    ball_roll_speed: None,
+                    pet_positions: BTreeMap::new(),
+                    spawned_possessables: BTreeMap::new(),
+                    pending_body_swap: None,
+                },
+                ScriptMotionOutboxComponent::default(),
+                ScriptAiControlComponent::default(),
+                ScriptRequestsOutboxComponent {
+                    script_requests: RoomScriptRequests::default(),
+                },
+            ))
+            .id();
+        let component = {
+            let mut host = EcsScriptWorld::new(&mut ecs, subject);
+            match Component::start_with_public_schema(
+                Arc::clone(&catalog.graphs),
+                bot.entity,
+                initial,
+                roots,
+                tick,
+                &mut host,
+                MAX_INIT_WORK,
+            ) {
+                Ok(component) => component,
+                Err(error) => {
+                    eprintln!("stock bot {:08X} startup stopped: {error}", bot.entity);
+                    return None;
+                }
             }
         };
         let mut script = Self {
             component,
-            world,
+            ecs,
+            subject,
             graphs: Arc::clone(&catalog.graphs),
             codecs: Arc::clone(&catalog.codecs),
             frame: tick,
             weapon_inputs,
             faulted: false,
         };
-        // Both initial spawns and respawns deliver RESET_MESSAGE (0x13) to the
-        // full body entity so 0BA8:8 sets shared_var[1226] (combat anim layer)
-        // and placement graphs (0B92) arm cleanly on both teams.
         let _ = entry;
         let queued =
             script
@@ -293,11 +434,8 @@ impl StockBotScript {
             if count == 0 {
                 Ok(())
             } else {
-                script
-                    .component
-                    .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                        &mut script.world,
-                    ))
+                let mut host = EcsScriptWorld::new(&mut script.ecs, script.subject);
+                script.component.run_now(&mut host)
             }
         });
         script.check_projection(result);
@@ -319,10 +457,8 @@ impl StockBotScript {
                 if count == 0 {
                     Ok(())
                 } else {
-                    self.component
-                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                            &mut self.world,
-                        ))
+                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    self.component.run_now(&mut host)
                 }
             });
         self.check_projection(result);
@@ -337,27 +473,29 @@ impl StockBotScript {
         if self.faulted {
             return;
         }
-        let current = self.world.vitals.total();
+        let current = self.vitals().total();
         let dealt = (current - remaining_health).max(0.0);
         if dealt > 0.0 {
-            self.world.vitals.damage(dealt, source);
+            self.vitals_mut().damage(dealt, source);
         }
+        let dead = self.subject_comp().dead;
         let result = self.publish_health(remaining_health).and_then(|()| {
-            if dealt > 0.0 && !self.world.dead {
-                // Retail damage-taken message (`0x0240000000000011`, params 0x13=amount,
-                // 0x3D=hurt-flinch tags, 0x65=hit direction vector): drives `0x0E8C:14`
-                // 3rd-person hurt-flinch (`Anim 0x0174`) and `0x08B6:6` wobble without
-                // faulting `0x0E8C:49` (`0x03FA` vector sync var).
+            if dealt > 0.0 && !dead {
                 use crate::game_combat_messages::{DAMAGE_TAKEN_MESSAGE, damage_taken_parameters};
-                let default_dir = [-self.world.forward[0], 0.0, -self.world.forward[2]];
+                let (forward, position) = {
+                    let p = self.pose();
+                    (p.forward, p.position)
+                };
+                let default_dir = [-forward[0], 0.0, -forward[2]];
                 let hit_dir = self
-                    .world
+                    .ecs
+                    .resource::<ScriptEnvResource>()
                     .spatial_frame
                     .as_deref()
                     .and_then(|frame| frame.actor_eye_position(source.killer))
                     .map(|origin| {
-                        let dx = self.world.position[0] - origin[0];
-                        let dz = self.world.position[2] - origin[2];
+                        let dx = position[0] - origin[0];
+                        let dz = position[2] - origin[2];
                         let len = (dx * dx + dz * dz).sqrt();
                         if len > 1e-4 {
                             [dx / len, 0.0, dz / len]
@@ -373,10 +511,8 @@ impl StockBotScript {
                     params,
                 )? > 0
                 {
-                    self.component
-                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                            &mut self.world,
-                        ))?;
+                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    self.component.run_now(&mut host)?;
                 }
             }
             Ok(())
@@ -390,12 +526,12 @@ impl StockBotScript {
         current_health: f64,
         dealt: f64,
     ) {
-        if self.faulted || self.world.dead {
+        if self.faulted || self.subject_comp().dead {
             return;
         }
-        let delta = current_health - self.world.vitals.total();
+        let delta = current_health - self.vitals().total();
         if delta > 0.0 {
-            self.world.vitals.heal(delta);
+            self.vitals_mut().heal(delta);
         }
         let result = self.publish_health(current_health).and_then(|()| {
             if dealt > 0.0 && crate::script_expr::valid_entity(healer) {
@@ -408,10 +544,8 @@ impl StockBotScript {
                     .queue_entity_message_from(healer, HEALED_MESSAGE, params)?
                     > 0
                 {
-                    self.component
-                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                            &mut self.world,
-                        ))?;
+                    let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                    self.component.run_now(&mut host)?;
                 }
             }
             Ok(())
@@ -422,12 +556,12 @@ impl StockBotScript {
 
     pub(super) fn publish_health(&mut self, health: f64) -> Result<(), InitFault> {
         let health = Value::Float(health);
-        let mut world = super::super::RoomScriptWorld::stock_bot(&mut self.world);
+        let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
         self.component
-            .set_entity_variable(OWNER_HEALTH, health.clone(), &mut world)
+            .set_entity_variable(OWNER_HEALTH, health.clone(), &mut host)
             .and_then(|()| {
                 self.component
-                    .set_entity_variable(HUD_HEALTH, health, &mut world)
+                    .set_entity_variable(HUD_HEALTH, health, &mut host)
             })
     }
 
@@ -436,18 +570,18 @@ impl StockBotScript {
         source: Death,
         impact: Option<&crate::game_hitscan::Impact>,
     ) {
-        if self.faulted || self.world.dead {
+        if self.faulted || self.subject_comp().dead {
             return;
         }
-        self.world.dead = true;
+        self.subject_comp_mut().dead = true;
         self.component.set_owner_dead(true);
         let next_frame = source.frame.max(self.frame + 1);
-        if let Err(error) = self.component.advance_frame(
-            next_frame,
-            &mut super::super::RoomScriptWorld::stock_bot(&mut self.world),
-        ) {
-            self.stop_script(error);
-            return;
+        {
+            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            if let Err(error) = self.component.advance_frame(next_frame, &mut host) {
+                self.stop_script(error);
+                return;
+            }
         }
         self.frame = next_frame;
         if let Err(error) = self.publish_health(0.0) {
@@ -461,10 +595,8 @@ impl StockBotScript {
             Some(source.frame),
         )
         .and_then(|_| {
-            self.component
-                .run_now(&mut super::super::RoomScriptWorld::stock_bot(
-                    &mut self.world,
-                ))
+            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            self.component.run_now(&mut host)
         });
         self.check_projection(result);
     }
@@ -472,8 +604,8 @@ impl StockBotScript {
     pub(in super::super::super) fn target_tags(&self) -> crate::script_init::TargetTagSnapshot {
         static EMPTY_TAGS: std::sync::LazyLock<std::collections::BTreeSet<u64>> =
             std::sync::LazyLock::new(std::collections::BTreeSet::new);
-        let base = self.graphs.entity_body(self.world.body);
-        self.world.target_tag_effects.snapshot(Some(
+        let base = self.graphs.entity_body(self.subject_comp().body_definition);
+        self.tags_mods().target_tag_effects.snapshot(Some(
             base.and_then(|body| body.target_tags.as_ref())
                 .unwrap_or(&EMPTY_TAGS),
         ))
@@ -490,11 +622,11 @@ impl StockBotScript {
     }
 
     pub(in super::super::super) fn set_spatial_frame(&mut self, frame: Arc<RoomSpatialFrame>) {
-        self.world.spatial_frame = Some(frame);
+        self.ecs.resource_mut::<ScriptEnvResource>().spatial_frame = Some(frame);
     }
 
     pub(in super::super::super) fn accepts_room_messages(&self) -> bool {
-        !self.faulted && !self.world.dead
+        !self.faulted && !self.subject_comp().dead
     }
 
     pub(in super::super::super) fn receive_room_message(
@@ -513,17 +645,20 @@ impl StockBotScript {
         value: crate::script_wire::Value,
     ) -> Result<(), crate::script_init::InitFault> {
         if self.accepts_room_messages() {
-            self.component.set_entity_variable(
-                variable,
-                value,
-                &mut super::super::RoomScriptWorld::stock_bot(&mut self.world),
-            )?;
+            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            self.component
+                .set_entity_variable(variable, value, &mut host)?;
         }
         Ok(())
     }
 
     pub(in super::super::super) fn take_script_requests(&mut self) -> Vec<RoomScriptRequest> {
-        let requests = self.world.script_requests.take();
+        let requests = self
+            .ecs
+            .get_mut::<ScriptRequestsOutboxComponent>(self.subject)
+            .expect("stock bot requests")
+            .script_requests
+            .take();
         if self.accepts_room_messages() {
             requests
         } else {
@@ -532,7 +667,10 @@ impl StockBotScript {
     }
 
     pub(in super::super::super) fn walk_request(&self) -> Option<([f64; 3], f64)> {
-        if self.faulted || self.world.dead || self.world.placement_graphs.is_empty() {
+        if self.faulted
+            || self.subject_comp().dead
+            || self.subject_comp().placement_graphs.is_empty()
+        {
             return None;
         }
         let mut requests = self
@@ -548,15 +686,20 @@ impl StockBotScript {
     }
 
     pub(in super::super::super) fn advance(&mut self, tick: u32, bot: &Bot) {
-        self.world.position = bot.position;
-        self.world.velocity = bot.velocity;
-        self.world.forward = forward_from_yaw(bot.yaw);
-        self.world.movement = sample_bot_movement(bot, tick);
+        {
+            let pose = self.pose_mut();
+            pose.position = bot.position;
+            pose.velocity = bot.velocity;
+            pose.forward = forward_from_yaw(bot.yaw);
+            pose.movement_sample = sample_bot_movement(bot, tick);
+        }
+        self.ecs.resource_mut::<ScriptEnvResource>().frame = tick;
         if self.faulted || tick <= self.frame {
             return;
         }
         self.frame = tick;
-        let result = if !self.world.placement_graphs.is_empty() && !bot.dead {
+        let has_placement = !self.subject_comp().placement_graphs.is_empty();
+        let result = if has_placement && !bot.dead {
             let buttons = if bot.is_stunned(tick) {
                 0
             } else {
@@ -571,17 +714,15 @@ impl StockBotScript {
                 buttons,
                 ..Command::default()
             };
-            let mut world = super::super::RoomScriptWorld::stock_bot(&mut self.world);
-            self.component.advance_command(command, &mut world)
+            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            self.component.advance_command(command, &mut host)
         } else {
-            let mut world = super::super::RoomScriptWorld::stock_bot(&mut self.world);
-            self.component.advance_frame(tick, &mut world)
+            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            self.component.advance_frame(tick, &mut host)
         }
         .and_then(|()| {
-            self.component
-                .poll_voice(&mut super::super::RoomScriptWorld::stock_bot(
-                    &mut self.world,
-                ))
+            let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+            self.component.poll_voice(&mut host)
         });
         self.drain_self_play_scripts();
         self.check_projection(result);
@@ -598,7 +739,7 @@ impl StockBotScript {
         }
         let [x, y, z] = bot.position;
         let origin = [x, y + super::super::eye_height(bot.spawn.hero, false), z];
-        let forward = self.world.forward;
+        let forward = self.pose().forward;
         let mut projectiles = Vec::new();
         let mut projected = None;
         for report in shots {
@@ -607,11 +748,8 @@ impl StockBotScript {
                 continue;
             };
             let mut evaluate = |value: &Json| {
-                self.component.evaluate_shot_config(
-                    &shot,
-                    value,
-                    &mut super::super::RoomScriptWorld::stock_bot(&mut self.world),
-                )
+                let mut host = EcsScriptWorld::new(&mut self.ecs, self.subject);
+                self.component.evaluate_shot_config(&shot, value, &mut host)
             };
             let Some(pattern) =
                 projectile_pattern(&node.fields, forward, &shot, node.pos, &mut evaluate)
@@ -678,7 +816,7 @@ impl StockBotScript {
     pub(super) fn stop_script(&mut self, reason: impl std::fmt::Display) {
         eprintln!(
             "stock bot {:08X} script stopped: {reason}",
-            self.world.entity
+            self.subject_comp().entity
         );
         self.faulted = true;
     }

@@ -119,7 +119,7 @@ fn environment_volumes_settle_source_free_deaths_once_and_preserve_safe_lower_po
             let bots = fixture_bots();
             let target = bots[0].entity;
             let mut room = RoomSimulation::new(bots).unwrap();
-            room.combat_active = combat_active;
+            room.config_mut().combat_active = combat_active;
             room.set_environment(environment.clone());
             let spawn = OwnerBodySpawn {
                 controller: owner,
@@ -263,5 +263,11 @@ fn sombra_hack_health_pack_locks_enemy_and_speeds_respawn() {
     assert!(!room.hack_health_pack([40.0, 0.0, 40.0], 0, 100));
     // Within range (<= 15m) succeeds and locks pack for team 0 for 45s (2790 ticks).
     assert!(room.hack_health_pack([5.0, 0.0, 4.0], 0, 100));
-    assert_eq!(room.health_pack_states[0].hacked_by, Some((0, 100 + 2790)));
+    let pack0 = room
+        .world
+        .query::<&crate::game_combat::HealthPackComponent>()
+        .iter(&room.world)
+        .find(|p| p.index == 0)
+        .expect("health pack 0");
+    assert_eq!(pack0.hacked_by, Some((0, 100 + 2790)));
 }

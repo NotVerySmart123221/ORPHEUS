@@ -33,58 +33,60 @@ pub(super) struct RoomWorkshopState {
 
 impl RoomSimulation {
     pub fn set_workshop_heroes(&mut self, heroes: Arc<HeroCatalog>) {
-        self.workshop_state.heroes = Some(heroes);
+        self.services_mut().workshop_state.heroes = Some(heroes);
     }
 
     pub fn attach_workshop_program(&mut self, program: WorkshopProgram) {
-        self.workshop_state.vm = Some(WorkshopVm::new(program));
-        self.workshop_state.player_gravity_scales.clear();
-        self.workshop_state.player_speed_scales.clear();
-        self.workshop_state.messages.clear();
+        let ws = &mut self.services_mut().workshop_state;
+        ws.vm = Some(WorkshopVm::new(program));
+        ws.player_gravity_scales.clear();
+        ws.player_speed_scales.clear();
+        ws.messages.clear();
     }
 
     pub fn has_workshop_program(&self) -> bool {
-        self.workshop_state.vm.is_some()
+        self.services().workshop_state.vm.is_some()
     }
 
     #[cfg_attr(not(any(test, feature = "inspector")), allow(dead_code))]
     pub fn workshop_status(&self) -> Option<WorkshopStatus> {
-        self.workshop_state.vm.as_ref().map(WorkshopVm::status)
+        self.services()
+            .workshop_state
+            .vm
+            .as_ref()
+            .map(WorkshopVm::status)
     }
 
     #[cfg(all(test, feature = "lua-mods"))]
     pub fn workshop_messages(&self) -> &[String] {
-        &self.workshop_state.messages
+        &self.services().workshop_state.messages
     }
 
     #[cfg(all(test, feature = "lua-mods"))]
     pub fn workshop_vm(&self) -> Option<&WorkshopVm> {
-        self.workshop_state.vm.as_ref()
+        self.services().workshop_state.vm.as_ref()
     }
 
     fn resolve_workshop_player_ecs(&self, wire_or_owner: u32) -> Option<bevy_ecs::entity::Entity> {
-        self.players_by_wire
-            .get(&wire_or_owner)
-            .copied()
-            .or_else(|| {
-                self.players_by_wire.values().copied().find(|&ecs| {
-                    self.world
-                        .get::<PlayerBodyState>(ecs)
-                        .is_some_and(|p| p.owner == wire_or_owner)
-                })
+        let players = &self.actors_index().players_by_wire;
+        players.get(&wire_or_owner).copied().or_else(|| {
+            players.values().copied().find(|&ecs| {
+                self.world
+                    .get::<PlayerBodyState>(ecs)
+                    .is_some_and(|p| p.owner == wire_or_owner)
             })
+        })
     }
 
     fn build_workshop_snapshot(&self, tick: u32) -> WorkshopWorldSnapshot {
-        let mut players = Vec::with_capacity(self.players_by_wire.len());
-        for &ecs in self.players_by_wire.values() {
+        let players_by_wire = &self.actors_index().players_by_wire;
+        let heroes = self.services().workshop_state.heroes.as_deref();
+        let mut players = Vec::with_capacity(players_by_wire.len());
+        for &ecs in players_by_wire.values() {
             let Some(state) = self.world.get::<PlayerBodyState>(ecs) else {
                 continue;
             };
-            let hero_name = self
-                .workshop_state
-                .heroes
-                .as_deref()
+            let hero_name = heroes
                 .and_then(|cat| cat.get(state.hero))
                 .map(|h| h.name.clone())
                 .unwrap_or_else(|| format!("0x{:016X}", state.hero));
@@ -118,11 +120,11 @@ impl RoomSimulation {
 
     /// Execute Layer 2 OW1 Workshop `Ongoing` rules and pending `Wait` timers for this tick.
     pub fn step_workshop_tick(&mut self, tick: u32) {
-        if self.workshop_state.vm.is_none() {
+        if self.services().workshop_state.vm.is_none() {
             return;
         }
         let snapshot = self.build_workshop_snapshot(tick);
-        let effects = match self.workshop_state.vm.as_mut() {
+        let effects = match self.services_mut().workshop_state.vm.as_mut() {
             Some(vm) => vm.step_tick(&snapshot),
             None => return,
         };
@@ -137,12 +139,12 @@ impl RoomSimulation {
         damage: f64,
         tick: u32,
     ) {
-        if self.workshop_state.vm.is_none() {
+        if self.services().workshop_state.vm.is_none() {
             return;
         }
         let snapshot = self.build_workshop_snapshot(tick);
         let mut effects = Vec::new();
-        if let Some(vm) = self.workshop_state.vm.as_mut() {
+        if let Some(vm) = self.services_mut().workshop_state.vm.as_mut() {
             if let Some(att) = attacker {
                 effects.extend(vm.dispatch_event(
                     &snapshot,
@@ -198,13 +200,15 @@ impl RoomSimulation {
                 }
                 WorkshopEffect::SetGravityPercent { entity, percent } => {
                     let scale = (percent / 100.0).clamp(0.05, 5.0);
-                    self.workshop_state
+                    self.services_mut()
+                        .workshop_state
                         .player_gravity_scales
                         .insert(entity, scale);
                 }
                 WorkshopEffect::SetMoveSpeedPercent { entity, percent } => {
                     let scale = (percent / 100.0).clamp(0.1, 5.0);
-                    self.workshop_state
+                    self.services_mut()
+                        .workshop_state
                         .player_speed_scales
                         .insert(entity, scale);
                 }
@@ -247,7 +251,7 @@ impl RoomSimulation {
                             }
                         }
                         if let Some(update) = health_update {
-                            self.scripted_health.push(update);
+                            self.events_mut().scripted_health.push(update);
                         }
                     }
                 }
@@ -280,10 +284,11 @@ impl RoomSimulation {
                 }
                 WorkshopEffect::SmallMessage { text, .. }
                 | WorkshopEffect::BigMessage { text, .. } => {
-                    if self.workshop_state.messages.len() >= MAX_WORKSHOP_MESSAGES {
-                        self.workshop_state.messages.remove(0);
+                    let messages = &mut self.services_mut().workshop_state.messages;
+                    if messages.len() >= MAX_WORKSHOP_MESSAGES {
+                        messages.remove(0);
                     }
-                    self.workshop_state.messages.push(text);
+                    messages.push(text);
                 }
                 WorkshopEffect::Respawn { .. }
                 | WorkshopEffect::SetStatus { .. }

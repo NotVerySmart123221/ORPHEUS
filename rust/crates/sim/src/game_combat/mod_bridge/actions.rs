@@ -35,7 +35,7 @@ impl RoomSimulation {
                         if let Some(state) = self.player_body_mut(id) {
                             state.respawn_at = Some(now);
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<BotState>(ecs_entity) {
                             state.respawn_at = Some(now);
                         }
@@ -50,7 +50,7 @@ impl RoomSimulation {
                         continue;
                     }
                     let pool_id = 0x0d80_7700_0000_0000_u64 | u64::from(tick & 0xffff);
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             let state = state.into_inner();
                             if state.alive() {
@@ -62,7 +62,7 @@ impl RoomSimulation {
                                 let _ = kind;
                                 state.heal(amount);
                                 if let Some(component) = state.take_health_update() {
-                                    self.scripted_health.push(EntityUpdate {
+                                    self.events_mut().scripted_health.push(EntityUpdate {
                                         entity,
                                         operation: Some(Operation::Update(vec![component])),
                                         ..Default::default()
@@ -70,17 +70,22 @@ impl RoomSimulation {
                                 }
                             }
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(state) = self.world.get_mut::<BotState>(ecs_entity) {
                             let state = state.into_inner();
-                            if !state.bot.dead {
+                            let update = if !state.bot.dead {
                                 if kind.eq_ignore_ascii_case("shield") {
                                     let _ =
                                         state.vitals.add_temporary_shield(pool_id, amount, true);
                                 } else {
                                     state.vitals.heal(amount);
                                 }
-                                self.scripted_health.push(bot_health_update(state, false));
+                                Some(bot_health_update(state, false))
+                            } else {
+                                None
+                            };
+                            if let Some(update) = update {
+                                self.events_mut().scripted_health.push(update);
                             }
                         }
                     }
@@ -90,11 +95,11 @@ impl RoomSimulation {
                     if !change.valid() {
                         continue;
                     }
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             state.mover.queue_velocity_change(tick, change);
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<BotState>(ecs_entity) {
                             state.bot.queue_velocity_changes(vec![(tick, change)]);
                         }
@@ -104,7 +109,7 @@ impl RoomSimulation {
                     if !velocity.iter().all(|v| v.is_finite()) {
                         continue;
                     }
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             let cur = state.mover.pose().velocity;
                             let delta = [
@@ -117,7 +122,7 @@ impl RoomSimulation {
                                 state.mover.queue_velocity_change(tick, change);
                             }
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<BotState>(ecs_entity) {
                             state.bot.set_mod_velocity(velocity, tick);
                         }
@@ -127,13 +132,13 @@ impl RoomSimulation {
                     let Some(reloc) = Relocation::new(position) else {
                         continue;
                     };
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             state
                                 .mover
                                 .force_scripted_motion(tick, ScriptedMotion::Teleport(reloc));
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<BotState>(ecs_entity) {
                             state.bot.position = position;
                         }
@@ -143,14 +148,14 @@ impl RoomSimulation {
                     if !yaw.is_finite() || !pitch.is_finite() {
                         continue;
                     }
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             let y = ((yaw.rem_euclid(360.0) * 65536.0 / 360.0).round() as i32)
                                 as i16 as i32;
                             let p = (pitch.clamp(-89.0, 89.0) * 65536.0 / 360.0).round() as i32;
                             state.mover.set_mod_facing(y, p);
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<BotState>(ecs_entity) {
                             state.bot.set_mod_facing(yaw, pitch, tick);
                         }
@@ -158,13 +163,17 @@ impl RoomSimulation {
                 }
                 ModAction::SetSpeedScale { entity, scale } => {
                     if scale.is_finite() && scale > 0.0 {
-                        self.mod_state.player_speed_overrides.insert(entity, scale);
+                        self.services_mut()
+                            .mod_state
+                            .player_speed_overrides
+                            .insert(entity, scale);
                         self.sync_player_mod_state();
                     }
                 }
                 ModAction::SetGravityScale { entity, scale } => {
                     if scale.is_finite() && scale > 0.0 {
-                        self.mod_state
+                        self.services_mut()
+                            .mod_state
                             .player_gravity_overrides
                             .insert(entity, scale);
                         self.sync_player_mod_state();
@@ -172,24 +181,31 @@ impl RoomSimulation {
                 }
                 ModAction::SetDamageScale { entity, scale } => {
                     if scale.is_finite() && scale >= 0.0 {
-                        self.mod_state.actor_damage_scales.insert(entity, scale);
+                        self.services_mut()
+                            .mod_state
+                            .actor_damage_scales
+                            .insert(entity, scale);
                     }
                 }
                 ModAction::SetDamageTakenScale { entity, scale } => {
                     if scale.is_finite() && scale >= 0.0 {
-                        self.mod_state
+                        self.services_mut()
+                            .mod_state
                             .actor_damage_taken_scales
                             .insert(entity, scale);
                     }
                 }
                 ModAction::SetHealingScale { entity, scale } => {
                     if scale.is_finite() && scale >= 0.0 {
-                        self.mod_state.actor_healing_scales.insert(entity, scale);
+                        self.services_mut()
+                            .mod_state
+                            .actor_healing_scales
+                            .insert(entity, scale);
                     }
                 }
                 ModAction::PlayEmote { entity, slot } => {
                     let guid = EMOTE_WHEEL_ACTIONS[usize::from(slot.min(3))];
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         let triggered = self
                             .world
                             .get_mut::<PlayerBodyState>(ecs_entity)
@@ -206,7 +222,7 @@ impl RoomSimulation {
                             if let Some(snap) = self.snapshot_player_for_mod(entity) {
                                 let (ctx, world_view) =
                                     self.build_mod_context_and_world(tick, now, Some(entity));
-                                let gen_id = self.mod_state.last_generation;
+                                let gen_id = self.services().mod_state.last_generation;
                                 let outcome = self.with_room_script(|script, _| {
                                     script.on_emote_with_world(&ctx, &snap, slot, &world_view)
                                 });
@@ -218,10 +234,10 @@ impl RoomSimulation {
                                 }
                             }
                         }
-                    } else if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(state) = self.world.get::<BotState>(ecs_entity) {
                             let base_y = state.bot.position[1];
-                            self.mod_state.bot_ai_modes.insert(
+                            self.services_mut().mod_state.bot_ai_modes.insert(
                                 entity,
                                 BotModAi::Dance {
                                     base_y,
@@ -256,6 +272,7 @@ impl RoomSimulation {
                     };
                     let source_id = source.identity();
                     let listeners: Vec<(u32, BodyId)> = self
+                        .actors_index()
                         .players_by_wire
                         .values()
                         .filter_map(|&e| self.world.get::<PlayerBodyState>(e))
@@ -263,7 +280,7 @@ impl RoomSimulation {
                         .map(|p| (p.owner, p.id))
                         .collect();
                     for (owner, listener) in listeners {
-                        self.player_cues.push(PlayerRoomCue {
+                        self.events_mut().player_cues.push(PlayerRoomCue {
                             owner,
                             listener,
                             source: source_id,
@@ -279,6 +296,7 @@ impl RoomSimulation {
                 }
                 ModAction::SetHero { entity, hero } => {
                     let hero_guid = self
+                        .services()
                         .mod_state
                         .heroes
                         .as_deref()
@@ -286,12 +304,17 @@ impl RoomSimulation {
                         .map(|h| h.guid)
                         .or_else(|| orpheus_core::parse_guid(&hero));
                     if let (Some(hero_guid), Some(&ecs_entity)) =
-                        (hero_guid, self.players_by_wire.get(&entity))
+                        (hero_guid, self.actors_index().players_by_wire.get(&entity))
                     {
-                        if let Some(state) = self.world.get::<PlayerBodyState>(ecs_entity) {
-                            self.mod_state
+                        if let Some(owner) = self
+                            .world
+                            .get::<PlayerBodyState>(ecs_entity)
+                            .map(|state| state.owner)
+                        {
+                            self.services_mut()
+                                .mod_state
                                 .pending_hero_switches
-                                .insert(state.owner, hero_guid);
+                                .insert(owner, hero_guid);
                         }
                     }
                 }
@@ -306,40 +329,49 @@ impl RoomSimulation {
                         "stun" | "stunned" => self.apply_actor_stun(entity, tick, ticks),
                         "sleep" | "asleep" => {
                             self.apply_actor_stun(entity, tick, ticks);
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.sleep_until =
-                                Some(entry.sleep_until.map_or(until, |cur| cur.max(until)));
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.sleep_until =
+                                    Some(entry.sleep_until.map_or(until, |cur| cur.max(until)));
+                            }
                         }
                         "freeze" | "frozen" => {
                             self.apply_actor_stun(entity, tick, ticks);
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.chill_stacks = 100;
-                            entry.chill_last_tick = tick;
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.chill_stacks = 100;
+                                entry.chill_last_tick = tick;
+                            }
                         }
                         "anti_heal" | "antiheal" => {
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.anti_heal_until =
-                                Some(entry.anti_heal_until.map_or(until, |cur| cur.max(until)));
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.anti_heal_until =
+                                    Some(entry.anti_heal_until.map_or(until, |cur| cur.max(until)));
+                            }
                         }
                         "heal_boost" | "healboost" => {
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.heal_boost_until =
-                                Some(entry.heal_boost_until.map_or(until, |cur| cur.max(until)));
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.heal_boost_until = Some(
+                                    entry.heal_boost_until.map_or(until, |cur| cur.max(until)),
+                                );
+                            }
                         }
                         "hack" | "hacked" => {
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.hacked_until =
-                                Some(entry.hacked_until.map_or(until, |cur| cur.max(until)));
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.hacked_until =
+                                    Some(entry.hacked_until.map_or(until, |cur| cur.max(until)));
+                            }
                         }
                         "invulnerable" | "invuln" => {
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.invulnerable_until =
-                                Some(entry.invulnerable_until.map_or(until, |cur| cur.max(until)));
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.invulnerable_until = Some(
+                                    entry.invulnerable_until.map_or(until, |cur| cur.max(until)),
+                                );
+                            }
                         }
                         "cc_immune" | "fortify" => {
-                            let entry = self.actor_statuses.entry(entity).or_default();
-                            entry.cc_immune_until =
-                                Some(entry.cc_immune_until.map_or(until, |cur| cur.max(until)));
+                            if let Some(mut entry) = self.actor_status_mut(entity) {
+                                entry.cc_immune_until =
+                                    Some(entry.cc_immune_until.map_or(until, |cur| cur.max(until)));
+                            }
                         }
                         _ => {}
                     }
@@ -347,35 +379,41 @@ impl RoomSimulation {
                 ModAction::ClearStatus { entity, status } => {
                     let name = status.to_ascii_lowercase();
                     if name == "all" {
-                        self.actor_statuses.remove(&entity);
+                        self.remove_actor_status(entity);
                         self.clear_actor_stun_controls(entity);
-                    } else if let Some(entry) = self.actor_statuses.get_mut(&entity) {
-                        match name.as_str() {
-                            "stun" | "stunned" => {
-                                entry.stunned_until = None;
-                                self.clear_actor_stun_controls(entity);
+                    } else {
+                        let mut clear_stun = false;
+                        if let Some(mut entry) = self.actor_status_mut(entity) {
+                            match name.as_str() {
+                                "stun" | "stunned" => {
+                                    entry.stunned_until = None;
+                                    clear_stun = true;
+                                }
+                                "sleep" | "asleep" => {
+                                    entry.sleep_until = None;
+                                    entry.stunned_until = None;
+                                    clear_stun = true;
+                                }
+                                "freeze" | "frozen" => {
+                                    entry.chill_stacks = 0;
+                                    entry.stunned_until = None;
+                                    clear_stun = true;
+                                }
+                                "anti_heal" | "antiheal" => entry.anti_heal_until = None,
+                                "heal_boost" | "healboost" => entry.heal_boost_until = None,
+                                "hack" | "hacked" => entry.hacked_until = None,
+                                "invulnerable" | "invuln" => entry.invulnerable_until = None,
+                                "cc_immune" | "fortify" => entry.cc_immune_until = None,
+                                _ => {}
                             }
-                            "sleep" | "asleep" => {
-                                entry.sleep_until = None;
-                                entry.stunned_until = None;
-                                self.clear_actor_stun_controls(entity);
-                            }
-                            "freeze" | "frozen" => {
-                                entry.chill_stacks = 0;
-                                entry.stunned_until = None;
-                                self.clear_actor_stun_controls(entity);
-                            }
-                            "anti_heal" | "antiheal" => entry.anti_heal_until = None,
-                            "heal_boost" | "healboost" => entry.heal_boost_until = None,
-                            "hack" | "hacked" => entry.hacked_until = None,
-                            "invulnerable" | "invuln" => entry.invulnerable_until = None,
-                            "cc_immune" | "fortify" => entry.cc_immune_until = None,
-                            _ => {}
+                        }
+                        if clear_stun {
+                            self.clear_actor_stun_controls(entity);
                         }
                     }
                 }
                 ModAction::SetUltCharge { entity, percent } => {
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             if let Some(rt) = state.runtime.as_deref_mut() {
                                 let _ = rt.set_ult_charge_percent(percent);
@@ -384,7 +422,7 @@ impl RoomSimulation {
                     }
                 }
                 ModAction::AddUltCharge { entity, amount } => {
-                    if let Some(&ecs_entity) = self.players_by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                             if let Some(rt) = state.runtime.as_deref_mut() {
                                 let _ = rt.add_ult_charge_points(amount);
@@ -411,15 +449,24 @@ impl RoomSimulation {
                             let resolved_guid = match skin {
                                 ModSkinTarget::Guid(g) => g,
                                 ModSkinTarget::Name(ref name) => self
+                                    .config()
                                     .skin_resolver
                                     .resolve_for_hero_guid(name, hero_guid)
                                     .or_else(|| orpheus_core::parse_guid(name))
                                     .unwrap_or(0),
                             };
-                            let entry = self.mod_state.skin_overrides.entry(owner).or_default();
-                            entry.skin_guid = Some(resolved_guid);
-                            let snapshot = *entry;
-                            self.mod_state
+                            let snapshot = {
+                                let entry = self
+                                    .services_mut()
+                                    .mod_state
+                                    .skin_overrides
+                                    .entry(owner)
+                                    .or_default();
+                                entry.skin_guid = Some(resolved_guid);
+                                *entry
+                            };
+                            self.services_mut()
+                                .mod_state
                                 .pending_skin_updates
                                 .insert(owner, Some(snapshot));
                         }
@@ -432,10 +479,18 @@ impl RoomSimulation {
                             .get::<PlayerBodyState>(ecs_entity)
                             .map(|s| s.owner)
                         {
-                            let entry = self.mod_state.skin_overrides.entry(owner).or_default();
-                            entry.golden = Some(golden);
-                            let snapshot = *entry;
-                            self.mod_state
+                            let snapshot = {
+                                let entry = self
+                                    .services_mut()
+                                    .mod_state
+                                    .skin_overrides
+                                    .entry(owner)
+                                    .or_default();
+                                entry.golden = Some(golden);
+                                *entry
+                            };
+                            self.services_mut()
+                                .mod_state
                                 .pending_skin_updates
                                 .insert(owner, Some(snapshot));
                         }
@@ -448,8 +503,11 @@ impl RoomSimulation {
                             .get::<PlayerBodyState>(ecs_entity)
                             .map(|s| s.owner)
                         {
-                            self.mod_state.skin_overrides.remove(&owner);
-                            self.mod_state.pending_skin_updates.insert(owner, None);
+                            self.services_mut().mod_state.skin_overrides.remove(&owner);
+                            self.services_mut()
+                                .mod_state
+                                .pending_skin_updates
+                                .insert(owner, None);
                         }
                     }
                 }
@@ -501,17 +559,20 @@ impl RoomSimulation {
                     self.despawn_mod_bot(entity);
                 }
                 ModAction::SetBotAi { entity, mode } => {
-                    if let Some(&ecs_entity) = self.by_wire.get(&entity) {
+                    if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         let base_y = self
                             .world
                             .get::<BotState>(ecs_entity)
                             .map_or(0.0, |s| s.bot.position[1]);
                         match mode.to_ascii_lowercase().as_str() {
                             "idle" => {
-                                self.mod_state.bot_ai_modes.insert(entity, BotModAi::Idle);
+                                self.services_mut()
+                                    .mod_state
+                                    .bot_ai_modes
+                                    .insert(entity, BotModAi::Idle);
                             }
                             "dance" | "emote" => {
-                                self.mod_state.bot_ai_modes.insert(
+                                self.services_mut().mod_state.bot_ai_modes.insert(
                                     entity,
                                     BotModAi::Dance {
                                         base_y,
@@ -520,10 +581,13 @@ impl RoomSimulation {
                                 );
                             }
                             "follow" => {
-                                self.mod_state.bot_ai_modes.insert(entity, BotModAi::Follow);
+                                self.services_mut()
+                                    .mod_state
+                                    .bot_ai_modes
+                                    .insert(entity, BotModAi::Follow);
                             }
                             _ => {
-                                self.mod_state.bot_ai_modes.remove(&entity);
+                                self.services_mut().mod_state.bot_ai_modes.remove(&entity);
                             }
                         }
                     }
@@ -537,7 +601,7 @@ impl RoomSimulation {
                     radius,
                     gravity,
                 } => {
-                    if self.mod_state.custom_projectiles.len() < MAX_CUSTOM_PROJECTILES {
+                    if self.services().mod_state.custom_projectiles.len() < MAX_CUSTOM_PROJECTILES {
                         let len = (direction[0] * direction[0]
                             + direction[1] * direction[1]
                             + direction[2] * direction[2])
@@ -548,21 +612,24 @@ impl RoomSimulation {
                                 direction[1] / len * speed,
                                 direction[2] / len * speed,
                             ];
-                            self.mod_state.custom_projectiles.push(CustomProjectile {
-                                source,
-                                position: origin,
-                                velocity,
-                                damage,
-                                radius,
-                                gravity,
-                                ttl_ticks: 300, // 5 seconds max flight
-                            });
+                            self.services_mut().mod_state.custom_projectiles.push(
+                                CustomProjectile {
+                                    source,
+                                    position: origin,
+                                    velocity,
+                                    damage,
+                                    radius,
+                                    gravity,
+                                    ttl_ticks: 300, // 5 seconds max flight
+                                },
+                            );
                         }
                     }
                 }
                 ModAction::SetTimeScale { scale } => {
                     if scale.is_finite() && scale > 0.0 {
-                        self.mod_state.active_rules.time_scale = scale.clamp(0.1, 3.0);
+                        self.services_mut().mod_state.active_rules.time_scale =
+                            scale.clamp(0.1, 3.0);
                         self.sync_player_mod_state();
                     }
                 }
@@ -582,33 +649,34 @@ impl RoomSimulation {
                     }
                     match key.as_str() {
                         "damage_scale" if value >= 0.0 => {
-                            self.mod_state.active_rules.damage_scale = value;
+                            self.services_mut().mod_state.active_rules.damage_scale = value;
                         }
                         "healing_scale" if value >= 0.0 => {
-                            self.mod_state.active_rules.healing_scale = value;
+                            self.services_mut().mod_state.active_rules.healing_scale = value;
                         }
                         "gravity_scale" if value > 0.0 => {
-                            self.mod_state.active_rules.gravity_scale = value;
+                            self.services_mut().mod_state.active_rules.gravity_scale = value;
                             self.sync_player_mod_state();
                         }
                         "speed_scale" if value > 0.0 => {
-                            self.mod_state.active_rules.speed_scale = value;
+                            self.services_mut().mod_state.active_rules.speed_scale = value;
                             self.sync_player_mod_state();
                         }
                         "ult_charge_scale" if value >= 0.0 => {
-                            self.mod_state.active_rules.ult_charge_scale = value;
+                            self.services_mut().mod_state.active_rules.ult_charge_scale = value;
                             self.sync_player_mod_state();
                         }
                         "cooldown_scale" if value > 0.0 => {
-                            self.mod_state.active_rules.cooldown_scale = value;
+                            self.services_mut().mod_state.active_rules.cooldown_scale = value;
                             self.sync_player_mod_state();
                         }
                         "time_scale" if value > 0.0 => {
-                            self.mod_state.active_rules.time_scale = value.clamp(0.1, 3.0);
+                            self.services_mut().mod_state.active_rules.time_scale =
+                                value.clamp(0.1, 3.0);
                             self.sync_player_mod_state();
                         }
                         "friendly_fire" => {
-                            self.mod_state.active_rules.friendly_fire = value != 0.0;
+                            self.services_mut().mod_state.active_rules.friendly_fire = value != 0.0;
                         }
                         _ => {}
                     }
@@ -617,21 +685,32 @@ impl RoomSimulation {
                 | ModAction::SendChat { text, .. }
                 | ModAction::Announce { text } => {
                     eprintln!("[mod] {text}");
-                    if self.mod_state.broadcast_log.len() >= MAX_BROADCAST_LOG {
-                        self.mod_state.broadcast_log.remove(0);
+                    if self.services().mod_state.broadcast_log.len() >= MAX_BROADCAST_LOG {
+                        self.services_mut().mod_state.broadcast_log.remove(0);
                     }
-                    self.mod_state.broadcast_log.push(text.clone());
-                    if self.mod_state.pending_chat_replies.len() >= MAX_PENDING_CHAT_REPLIES {
-                        self.mod_state.pending_chat_replies.pop_front();
+                    self.services_mut()
+                        .mod_state
+                        .broadcast_log
+                        .push(text.clone());
+                    if self.services().mod_state.pending_chat_replies.len()
+                        >= MAX_PENDING_CHAT_REPLIES
+                    {
+                        self.services_mut()
+                            .mod_state
+                            .pending_chat_replies
+                            .pop_front();
                     }
-                    self.mod_state.pending_chat_replies.push_back(text);
+                    self.services_mut()
+                        .mod_state
+                        .pending_chat_replies
+                        .push_back(text);
                 }
             }
         }
     }
 
     pub(super) fn trigger_player_wheel_action(&mut self, wire: u32, action_guid: u64) {
-        if let Some(&ecs_entity) = self.players_by_wire.get(&wire) {
+        if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&wire) {
             if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
                 if state.alive() {
                     if let Some(rt) = state.runtime.as_deref_mut() {
@@ -661,10 +740,11 @@ impl RoomSimulation {
         name: Option<String>,
         tick: u32,
     ) {
-        if self.mod_state.spawned_mod_bots.len() >= MAX_MOD_SPAWNED_BOTS {
+        if self.services_mut().mod_state.spawned_mod_bots.len() >= MAX_MOD_SPAWNED_BOTS {
             return;
         }
         let resolved = self
+            .services()
             .mod_state
             .heroes
             .as_deref()
@@ -676,6 +756,7 @@ impl RoomSimulation {
                 // Fallback to the first seated bot's template in this room so even rooms without
                 // HeroCatalog can spawn bots cleanly without hardcoding any GUID.
                 let Some(template) = self
+                    .actors_index()
                     .by_wire
                     .values()
                     .find_map(|&e| self.world.get::<BotState>(e))
@@ -686,11 +767,13 @@ impl RoomSimulation {
                 template
             }
         };
-        let wire = self.next_bot;
-        if !(BOT_ENTITY..0xd000_0000).contains(&wire) || self.by_wire.contains_key(&wire) {
+        let wire = self.actors_index().next_bot;
+        if !(BOT_ENTITY..0xd000_0000).contains(&wire)
+            || self.actors_index().by_wire.contains_key(&wire)
+        {
             return;
         }
-        self.next_bot = wire.saturating_add(1);
+        self.actors_index_mut().next_bot = wire.saturating_add(1);
         let display_name = name.unwrap_or(default_name);
         let health = 200.0;
         let bot = Bot::mod_spawned(
@@ -717,32 +800,35 @@ impl RoomSimulation {
                 base_target_tags: Default::default(),
             };
             let entity = self.world.spawn(state).id();
-            self.by_wire.insert(wire, entity);
-            self.created.push(update);
-            self.mod_state.spawned_mod_bots.push(wire);
+            self.actors_index_mut().by_wire.insert(wire, entity);
+            self.events_mut().created.push(update);
+            self.services_mut().mod_state.spawned_mod_bots.push(wire);
         }
     }
 
     pub(super) fn despawn_mod_bot(&mut self, wire: u32) {
-        if let Some(ecs_entity) = self.by_wire.shift_remove(&wire) {
+        if let Some(ecs_entity) = self.actors_index_mut().by_wire.shift_remove(&wire) {
             self.world.despawn(ecs_entity);
-            self.actor_statuses.remove(&wire);
-            self.mod_state.bot_ai_modes.remove(&wire);
-            self.mod_state.spawned_mod_bots.retain(|&w| w != wire);
-            Arc::make_mut(&mut self.retired_entity_ids).insert(wire);
-            self.retired_enemies.push(wire);
+            self.remove_actor_status(wire);
+            self.services_mut().mod_state.bot_ai_modes.remove(&wire);
+            self.services_mut()
+                .mod_state
+                .spawned_mod_bots
+                .retain(|&w| w != wire);
+            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
+            self.events_mut().retired_enemies.push(wire);
         }
     }
 
     pub(super) fn actor_current_health(&self, wire: u32) -> Option<f64> {
-        if let Some(&entity) = self.players_by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
             return self
                 .world
                 .get::<PlayerBodyState>(entity)
                 .and_then(|state| state.vitals())
                 .map(crate::vitals::Vitals::total);
         }
-        if let Some(&entity) = self.by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
             return self
                 .world
                 .get::<BotState>(entity)
@@ -752,14 +838,14 @@ impl RoomSimulation {
     }
 
     pub(super) fn apply_mod_heal(&mut self, wire: u32, amount: f64) {
-        if let Some(&entity) = self.players_by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
             if let Some(state) = self.world.get_mut::<PlayerBodyState>(entity) {
                 let state = state.into_inner();
                 if state.alive() && state.vitals().is_some() {
                     let healed = state.heal(amount);
                     if healed > 0.0 {
                         if let Some(component) = state.take_health_update() {
-                            self.scripted_health.push(EntityUpdate {
+                            self.events_mut().scripted_health.push(EntityUpdate {
                                 entity: wire,
                                 operation: Some(Operation::Update(vec![component])),
                                 ..Default::default()
@@ -770,18 +856,24 @@ impl RoomSimulation {
             }
             return;
         }
-        if let Some(&entity) = self.by_wire.get(&wire) {
-            if let Some(state) = self.world.get_mut::<BotState>(entity) {
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
+            let update = self.world.get_mut::<BotState>(entity).and_then(|state| {
                 let state = state.into_inner();
-                if !state.bot.dead {
-                    let healed = state.vitals.heal(amount);
-                    if healed > 0.0 {
-                        if let Some(script) = &mut state.stock_script {
-                            script.on_heal(wire, state.vitals.total(), healed);
-                        }
-                        self.scripted_health.push(bot_health_update(state, false));
-                    }
+                if state.bot.dead {
+                    return None;
                 }
+                let healed = state.vitals.heal(amount);
+                if healed > 0.0 {
+                    if let Some(script) = &mut state.stock_script {
+                        script.on_heal(wire, state.vitals.total(), healed);
+                    }
+                    Some(bot_health_update(state, false))
+                } else {
+                    None
+                }
+            });
+            if let Some(update) = update {
+                self.events_mut().scripted_health.push(update);
             }
         }
     }
@@ -804,13 +896,13 @@ impl RoomSimulation {
             if let Some((owner, outcome, health)) =
                 self.damage_player_body_by_wire(id, amount, death, None)
             {
-                self.scripted_health.extend(health);
+                self.events_mut().scripted_health.extend(health);
                 if outcome.dealt > 0.0 || outcome.killed {
                     self.record_actor_hurt_voice(wire, false, source, false, outcome.killed, tick);
                 }
                 if outcome.killed {
-                    self.actor_statuses.remove(&wire);
-                    self.player_deaths.push(PlayerDeath {
+                    self.remove_actor_status(wire);
+                    self.events_mut().player_deaths.push(PlayerDeath {
                         owner,
                         body: id,
                         source,
@@ -822,7 +914,7 @@ impl RoomSimulation {
             }
             return;
         }
-        if let Some(&entity) = self.by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
             let result = self.world.get_mut::<BotState>(entity).and_then(|state| {
                 let state = state.into_inner();
                 let team = state.bot.spawn.team;
@@ -834,7 +926,7 @@ impl RoomSimulation {
                 Some((team, dmg, update))
             });
             if let Some((victim_team, dmg, update)) = result {
-                self.scripted_health.push(update);
+                self.events_mut().scripted_health.push(update);
                 if dmg.dealt > 0.0 || dmg.killed {
                     self.record_actor_hurt_voice(wire, true, source, false, dmg.killed, tick);
                 }

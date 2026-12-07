@@ -27,25 +27,13 @@ fn junkenstein_participant_queries_use_live_room_bodies_and_reject_unknown_filte
         position: [0.0; 3],
         graph: 0x0ca7,
     };
-    let graphs =
-        GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#).unwrap();
-    let anchors = SpawnAnchors::default();
+    let graphs = Arc::new(
+        GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#).unwrap(),
+    );
+    let anchors = Arc::new(SpawnAnchors::default());
     let gate_variables = Variables::new();
     let mut result_action = None;
     let mut screens_complete = false;
-    let world = crate::game_combat::RoomScriptWorld::encounter(EncounterWorld {
-        graphs: &graphs,
-        mode: crate::game_content::JUNKENSTEIN_REVENGE,
-        gate: &gate,
-        anchors: &anchors,
-        gate_variables: &gate_variables,
-        bodies: &mut bodies,
-        creator: None,
-        result_action: &mut result_action,
-        screens_complete: &mut screens_complete,
-        team: 0,
-        difficulty: 0,
-    });
     let site = Site {
         entity: GAME_MODE_ENTITY,
         instance: 1,
@@ -54,23 +42,37 @@ fn junkenstein_participant_queries_use_live_room_bodies_and_reject_unknown_filte
     };
     let filter =
         json!({"$":"STUConfigVarFilter","m_84065FD1":1,"m_1E14CCA8":0x1000000,"m_4EA686DB":0x10});
-    assert_eq!(
-        world.participant_targets(site, &filter),
-        Some(vec![BOT_ENTITY, BOT_ENTITY + 3])
+    bodies.with_encounter_script_world(
+        graphs,
+        crate::game_content::JUNKENSTEIN_REVENGE,
+        gate,
+        anchors,
+        gate_variables,
+        0,
+        0,
+        None,
+        &mut result_action,
+        &mut screens_complete,
+        |world| {
+            assert_eq!(
+                world.participant_targets(site, &filter),
+                Some(vec![BOT_ENTITY, BOT_ENTITY + 3])
+            );
+            let mut unsupported = filter.clone();
+            unsupported["m_condition"] = json!(true);
+            assert_eq!(world.participant_targets(site, &unsupported), None);
+            let mut unsupported = filter.clone();
+            unsupported["m_1E14CCA8"] = json!(0x800000);
+            assert_eq!(world.participant_targets(site, &unsupported), None);
+            assert_eq!(
+                world.participant_targets(Site { entity: 0, ..site }, &filter),
+                None
+            );
+            let mut unsupported = filter.clone();
+            unsupported["m_B486603E"] = json!(0);
+            assert_eq!(world.participant_targets(site, &unsupported), None);
+        },
     );
-    let mut unsupported = filter.clone();
-    unsupported["m_condition"] = json!(true);
-    assert_eq!(world.participant_targets(site, &unsupported), None);
-    let mut unsupported = filter.clone();
-    unsupported["m_1E14CCA8"] = json!(0x800000);
-    assert_eq!(world.participant_targets(site, &unsupported), None);
-    assert_eq!(
-        world.participant_targets(Site { entity: 0, ..site }, &filter),
-        None
-    );
-    let mut unsupported = filter.clone();
-    unsupported["m_B486603E"] = json!(0);
-    assert_eq!(world.participant_targets(site, &unsupported), None);
 }
 
 #[test]

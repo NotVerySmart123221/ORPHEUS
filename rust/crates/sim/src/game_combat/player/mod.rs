@@ -403,7 +403,8 @@ impl RoomSimulation {
     }
 
     pub fn next_player_generation(&self, owner: u32, floor: u64) -> io::Result<u64> {
-        self.player_generations
+        self.actors_index()
+            .player_generations
             .get(&owner)
             .copied()
             .unwrap_or(0)
@@ -413,7 +414,7 @@ impl RoomSimulation {
     }
 
     pub fn set_protected_hero(&mut self, protected: Option<u64>) {
-        self.protected_hero = protected;
+        self.config_mut().protected_hero = protected;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -444,7 +445,12 @@ impl RoomSimulation {
         if id.generation == 0 {
             return Err(invalid("player body generation must be positive"));
         }
-        let spawned_current = self.player_generations.get(&owner).copied().unwrap_or(0);
+        let spawned_current = self
+            .actors_index()
+            .player_generations
+            .get(&owner)
+            .copied()
+            .unwrap_or(0);
         if id.generation <= spawned_current {
             return Err(invalid(format!(
                 "stale player body generation {} for owner {:08X} (current {})",
@@ -452,6 +458,7 @@ impl RoomSimulation {
             )));
         }
         let wire_current = self
+            .actors_index()
             .latest_wire_generations
             .get(&id.entity)
             .copied()
@@ -462,7 +469,7 @@ impl RoomSimulation {
                 id.generation, id.entity, wire_current
             )));
         }
-        if let Some(&entity) = self.players_by_wire.get(&id.entity) {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&id.entity) {
             if let Some(existing) = self.world.get::<PlayerBodyState>(entity) {
                 if existing.owner != owner {
                     return Err(invalid(format!(
@@ -472,12 +479,19 @@ impl RoomSimulation {
                 }
             }
         }
-        if let Some(previous) = self.players_by_owner.shift_remove(&owner) {
+        if let Some(previous) = self
+            .actors_index_mut()
+            .players_by_owner
+            .shift_remove(&owner)
+        {
             let transfer_to = transfer_pets.then_some(id.entity);
             self.despawn_player_handle_inner(previous, transfer_to);
         }
-        self.player_generations.insert(owner, id.generation);
-        self.latest_wire_generations
+        self.actors_index_mut()
+            .player_generations
+            .insert(owner, id.generation);
+        self.actors_index_mut()
+            .latest_wire_generations
             .insert(id.entity, id.generation);
         state.mover.set_authored_facing(None);
         if let Some(runtime) = state.runtime.as_mut() {
@@ -486,7 +500,7 @@ impl RoomSimulation {
             }
             state.mover.set_authored_facing(runtime.authored_facing());
         }
-        if let Some(name) = self.player_names.get(&owner) {
+        if let Some(name) = self.actors_index().player_names.get(&owner) {
             state.name = name.clone();
         }
         // Keep the template for peers that start observing after this event.
@@ -498,12 +512,19 @@ impl RoomSimulation {
         let spawn_name = state.name.clone();
         let entity = self.world.spawn(state).id();
         let handle = PlayerBodyHandle { entity, id };
-        self.players_by_wire.insert(id.entity, entity);
-        self.entity_registry
-            .register(id.entity, entity, crate::sim_ecs::CombatActorKind::Player);
-        self.players_by_owner.insert(owner, handle);
-        self.player_targets_active = true;
-        self.scoreboard.register_player(
+        self.actors_index_mut()
+            .players_by_wire
+            .insert(id.entity, entity);
+        self.actors_index_mut().entity_registry.register(
+            id.entity,
+            entity,
+            crate::sim_ecs::CombatActorKind::Player,
+        );
+        self.actors_index_mut()
+            .players_by_owner
+            .insert(owner, handle);
+        self.config_mut().player_targets_active = true;
+        self.services_mut().scoreboard.register_player(
             owner,
             spawn_team,
             spawn_hero,
@@ -511,11 +532,13 @@ impl RoomSimulation {
             f64::from(spawn_frame) * crate::game_clock::TICK_PERIOD.as_secs_f64(),
         );
         if let Some(update) = observer_create {
-            self.player_events.push(PlayerBodyEvent::Created {
-                owner,
-                id,
-                update: Box::new(update),
-            });
+            self.events_mut()
+                .player_events
+                .push(PlayerBodyEvent::Created {
+                    owner,
+                    id,
+                    update: Box::new(update),
+                });
         }
         if spawn_voice != PlayerSpawnVoice::None {
             self.queue_hero_lifecycle_voice(
@@ -553,6 +576,7 @@ impl RoomSimulation {
             PlayerSpawnVoice::Respawn => crate::actor_voice::STIMULUS_RESPAWN,
         };
         let Some(catalog) = self
+            .spatial()
             .spatial_queries
             .as_ref()
             .and_then(|queries| queries.actor_voice.as_deref())
@@ -560,6 +584,7 @@ impl RoomSimulation {
             return;
         };
         let ally_heroes: Vec<u64> = self
+            .actors_index()
             .players_by_wire
             .values()
             .filter_map(|&entity| self.world.get::<PlayerBodyState>(entity))
@@ -567,7 +592,7 @@ impl RoomSimulation {
             .map(|player| player.hero)
             .collect();
         let ctx = crate::actor_voice::VoiceContext {
-            map: self.map_guid,
+            map: self.config().map_guid,
             target_hero: None,
             ally_heroes: &ally_heroes,
         };
@@ -589,17 +614,24 @@ impl RoomSimulation {
             wire: speaker_id.entity,
             generation: speaker_entity.to_bits(),
         };
-        for (&listener_wire, &player_entity) in &self.players_by_wire {
-            let Some(player) = self
+        let listeners: Vec<(u32, bevy_ecs::entity::Entity)> = self
+            .actors_index()
+            .players_by_wire
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (listener_wire, player_entity) in listeners {
+            let Some((owner, listener)) = self
                 .world
                 .get::<PlayerBodyState>(player_entity)
                 .filter(|player| player.id.entity == listener_wire && player.alive())
+                .map(|player| (player.owner, player.id))
             else {
                 continue;
             };
-            self.player_cues.push(super::PlayerRoomCue {
-                owner: player.owner,
-                listener: player.id,
+            self.events_mut().player_cues.push(super::PlayerRoomCue {
+                owner,
+                listener,
                 source,
                 notice: CombatNotice::Voice {
                     anchor: speaker_id.entity,
@@ -616,8 +648,11 @@ impl RoomSimulation {
         if !cfg!(debug_assertions) {
             return;
         }
-        debug_assert_eq!(self.players_by_owner.len(), self.players_by_wire.len());
-        for (&owner, &handle) in &self.players_by_owner {
+        debug_assert_eq!(
+            self.actors_index().players_by_owner.len(),
+            self.actors_index().players_by_wire.len()
+        );
+        for (&owner, &handle) in &self.actors_index().players_by_owner {
             let state = self
                 .world
                 .get::<PlayerBodyState>(handle.entity)
@@ -625,7 +660,10 @@ impl RoomSimulation {
             debug_assert_eq!(state.owner, owner);
             debug_assert_eq!(state.id, handle.id);
             debug_assert_eq!(
-                self.players_by_wire.get(&handle.id.entity).copied(),
+                self.actors_index()
+                    .players_by_wire
+                    .get(&handle.id.entity)
+                    .copied(),
                 Some(handle.entity)
             );
         }
@@ -649,56 +687,75 @@ impl RoomSimulation {
         let owner = state.owner;
         let id = state.id;
         // A replaced or removed body retires the mines it deployed.
-        self.mines.retire_body(id.entity);
-        if self.players_by_wire.get(&id.entity).copied() == Some(handle.entity) {
-            self.players_by_wire.shift_remove(&id.entity);
-            self.scripted_health
+        super::mine_room::retire_body_mines_ecs(&mut self.world, id.entity);
+        if self.actors_index().players_by_wire.get(&id.entity).copied() == Some(handle.entity) {
+            self.actors_index_mut()
+                .players_by_wire
+                .shift_remove(&id.entity);
+            self.events_mut()
+                .scripted_health
                 .retain(|update| update.entity != id.entity);
-            self.observer_player_health
+            self.events_mut()
+                .observer_player_health
                 .retain(|(_, update)| update.entity != id.entity);
         }
         if self
+            .actors_index()
             .players_by_owner
             .get(&owner)
             .is_some_and(|current| *current == handle)
         {
-            self.players_by_owner.shift_remove(&owner);
+            self.actors_index_mut()
+                .players_by_owner
+                .shift_remove(&owner);
         }
-        self.actor_statuses.remove(&id.entity);
-        self.status_scripts
-            .retain(|&(wire, _), _| wire != id.entity);
-        Arc::make_mut(&mut self.retired_entity_ids).insert(id.entity);
+        self.remove_actor_status(id.entity);
+        for key in self.status_script_keys_for_wire(id.entity) {
+            if let Some(e) = self.find_status_script_entity(key.0, key.1) {
+                let _ = self.world.despawn(e);
+            }
+        }
+        Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id.entity);
         if let Some(new_owner) = transfer_pets_to {
             self.transfer_owner_pets_and_deployables(id.entity, new_owner);
         } else {
             self.retire_owner_pets_and_deployables(id.entity);
         }
         self.world.despawn(handle.entity);
-        self.player_events
+        self.events_mut()
+            .player_events
             .push(PlayerBodyEvent::Retired { owner, id });
         self.debug_assert_player_invariants();
         true
     }
 
     pub fn retire_player_body(&mut self, id: BodyId) -> bool {
-        let Some(&entity) = self.players_by_wire.get(&id.entity) else {
+        let Some(&entity) = self.actors_index().players_by_wire.get(&id.entity) else {
             return false;
         };
         self.despawn_player_handle(PlayerBodyHandle { entity, id })
     }
 
     pub fn retire_player_owner(&mut self, owner: u32) -> Option<BodyId> {
-        let handle = self.players_by_owner.shift_remove(&owner)?;
+        let handle = self
+            .actors_index_mut()
+            .players_by_owner
+            .shift_remove(&owner)?;
         #[cfg(feature = "lua-mods")]
         {
-            let tick = self.spatial_frame.as_ref().map_or(0, |(t, _)| *t);
+            let tick = self.spatial().spatial_frame.as_ref().map_or(0, |(t, _)| *t);
             self.mod_on_player_leave(owner, handle.id, tick);
         }
         self.despawn_player_handle(handle).then_some(handle.id)
     }
 
     pub fn clear_players(&mut self) {
-        let handles: Vec<_> = self.players_by_owner.values().copied().collect();
+        let handles: Vec<_> = self
+            .actors_index()
+            .players_by_owner
+            .values()
+            .copied()
+            .collect();
         for handle in handles {
             self.despawn_player_handle(handle);
         }
@@ -731,36 +788,38 @@ impl RoomSimulation {
 
     fn retire_faulted_player_script(&mut self, id: BodyId) {
         if self.clear_player_runtime(id) {
-            if let Some(state) = self.player_body(id) {
-                self.player_events.push(PlayerBodyEvent::ScriptHalted {
-                    owner: state.owner,
-                    id,
-                    health: None,
-                });
+            if let Some(owner) = self.player_body(id).map(|state| state.owner) {
+                self.events_mut()
+                    .player_events
+                    .push(PlayerBodyEvent::ScriptHalted {
+                        owner,
+                        id,
+                        health: None,
+                    });
             }
         }
     }
 
     pub fn player_body(&self, id: BodyId) -> Option<&PlayerBodyState> {
-        let &entity = self.players_by_wire.get(&id.entity)?;
+        let &entity = self.actors_index().players_by_wire.get(&id.entity)?;
         let state = self.world.get::<PlayerBodyState>(entity)?;
         (state.id == id).then_some(state)
     }
 
     pub fn player_body_mut(&mut self, id: BodyId) -> Option<&mut PlayerBodyState> {
-        let &entity = self.players_by_wire.get(&id.entity)?;
+        let &entity = self.actors_index().players_by_wire.get(&id.entity)?;
         let state = self.world.get_mut::<PlayerBodyState>(entity)?.into_inner();
         (state.id == id).then_some(state)
     }
 
     pub fn player_body_by_owner(&self, owner: u32) -> Option<&PlayerBodyState> {
-        let handle = *self.players_by_owner.get(&owner)?;
+        let handle = *self.actors_index().players_by_owner.get(&owner)?;
         let state = self.world.get::<PlayerBodyState>(handle.entity)?;
         (state.id == handle.id).then_some(state)
     }
 
     pub fn player_body_by_owner_mut(&mut self, owner: u32) -> Option<&mut PlayerBodyState> {
-        let handle = *self.players_by_owner.get(&owner)?;
+        let handle = *self.actors_index().players_by_owner.get(&owner)?;
         let state = self
             .world
             .get_mut::<PlayerBodyState>(handle.entity)?
@@ -769,23 +828,26 @@ impl RoomSimulation {
     }
 
     pub fn player_handle_for_wire(&self, wire: u32) -> Option<BodyId> {
-        let &entity = self.players_by_wire.get(&wire)?;
+        let &entity = self.actors_index().players_by_wire.get(&wire)?;
         let state = self.world.get::<PlayerBodyState>(entity)?;
         Some(state.id)
     }
 
     pub fn player_body_generation_current(&self, body: BodyId) -> bool {
-        if let Some(&entity) = self.players_by_wire.get(&body.entity) {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&body.entity) {
             return self
                 .world
                 .get::<PlayerBodyState>(entity)
                 .is_some_and(|state| state.id == body);
         }
-        !self.latest_wire_generations.contains_key(&body.entity)
+        !self
+            .actors_index()
+            .latest_wire_generations
+            .contains_key(&body.entity)
     }
 
     pub fn take_player_events(&mut self) -> Vec<PlayerBodyEvent> {
-        let mut events = std::mem::take(&mut self.player_events);
+        let mut events = std::mem::take(&mut self.events_mut().player_events);
         events.retain_mut(|event| {
             let PlayerBodyEvent::ScriptHalted { id, health, .. } = event else {
                 return true;
@@ -805,15 +867,17 @@ impl RoomSimulation {
     }
 
     pub fn take_player_deaths(&mut self) -> Vec<PlayerDeath> {
-        std::mem::take(&mut self.player_deaths)
+        std::mem::take(&mut self.events_mut().player_deaths)
     }
 
     pub fn record_observer_player_health(&mut self, owner: u32, update: EntityUpdate) {
-        self.observer_player_health.push((owner, update));
+        self.events_mut()
+            .observer_player_health
+            .push((owner, update));
     }
 
     pub fn take_observer_player_health(&mut self) -> Vec<(u32, EntityUpdate)> {
-        std::mem::take(&mut self.observer_player_health)
+        std::mem::take(&mut self.events_mut().observer_player_health)
     }
 
     pub fn schedule_player_respawn(&mut self, body: BodyId, due: Duration) {

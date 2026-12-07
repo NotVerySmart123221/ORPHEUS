@@ -1,4 +1,6 @@
 //! Lifetimes for recipient-side scripts attached by an admitted status effect.
+use bevy_ecs::component::Component as EcsComponent;
+
 use super::{Entity, RoomSimulation};
 use crate::script_init::{Component, InitFault, World};
 use crate::script_wire::Variables;
@@ -45,19 +47,26 @@ impl StatusScriptOp<'_> {
     }
 }
 
-pub(super) struct ActiveStatusScript {
-    body: Entity,
-    instance: u16,
-    kind: Control,
-    until: u32,
-    retirement_failed: bool,
+#[derive(EcsComponent, Clone, Copy, Debug)]
+pub(crate) struct ActiveStatusScriptComponent {
+    pub(crate) target_wire: u32,
+    pub(crate) graph: u32,
+    pub(crate) body: Entity,
+    pub(crate) instance: u16,
+    pub(super) kind: Control,
+    pub(crate) until: u32,
+    pub(crate) retirement_failed: bool,
+    pub(crate) order: u64,
 }
 
-pub(super) struct ActiveAuraStatusScript {
-    source_body: Entity,
-    target_body: Entity,
-    instance: u16,
-    retirement_failed: bool,
+#[derive(EcsComponent, Clone, Copy, Debug)]
+pub(crate) struct ActiveAuraStatusComponent {
+    pub(crate) key: AuraStatusKey,
+    pub(crate) source_body: Entity,
+    pub(crate) target_body: Entity,
+    pub(crate) instance: u16,
+    pub(crate) retirement_failed: bool,
+    pub(crate) order: u64,
 }
 
 pub(super) type AuraStatusKey = (u32, crate::script_init::Site, u32, u32);
@@ -90,10 +99,72 @@ impl RoomSimulation {
         }
     }
     fn status_body(&self, wire: u32) -> Option<Entity> {
-        self.players_by_wire
+        let index = self.actors_index();
+        index
+            .players_by_wire
             .get(&wire)
-            .or_else(|| self.by_wire.get(&wire))
+            .or_else(|| index.by_wire.get(&wire))
             .copied()
+    }
+
+    pub(super) fn find_status_script_entity(&self, target_wire: u32, graph: u32) -> Option<Entity> {
+        self.world.iter_entities().find_map(|e| {
+            let link = e.get::<ActiveStatusScriptComponent>()?;
+            (link.target_wire == target_wire && link.graph == graph).then_some(e.id())
+        })
+    }
+
+    pub(super) fn find_aura_status_entity(&self, key: AuraStatusKey) -> Option<Entity> {
+        self.world.iter_entities().find_map(|e| {
+            let link = e.get::<ActiveAuraStatusComponent>()?;
+            (link.key == key).then_some(e.id())
+        })
+    }
+
+    pub(super) fn status_script_keys_for_wire(&self, wire: u32) -> Vec<(u32, u32)> {
+        let mut keys: Vec<(u64, (u32, u32))> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let link = e.get::<ActiveStatusScriptComponent>()?;
+                (link.target_wire == wire).then_some((link.order, (link.target_wire, link.graph)))
+            })
+            .collect();
+        keys.sort_by_key(|(order, _)| *order);
+        keys.into_iter().map(|(_, k)| k).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_active_status_script(&self, target_wire: u32, graph: u32) -> bool {
+        self.find_status_script_entity(target_wire, graph).is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn status_script_component(
+        &self,
+        target_wire: u32,
+        graph: u32,
+    ) -> Option<ActiveStatusScriptComponent> {
+        let entity = self.find_status_script_entity(target_wire, graph)?;
+        self.world
+            .get::<ActiveStatusScriptComponent>(entity)
+            .copied()
+    }
+
+    #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
+    pub(super) fn clear_all_status_scripts_ecs(&mut self) {
+        let to_despawn: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                (e.get::<ActiveStatusScriptComponent>().is_some()
+                    || e.get::<ActiveAuraStatusComponent>().is_some())
+                .then_some(e.id())
+            })
+            .collect();
+        for entity in to_despawn {
+            let _ = self.world.despawn(entity);
+        }
     }
 
     pub(super) fn run_status_script(&mut self, wire: u32, op: StatusScriptOp<'_>) -> Option<u16> {
@@ -166,7 +237,7 @@ impl RoomSimulation {
                 }
             };
             if let Some(update) = synced_health {
-                self.scripted_health.push(update);
+                self.events_mut().scripted_health.push(update);
             }
             outcome
         };
@@ -190,10 +261,12 @@ impl RoomSimulation {
         };
         let key = (wire, graph);
         let until = tick.saturating_add(ticks);
-        if let Some(link) = self.status_scripts.get_mut(&key) {
-            if link.body == body && link.until > tick {
-                link.until = link.until.max(until);
-                return;
+        if let Some(entity) = self.find_status_script_entity(wire, graph) {
+            if let Some(mut link) = self.world.get_mut::<ActiveStatusScriptComponent>(entity) {
+                if link.body == body && link.until > tick {
+                    link.until = link.until.max(until);
+                    return;
+                }
             }
         }
         if !self.detach_control_script(key) {
@@ -202,21 +275,29 @@ impl RoomSimulation {
         if let Some(instance) =
             self.run_status_script(wire, StatusScriptOp::Attach { graph, source })
         {
-            self.status_scripts.insert(
-                key,
-                ActiveStatusScript {
-                    body,
-                    instance,
-                    kind,
-                    until,
-                    retirement_failed: false,
-                },
-            );
+            let order = self.alloc_ecs_order();
+            self.world.spawn(ActiveStatusScriptComponent {
+                target_wire: wire,
+                graph,
+                body,
+                instance,
+                kind,
+                until,
+                retirement_failed: false,
+                order,
+            });
         }
     }
 
-    fn detach_control_script(&mut self, key: (u32, u32)) -> bool {
-        let Some(link) = self.status_scripts.get(&key) else {
+    pub(super) fn detach_control_script(&mut self, key: (u32, u32)) -> bool {
+        let Some(entity) = self.find_status_script_entity(key.0, key.1) else {
+            return true;
+        };
+        let Some(link) = self
+            .world
+            .get::<ActiveStatusScriptComponent>(entity)
+            .copied()
+        else {
             return true;
         };
         if self.status_body(key.0) == Some(link.body) {
@@ -233,13 +314,13 @@ impl RoomSimulation {
             {
                 // The host/VM transaction rolled back. Keep the instance identity
                 // until this body retires, without replaying a broken exit each tick.
-                if let Some(link) = self.status_scripts.get_mut(&key) {
+                if let Some(mut link) = self.world.get_mut::<ActiveStatusScriptComponent>(entity) {
                     link.retirement_failed = true;
                 }
                 return false;
             }
         }
-        self.status_scripts.shift_remove(&key);
+        let _ = self.world.despawn(entity);
         true
     }
 
@@ -250,7 +331,7 @@ impl RoomSimulation {
         target: u32,
         effect: u64,
     ) -> Vec<super::RoomScriptRequest> {
-        let Some(graph) = self.ability_rules.status_script(effect) else {
+        let Some(graph) = self.config().ability_rules.status_script(effect) else {
             return Vec::new();
         };
         let (Some(source_body), Some(target_body)) =
@@ -259,12 +340,16 @@ impl RoomSimulation {
             return Vec::new();
         };
         let key = (source, site, target, graph);
-        if self
-            .aura_status_scripts
-            .get(&key)
-            .is_some_and(|link| link.source_body == source_body && link.target_body == target_body)
-        {
-            return Vec::new();
+        if let Some(entity) = self.find_aura_status_entity(key) {
+            if self
+                .world
+                .get::<ActiveAuraStatusComponent>(entity)
+                .is_some_and(|link| {
+                    link.source_body == source_body && link.target_body == target_body
+                })
+            {
+                return Vec::new();
+            }
         }
         if !self.detach_aura_status_key(key) {
             return Vec::new();
@@ -274,15 +359,15 @@ impl RoomSimulation {
         else {
             return Vec::new();
         };
-        self.aura_status_scripts.insert(
+        let order = self.alloc_ecs_order();
+        self.world.spawn(ActiveAuraStatusComponent {
             key,
-            ActiveAuraStatusScript {
-                source_body,
-                target_body,
-                instance,
-                retirement_failed: false,
-            },
-        );
+            source_body,
+            target_body,
+            instance,
+            retirement_failed: false,
+            order,
+        });
         self.take_immediate_status_requests(target)
     }
 
@@ -293,14 +378,17 @@ impl RoomSimulation {
         target: u32,
         effect: u64,
     ) {
-        let Some(graph) = self.ability_rules.status_script(effect) else {
+        let Some(graph) = self.config().ability_rules.status_script(effect) else {
             return;
         };
         self.detach_aura_status_key((source, site, target, graph));
     }
 
     fn detach_aura_status_key(&mut self, key: AuraStatusKey) -> bool {
-        let Some(link) = self.aura_status_scripts.get(&key) else {
+        let Some(entity) = self.find_aura_status_entity(key) else {
+            return true;
+        };
+        let Some(link) = self.world.get::<ActiveAuraStatusComponent>(entity).copied() else {
             return true;
         };
         let (_, _, target, graph) = key;
@@ -316,13 +404,13 @@ impl RoomSimulation {
                 .try_status_script(target, op)
                 .is_some_and(|result| result.is_err())
             {
-                if let Some(link) = self.aura_status_scripts.get_mut(&key) {
+                if let Some(mut link) = self.world.get_mut::<ActiveAuraStatusComponent>(entity) {
                     link.retirement_failed = true;
                 }
                 return false;
             }
         }
-        self.aura_status_scripts.shift_remove(&key);
+        let _ = self.world.despawn(entity);
         true
     }
 
@@ -346,41 +434,45 @@ impl RoomSimulation {
     }
 
     pub(super) fn settle_control_scripts(&mut self, tick: u32) {
-        let expired: Vec<_> = self
-            .status_scripts
-            .iter()
-            .filter_map(|(&key, link)| {
-                if link.retirement_failed && self.status_body(key.0) == Some(link.body) {
+        let mut expired: Vec<(u64, (u32, u32))> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let link = e.get::<ActiveStatusScriptComponent>()?;
+                if link.retirement_failed && self.status_body(link.target_wire) == Some(link.body) {
                     return None;
                 }
-                let state = self.actor_statuses.get(&key.0);
+                let state = self.actor_status(link.target_wire);
                 let deadline = state.and_then(|s| match link.kind {
                     Control::Sleep => s.sleep_until,
                     Control::Stun => s.stunned_until,
                 });
                 (tick >= link.until
                     || deadline.is_none_or(|t| t <= tick)
-                    || self.status_body(key.0) != Some(link.body))
-                .then_some(key)
+                    || self.status_body(link.target_wire) != Some(link.body))
+                .then_some((link.order, (link.target_wire, link.graph)))
             })
             .collect();
-        for key in expired {
+        expired.sort_by_key(|(order, _)| *order);
+        for (_, key) in expired {
             self.detach_control_script(key);
         }
-        let expired_auras: Vec<_> = self
-            .aura_status_scripts
-            .iter()
-            .filter_map(|(&key, link)| {
-                let (source, _, target, _) = key;
+        let mut expired_auras: Vec<(u64, AuraStatusKey)> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let link = e.get::<ActiveAuraStatusComponent>()?;
+                let (source, _, target, _) = link.key;
                 if link.retirement_failed && self.status_body(target) == Some(link.target_body) {
                     return None;
                 }
                 (self.status_body(source) != Some(link.source_body)
                     || self.status_body(target) != Some(link.target_body))
-                .then_some(key)
+                .then_some((link.order, link.key))
             })
             .collect();
-        for key in expired_auras {
+        expired_auras.sort_by_key(|(order, _)| *order);
+        for (_, key) in expired_auras {
             self.detach_aura_status_key(key);
         }
     }
@@ -415,19 +507,20 @@ mod tests {
         let sleep = 0x04a0_0000_0000_026f;
         let stun = 0x04a0_0000_0000_0079;
         for (effect, early_wake) in [(sleep, true), (stun, false)] {
-            let graph = room.ability_rules.status_script(effect).unwrap();
-            let key = (target, graph);
+            let graph = room.config().ability_rules.status_script(effect).unwrap();
             let tick = if early_wake { 300 } else { 800 };
             room.prepare_spatial_frame(tick).unwrap();
-            room.actor_statuses
-                .entry(target)
-                .or_default()
+            room.actor_status_mut(target)
+                .expect("target actor status")
                 .cc_immune_until = Some(tick + 3);
             room.apply_projectile_status_effect(effect, source, target, false, tick);
             room.apply_projectile_status_effect(effect, source, target, true, tick + 3);
-            assert!(!room.status_scripts.contains_key(&key));
+            assert!(!room.has_active_status_script(target, graph));
             room.apply_projectile_status_effect(effect, source, target, false, tick + 4);
-            let instance = room.status_scripts[&key].instance;
+            let instance = room
+                .status_script_component(target, graph)
+                .unwrap()
+                .instance;
             let observed = room
                 .state_mut(target)
                 .unwrap()
@@ -456,7 +549,7 @@ mod tests {
                 .collect();
             eprintln!("status {graph:04X} application instance/graph/active states {branches:X?}");
             let count = |room: &RoomSimulation| {
-                let e = room.by_wire[&target];
+                let e = room.actors_index().by_wire[&target];
                 let bot = room.world.get::<super::super::BotState>(e).unwrap();
                 let projection = bot.stock_script.as_ref().unwrap().projection().unwrap();
                 projection
@@ -472,9 +565,14 @@ mod tests {
                 "room never attached exactly one recipient graph"
             );
             room.apply_projectile_status_effect(effect, source, target, false, tick + 5);
-            assert_eq!(room.status_scripts[&key].instance, instance);
+            assert_eq!(
+                room.status_script_component(target, graph)
+                    .unwrap()
+                    .instance,
+                instance
+            );
             assert_eq!(count(room), 1);
-            let deadline = room.status_scripts[&key].until;
+            let deadline = room.status_script_component(target, graph).unwrap().until;
             if early_wake {
                 let frame = tick + 6;
                 room.settle_health(
@@ -491,22 +589,22 @@ mod tests {
             } else {
                 room.step_status_effects(deadline);
             }
-            assert!(!room.status_scripts.contains_key(&key));
+            assert!(!room.has_active_status_script(target, graph));
             assert_eq!(count(room), 0, "retired wrapper is still mounted");
         }
 
         let frame = 1200;
-        let graph = room.ability_rules.status_script(stun).unwrap();
+        let graph = room.config().ability_rules.status_script(stun).unwrap();
         room.prepare_spatial_frame(frame).unwrap();
         room.apply_projectile_status_effect(stun, source, target, false, frame);
-        assert!(room.status_scripts.contains_key(&(target, graph)));
+        assert!(room.has_active_status_script(target, graph));
         room.kill_bot_for_test(target, frame + 1, Duration::ZERO);
         let deadline = room.state_mut(target).unwrap().unwrap().respawn_at.unwrap();
         let replaced = room.respawn_due(frame + 2, deadline).unwrap();
         assert!(replaced.iter().any(|change| change.retired == target));
-        assert!(!room.status_scripts.contains_key(&(target, graph)));
+        assert!(!room.has_active_status_script(target, graph));
         assert!(room.status_body(target).is_none());
         room.apply_projectile_status_effect(stun, source, target, false, frame + 3);
-        assert!(!room.status_scripts.contains_key(&(target, graph)));
+        assert!(!room.has_active_status_script(target, graph));
     }
 }

@@ -16,8 +16,7 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_admits_velocity_ops(&self, site: Site) -> bool {
         match self {
             Self::Enemy(h) => h.admits_velocity_ops(site),
-            Self::StockBot(h) => h.admits_velocity_ops(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Player(_) => self.admits_generic_player_runtime(site),
         }
     }
@@ -41,10 +40,7 @@ impl RoomScriptWorld<'_> {
             Self::Player(h) => {
                 h.generic_beam_contact(site, origin, direction, length, radius, filter)
             }
-            Self::Deployable(h) => {
-                h.generic_beam_contact(site, origin, direction, length, radius, filter)
-            }
-            Self::Gate(_) | Self::Encounter(_) | Self::StockBot(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
@@ -58,8 +54,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.has_dynamic_map_rigid_bodies(site),
             Self::Enemy(h) => h.has_dynamic_map_rigid_bodies(site),
-            Self::StockBot(h) => h.has_dynamic_map_rigid_bodies(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_objective_route_active(&self, site: Site) -> Option<bool> {
@@ -75,8 +70,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.entity_velocity(entity),
             Self::Enemy(h) => h.entity_velocity(entity),
-            Self::StockBot(h) => h.entity_velocity(entity),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => VelocityQuery::Unbound,
+            _ => VelocityQuery::Unbound,
         }
     }
     pub(super) fn dispatch_body_angle(
@@ -87,28 +81,21 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.body_angle(entity, axis),
             Self::Enemy(h) => h.body_angle(entity, axis),
-            Self::StockBot(h) => h.forward(entity).map_or(AngleQuery::Unbound, |fwd| {
-                EntityScriptHost::forward_body_angle(fwd, axis)
-            }),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => AngleQuery::Unbound,
+            _ => AngleQuery::Unbound,
         }
     }
     pub(super) fn dispatch_entity_exists(&self, entity: u32) -> Option<bool> {
         match self {
             Self::Player(h) => h.entity_exists(entity),
             Self::Enemy(h) => h.entity_exists(entity),
-            Self::StockBot(h) => h.entity_exists(entity),
-            Self::Deployable(h) => h.entity_exists(entity),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_known_position(&self, entity: u32) -> Option<[f64; 3]> {
         match self {
             Self::Player(h) => h.known_position(entity),
             Self::Enemy(h) => h.known_position(entity),
-            Self::StockBot(h) => h.known_position(entity),
-            Self::Deployable(h) => h.known_position(entity),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -124,13 +111,7 @@ impl RoomScriptWorld<'_> {
     ) -> Option<Vec<u32>> {
         match self {
             Self::Player(h) => h.cone_targets(site, origin, offset, radius, angle, visible, filter),
-            Self::StockBot(h) => {
-                h.cone_targets(site, origin, offset, radius, angle, visible, filter)
-            }
-            Self::Deployable(h) => {
-                h.cone_targets(site, origin, offset, radius, angle, visible, filter)
-            }
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
@@ -204,8 +185,7 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_entity_alive(&self, site: Site, entity: u32) -> bool {
         match self {
             Self::Player(h) => h.entity_alive(site, entity),
-            Self::Deployable(h) => h.entity_alive(site, entity),
-            Self::Gate(_) | Self::Encounter(_) | Self::StockBot(_) => false,
+            _ => false,
             Self::Enemy(_) => false,
         }
     }
@@ -216,8 +196,7 @@ impl RoomScriptWorld<'_> {
     ) -> Option<Vec<u32>> {
         match self {
             Self::Player(h) => h.view_targets(site, query),
-            Self::StockBot(h) => h.view_targets(site, query),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
@@ -242,16 +221,13 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.entity_team(site, entity),
             Self::Enemy(h) => h.entity_team(site, entity),
-            Self::StockBot(h) => h.entity_team(site, entity),
-            Self::Deployable(h) => h.entity_team(site, entity),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_for_code_transport(&self, site: Site) -> Option<bool> {
         match self {
             Self::Enemy(h) => h.for_code_transport(site),
-            Self::StockBot(h) => h.for_code_transport(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) => None,
         }
     }
@@ -259,8 +235,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.entity_hero(site, entity),
             Self::Enemy(h) => h.entity_hero(site, entity),
-            Self::StockBot(h) => h.entity_hero(site, entity),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_entity_knockback_scale(&self, site: Site, entity: u32) -> f64 {
@@ -273,9 +248,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.entity_definition(site, entity),
             Self::Enemy(h) => h.entity_definition(site, entity),
-            Self::StockBot(h) => h.entity_definition(site, entity),
-            Self::Deployable(h) => h.entity_definition(site, entity),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_entity_health(
@@ -311,8 +284,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.outline_context_available(site),
             Self::Enemy(h) => h.outline_context_available(site),
-            Self::StockBot(h) => h.outline_context_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_supports_static_model_protection(&self, site: Site) -> bool {
@@ -342,39 +314,34 @@ impl RoomScriptWorld<'_> {
     }
     pub(super) fn dispatch_is_victory_voice(&self, node: &crate::script_graph::Node) -> bool {
         match self {
-            Self::Encounter(h) => h.is_victory_voice(node),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Player(_) | Self::Enemy(_) => false,
         }
     }
     pub(super) fn dispatch_gate_voice_cue(&self, node: &crate::script_graph::Node) -> Option<u64> {
         match self {
-            Self::Gate(h) => h.gate_voice_cue(node),
-            Self::Encounter(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) | Self::Enemy(_) => None,
         }
     }
     pub(super) fn dispatch_spatial_binding_owner_available(&self, site: Site) -> Option<bool> {
         match self {
             Self::Player(h) => h.spatial_binding_owner_available(site),
-            Self::StockBot(h) => h.spatial_binding_owner_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
     pub(super) fn dispatch_voice_category_service_available(&self, site: Site) -> Option<bool> {
         match self {
             Self::Player(h) => h.voice_category_service_available(site),
-            Self::StockBot(h) => h.voice_category_service_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
     pub(super) fn dispatch_player_stats_available(&self, site: Site) -> Option<bool> {
         match self {
             Self::Player(h) => h.player_stats_available(site),
-            Self::StockBot(h) => h.player_stats_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => self
                 .player_stats_service_available(site)
                 .filter(|&available| !available),
@@ -384,8 +351,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.player_stats_service_available(site),
             Self::Enemy(h) => h.player_stats_service_available(site),
-            Self::StockBot(h) => h.player_stats_service_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_player_stats_sink_ready(&self, site: Site) -> bool {
@@ -398,25 +364,19 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.local_combat_context_available(site),
             Self::Enemy(h) => h.local_combat_context_available(site),
-            Self::StockBot(h) => h.local_combat_context_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_forward(&self, entity: u32) -> Option<[f64; 3]> {
         match self {
             Self::Player(h) => h.forward(entity),
             Self::Enemy(h) => h.forward(entity),
-            Self::Gate(_) => None,
-            Self::Encounter(h) => h.forward(entity),
-            Self::StockBot(h) => h.forward(entity),
-            Self::Deployable(h) => h.forward(entity),
         }
     }
     pub(super) fn dispatch_pitch(&self, entity: u32) -> Option<f64> {
         match self {
             Self::Player(h) => h.pitch(entity),
-            Self::StockBot(h) => h.pitch(entity),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
@@ -424,18 +384,14 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.authored_forward(entity),
             Self::Enemy(h) => h.authored_forward(entity),
-            Self::StockBot(h) => h.forward(entity),
-            Self::Deployable(h) => h.forward(entity),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
         match self {
             Self::Player(h) => h.body_eye_position(entity),
             Self::Enemy(h) => h.body_eye_position(entity),
-            Self::StockBot(h) => h.body_eye_position(entity),
-            Self::Deployable(h) => h.body_eye_position(entity),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_body_hardpoint_position(
@@ -490,8 +446,7 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_body_active(&self, site: Site) -> Option<bool> {
         match self {
             Self::Player(h) => h.body_active(site),
-            Self::StockBot(h) => h.body_active(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
@@ -603,16 +558,14 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.movement_sample(site),
             Self::Enemy(h) => h.movement_sample(site),
-            Self::StockBot(h) => h.movement_sample(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_local_command_present(&self, site: Site) -> Option<bool> {
         match self {
             Self::Player(h) => h.local_command_present(site),
             Self::Enemy(h) => h.local_command_present(site),
-            Self::StockBot(h) => h.local_command_present(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_native_uses_initial(&self, site: Site, config: &Json) -> bool {
@@ -630,9 +583,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.body_health(site, kind, maximum),
             Self::Enemy(h) => h.body_health(site, kind, maximum),
-            Self::StockBot(h) => h.body_health(site, kind, maximum),
-            Self::Deployable(h) => h.body_health(site, kind, maximum),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_temporary_shield_current(
@@ -643,16 +594,14 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.temporary_shield_current(site, identifier),
             Self::Enemy(h) => h.temporary_shield_current(site, identifier),
-            Self::StockBot(h) => h.temporary_shield_current(site, identifier),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
         match self {
             Self::Player(h) => h.health_pool_current(site, pool),
             Self::Enemy(h) => h.health_pool_current(site, pool),
-            Self::StockBot(h) => h.health_pool_current(site, pool),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_has_target_tag(
@@ -664,9 +613,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.has_target_tag(site, entity, tag),
             Self::Enemy(h) => h.has_target_tag(site, entity, tag),
-            Self::Encounter(h) => h.has_target_tag(site, entity, tag),
-            Self::StockBot(h) => h.has_target_tag(site, entity, tag),
-            Self::Gate(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_combat_targets(&self, site: Site, config: &Json) -> Option<Vec<u32>> {
@@ -678,8 +625,7 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_static_target(&self, tag: u64) -> Option<u32> {
         match self {
             Self::Enemy(h) => h.static_target(tag),
-            Self::Encounter(h) => h.static_target(tag),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) => None,
         }
     }
@@ -708,16 +654,13 @@ impl RoomScriptWorld<'_> {
     ) -> Option<Vec<u32>> {
         match self {
             Self::Player(h) => h.participant_targets(site, filter),
-            Self::Encounter(h) => h.participant_targets(site, filter),
-            Self::StockBot(h) => h.participant_targets(site, filter),
-            Self::Gate(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
     pub(super) fn dispatch_encounter_body_alive(&self, entity: u32) -> Option<bool> {
         match self {
-            Self::Encounter(h) => h.encounter_body_alive(entity),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) | Self::Enemy(_) => None,
         }
     }
@@ -725,8 +668,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.team_members(team),
             Self::Enemy(h) => h.team_members(team),
-            Self::Encounter(h) => h.team_members(team),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_scene_filter_policy(
@@ -737,8 +679,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.scene_filter_policy(site, filter),
             Self::Enemy(h) => h.scene_filter_policy(site, filter),
-            Self::Deployable(h) => h.scene_filter_policy(site, filter),
-            Self::Gate(_) | Self::Encounter(_) | Self::StockBot(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_settled_scene_filter_policy(
@@ -756,8 +697,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.entity_filter_flags(site, entity),
             Self::Enemy(h) => h.entity_filter_flags(site, entity),
-            Self::StockBot(h) => h.entity_filter_flags(site, entity),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_entities_hostile(
@@ -792,8 +732,7 @@ impl RoomScriptWorld<'_> {
     }
     pub(super) fn dispatch_ai_walk_speed(&self, site: Site) -> Option<f64> {
         match self {
-            Self::StockBot(h) => h.ai_walk_speed(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) | Self::Enemy(_) => None,
         }
     }
@@ -807,8 +746,7 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_actor_voice_available(&self, site: Site) -> bool {
         match self {
             Self::Player(h) => h.actor_voice_available(site),
-            Self::StockBot(h) => h.actor_voice_available(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Enemy(_) => false,
         }
     }
@@ -826,17 +764,14 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_admits_generic_player_runtime(&self, site: Site) -> bool {
         match self {
             Self::Player(h) => h.admits_generic_player_runtime(site),
-            Self::StockBot(h) => h.admits_generic_player_runtime(site),
-            Self::Deployable(h) => h.admits_generic_player_runtime(site),
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
             Self::Enemy(_) => false,
         }
     }
     pub(super) fn dispatch_accepts_client_self_message(&self, site: Site, topic: u64) -> bool {
         match self {
             Self::Player(h) => h.accepts_client_self_message(site, topic),
-            Self::Deployable(h) => h.accepts_client_self_message(site, topic),
-            Self::Gate(_) | Self::Encounter(_) | Self::StockBot(_) => false,
+            _ => false,
             Self::Enemy(_) => false,
         }
     }

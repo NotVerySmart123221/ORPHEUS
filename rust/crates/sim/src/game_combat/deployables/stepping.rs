@@ -10,25 +10,54 @@ impl RoomSimulation {
         let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
 
         // 1. Expire old fallen-ally Soul Anchors (10s window).
-        self.soul_anchors
-            .retain(|anchor| tick < anchor.expires_tick);
+        let expired_anchors: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                e.get::<SoulAnchorComponent>()
+                    .is_some_and(|a| tick >= a.expires_tick)
+                    .then_some(e.id())
+            })
+            .collect();
+        for entity in expired_anchors {
+            let _ = self.world.despawn(entity);
+        }
 
         // 2. Expire timed Echo Duplicates -> revert cleanly to original hero body.
         let expired_dups: Vec<(u32, u64)> = self
-            .active_duplicates
-            .iter()
-            .filter(|(_, dup)| tick >= dup.expires_tick)
-            .map(|(&owner, dup)| (owner, dup.original_body))
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let dup = e.get::<DuplicateStateComponent>()?;
+                (tick >= dup.expires_tick).then_some((dup.owner, dup.original_body))
+            })
             .collect();
         for (owner, orig_body) in expired_dups {
-            self.active_duplicates.remove(&owner);
-            self.pending_duplicate_reverts.insert(owner, orig_body);
+            let _ = self.remove_active_duplicate(owner);
+            self.insert_pending_duplicate_revert(owner, orig_body);
         }
 
         // 3. Step gliding Self-Destruct bombs and detonate with LOS + barrier occlusion.
         let mut detonated_bombs = Vec::new();
-        let frame_arc = self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f));
-        for bomb in &mut self.self_destruct_bombs {
+        let frame_arc = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, f)| Arc::clone(f));
+        let mut bomb_entities: Vec<(u64, Entity)> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                e.get::<SelfDestructBombComponent>()
+                    .map(|b| (b.order, e.id()))
+            })
+            .collect();
+        bomb_entities.sort_by_key(|(order, _)| *order);
+        let mut expired_bombs = Vec::new();
+        for (_, entity) in bomb_entities {
+            let Some(mut bomb) = self.world.get_mut::<SelfDestructBombComponent>(entity) else {
+                continue;
+            };
             let speed = bomb.velocity[0].hypot(bomb.velocity[2]);
             if speed > 0.1 {
                 let step = [
@@ -68,10 +97,12 @@ impl RoomSimulation {
             }
             if tick >= bomb.detonate_tick {
                 detonated_bombs.push(*bomb);
+                expired_bombs.push(entity);
             }
         }
-        self.self_destruct_bombs
-            .retain(|bomb| tick < bomb.detonate_tick);
+        for entity in expired_bombs {
+            let _ = self.world.despawn(entity);
+        }
 
         for bomb in detonated_bombs {
             let origin = [bomb.position[0], bomb.position[1] + 1.0, bomb.position[2]];
@@ -82,7 +113,7 @@ impl RoomSimulation {
                     frame
                         .candidates()
                         .iter()
-                        .filter(|c| self.free_for_all || c.team != Some(bomb.team))
+                        .filter(|c| self.config().free_for_all || c.team != Some(bomb.team))
                         .filter_map(|c| {
                             let target_pos = [c.position[0], c.position[1] + 1.0, c.position[2]];
                             let dx = target_pos[0] - origin[0];
@@ -127,9 +158,13 @@ impl RoomSimulation {
                     continue;
                 }
                 // Barrier occlusion (Reinhardt/Sigma/Orisa/Winston/Mei Wall blocks Self-Destruct!)
-                if let Some((barrier_wire, is_pet, bdist, _)) =
-                    self.probe_barrier_ray(Some(bomb.team), self.free_for_all, origin, dir, d)
-                {
+                if let Some((barrier_wire, is_pet, bdist, _)) = self.probe_barrier_ray(
+                    Some(bomb.team),
+                    self.config().free_for_all,
+                    origin,
+                    dir,
+                    d,
+                ) {
                     if bdist < d {
                         let dmg = (1000.0 * (1.0 - (bdist / radius) * 0.9)).clamp(100.0, 1000.0);
                         self.damage_barrier_or_deployable(
@@ -193,7 +228,7 @@ impl RoomSimulation {
                 for c in frame.candidates() {
                     if c.entity == dep.owner
                         || c.entity == dep_wire
-                        || (!self.free_for_all && c.team == Some(dep.team))
+                        || (!self.config().free_for_all && c.team == Some(dep.team))
                     {
                         continue;
                     }
@@ -222,8 +257,8 @@ impl RoomSimulation {
             }
             for (wire, owner, center, hit, impulse, victims) in triggered_mines {
                 if self.remove_deployable_entity(wire).is_some() {
-                    Arc::make_mut(&mut self.retired_entity_ids).insert(wire);
-                    self.retired_enemies.push(wire);
+                    Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
+                    self.events_mut().retired_enemies.push(wire);
                 }
                 let death = Death {
                     time: now.as_secs_f64(),
@@ -270,7 +305,7 @@ impl RoomSimulation {
                 }
             }
 
-            let trap_rule = self.ability_rules.junkrat_trap.clone();
+            let trap_rule = self.config().ability_rules.junkrat_trap.clone();
             let mut triggered_traps: Vec<(u32, u32, u32)> = Vec::new();
             for (dep_wire, dep) in self.iter_deployables() {
                 let is_trap = trap_rule.matches_entity(dep.definition)
@@ -284,7 +319,7 @@ impl RoomSimulation {
                     if c.entity == dep.owner || c.entity == dep_wire {
                         continue;
                     }
-                    if !self.free_for_all && c.team == Some(dep.team) {
+                    if !self.config().free_for_all && c.team == Some(dep.team) {
                         continue;
                     }
                     let dist =
@@ -299,8 +334,9 @@ impl RoomSimulation {
             }
             for (trap_wire, trap_owner, victim) in triggered_traps {
                 if self.remove_deployable_entity(trap_wire).is_some() {
-                    Arc::make_mut(&mut self.retired_entity_ids).insert(trap_wire);
-                    self.retired_enemies.push(trap_wire);
+                    Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids)
+                        .insert(trap_wire);
+                    self.events_mut().retired_enemies.push(trap_wire);
                 }
                 let death = Death {
                     time: now.as_secs_f64(),
@@ -326,12 +362,13 @@ impl RoomSimulation {
                         );
                     }
                 }
-                let st = self.actor_statuses.entry(victim).or_default();
-                st.rooted_until = Some(
-                    st.rooted_until
-                        .unwrap_or(0)
-                        .max(tick.saturating_add(trap_rule.root_ticks)),
-                );
+                if let Some(mut st) = self.actor_status_mut(victim) {
+                    st.rooted_until = Some(
+                        st.rooted_until
+                            .unwrap_or(0)
+                            .max(tick.saturating_add(trap_rule.root_ticks)),
+                    );
+                }
                 self.award_retail_score_event(
                     trap_owner,
                     25,
@@ -339,7 +376,7 @@ impl RoomSimulation {
                     tick,
                 );
                 if let Some((owner, _)) = self.resolve_player_owner(trap_owner) {
-                    self.scoreboard.record_offensive_assist_link(
+                    self.services_mut().scoreboard.record_offensive_assist_link(
                         owner,
                         victim,
                         Self::sim_now_secs(tick),
@@ -348,8 +385,13 @@ impl RoomSimulation {
             }
 
             let mut ai_hits: Vec<(u32, u32, f64, Option<Vec3>)> = Vec::new();
-            let pet_pairs: Vec<(u32, Entity)> =
-                self.pet_entities.iter().map(|(&w, &e)| (w, e)).collect();
+            let free_for_all = self.config().free_for_all;
+            let pet_pairs: Vec<(u32, Entity)> = self
+                .actors_index()
+                .pet_entities
+                .iter()
+                .map(|(&w, &e)| (w, e))
+                .collect();
             for (pet_wire, pet_entity) in pet_pairs {
                 let Some(mut pet) = self.world.get_mut::<RoomPet>(pet_entity) else {
                     continue;
@@ -397,7 +439,7 @@ impl RoomSimulation {
                             if c.entity == pet.owner || c.entity == pet_wire {
                                 continue;
                             }
-                            if !self.free_for_all && c.team == Some(pet.team) {
+                            if !free_for_all && c.team == Some(pet.team) {
                                 continue;
                             }
                             let dist = (c.position[0] - pet.position[0])
@@ -433,7 +475,7 @@ impl RoomSimulation {
                     if c.entity == pet.owner || c.entity == pet_wire {
                         continue;
                     }
-                    if !self.free_for_all && c.team == Some(pet.team) {
+                    if !free_for_all && c.team == Some(pet.team) {
                         continue;
                     }
                     let tpos = [c.position[0], c.position[1] + 1.0, c.position[2]];
@@ -509,7 +551,7 @@ impl RoomSimulation {
         base_damage: f64,
         tick: u32,
     ) -> f64 {
-        let beam = self.ability_rules.beam_scaling;
+        let beam = self.config().ability_rules.beam_scaling;
         if base_damage <= 0.0
             || base_damage > beam.max_base_tick_damage
             || source_wire == target_wire
@@ -517,19 +559,24 @@ impl RoomSimulation {
             return base_damage;
         }
         let source_body = self
+            .actors_index()
             .players_by_wire
             .get(&source_wire)
             .and_then(|&ent| self.world.get::<super::PlayerBodyState>(ent))
             .map(|p| p.body_template);
         if source_body == Some(beam.symmetra_body) {
-            let st = self.actor_statuses.entry(source_wire).or_default();
-            st.beam_charge =
-                (st.beam_charge + beam.symmetra_charge_per_tick).min(beam.symmetra_max_charge);
-            st.beam_last_hit_tick = tick;
-            let mult = 1.0 + f64::from(st.beam_charge.floor());
-            base_damage * mult
+            if let Some(mut st) = self.actor_status_mut(source_wire) {
+                st.beam_charge =
+                    (st.beam_charge + beam.symmetra_charge_per_tick).min(beam.symmetra_max_charge);
+                st.beam_last_hit_tick = tick;
+                let mult = 1.0 + f64::from(st.beam_charge.floor());
+                base_damage * mult
+            } else {
+                base_damage
+            }
         } else if source_body == Some(beam.echo_body) {
             let low_hp = self
+                .actors_index()
                 .by_wire
                 .get(&target_wire)
                 .and_then(|&ent| self.world.get::<super::BotState>(ent))
@@ -537,6 +584,7 @@ impl RoomSimulation {
                     b.vitals.total() <= b.vitals.maximum() * beam.echo_execute_hp_ratio
                 })
                 || self
+                    .actors_index()
                     .players_by_wire
                     .get(&target_wire)
                     .and_then(|&ent| self.world.get::<super::PlayerBodyState>(ent))
@@ -562,8 +610,9 @@ impl RoomSimulation {
         if puller_wire == victim_wire || self.actor_is_cc_immune(victim_wire, tick) {
             return;
         }
-        let hook = self.ability_rules.roadhog_hook;
+        let hook = self.config().ability_rules.roadhog_hook;
         let Some((puller_pos, puller_yaw)) = self
+            .actors_index()
             .players_by_wire
             .get(&puller_wire)
             .and_then(|&ent| self.world.get::<super::PlayerBodyState>(ent))
@@ -592,8 +641,9 @@ impl RoomSimulation {
             puller_pos[2] + cos_y * hook.pull_stop_distance,
         ];
         self.apply_actor_stun(victim_wire, tick, hook.pull_ticks);
-        let st = self.actor_statuses.entry(victim_wire).or_default();
-        st.hook_pull = Some((puller_wire, dest, tick.saturating_add(hook.pull_ticks)));
+        if let Some(mut st) = self.actor_status_mut(victim_wire) {
+            st.hook_pull = Some((puller_wire, dest, tick.saturating_add(hook.pull_ticks)));
+        }
         self.award_retail_score_event(
             puller_wire,
             25,
@@ -601,7 +651,7 @@ impl RoomSimulation {
             tick,
         );
         if let Some((owner, _)) = self.resolve_player_owner(puller_wire) {
-            self.scoreboard.record_offensive_assist_link(
+            self.services_mut().scoreboard.record_offensive_assist_link(
                 owner,
                 victim_wire,
                 Self::sim_now_secs(tick),
@@ -617,7 +667,7 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) {
-        let mine = self.ability_rules.junkrat_mine;
+        let mine = self.config().ability_rules.junkrat_mine;
         let Some((mine_wire, mine_team, center)) = self
             .iter_deployables()
             .find(|(_, d)| d.owner == owner_wire && d.definition == mine.entity)
@@ -626,10 +676,11 @@ impl RoomSimulation {
             return;
         };
         if self.remove_deployable_entity(mine_wire).is_some() {
-            Arc::make_mut(&mut self.retired_entity_ids).insert(mine_wire);
-            self.retired_enemies.push(mine_wire);
+            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(mine_wire);
+            self.events_mut().retired_enemies.push(mine_wire);
         }
         let targets: Vec<(u32, Vec3, f64)> = self
+            .spatial()
             .spatial_frame
             .as_ref()
             .map(|(_, frame)| {
@@ -637,7 +688,9 @@ impl RoomSimulation {
                     .candidates()
                     .iter()
                     .filter(|c| {
-                        c.entity == owner_wire || self.free_for_all || c.team != Some(mine_team)
+                        c.entity == owner_wire
+                            || self.config().free_for_all
+                            || c.team != Some(mine_team)
                     })
                     .filter_map(|c| {
                         let d = (c.position[0] - center[0])
@@ -715,6 +768,7 @@ impl RoomSimulation {
         tick: u32,
     ) {
         let Some(owner) = self
+            .actors_index()
             .players_by_wire
             .get(&echo_wire)
             .and_then(|&ent| self.world.get::<super::PlayerBodyState>(ent))
@@ -723,12 +777,14 @@ impl RoomSimulation {
             return;
         };
         let target_body = self
+            .actors_index()
             .players_by_wire
             .get(&target_wire)
             .and_then(|&ent| self.world.get::<super::PlayerBodyState>(ent))
             .map(|p| p.body_template)
             .or_else(|| {
-                self.by_wire
+                self.actors_index()
+                    .by_wire
                     .get(&target_wire)
                     .and_then(|&ent| self.world.get::<super::BotState>(ent))
                     .map(|b| b.bot.spawn.body)
@@ -743,7 +799,7 @@ impl RoomSimulation {
             return;
         }
         self.start_echo_duplicate(owner, original_body, tick);
-        self.pending_duplicate_reverts.insert(owner, target_body);
+        self.insert_pending_duplicate_revert(owner, target_body);
     }
 
     /// Mercy Resurrect: revive the nearest fallen ally soul anchor (player or
@@ -755,21 +811,23 @@ impl RoomSimulation {
         healer_pos: Vec3,
         tick: u32,
         now: Duration,
-    ) -> Option<super::SoulAnchor> {
-        let idx = self
-            .soul_anchors
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.team == healer_team && tick < a.expires_tick)
-            .filter_map(|(i, a)| {
+    ) -> Option<SoulAnchorComponent> {
+        let (anchor_entity, anchor) = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let a = e.get::<SoulAnchorComponent>()?;
+                if a.team != healer_team || tick >= a.expires_tick {
+                    return None;
+                }
                 let d = (a.position[0] - healer_pos[0])
                     .hypot(a.position[2] - healer_pos[2])
                     .hypot(a.position[1] - healer_pos[1]);
-                (d <= 5.5).then_some((i, d))
+                (d <= 5.5).then_some((e.id(), *a, d))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)?;
-        let anchor = self.soul_anchors.swap_remove(idx);
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(e, a, _)| (e, a))?;
+        let _ = self.world.despawn(anchor_entity);
         if let Some(bot_wire) = anchor.bot {
             if let Ok(Some(state)) = self.state_mut(bot_wire) {
                 if state.bot.dead {
@@ -790,18 +848,12 @@ impl RoomSimulation {
         original_body: u64,
         tick: u32,
     ) {
-        let duration = self.ability_rules.echo_duplicate.duration_ticks;
-        self.active_duplicates.insert(
-            owner,
-            super::DuplicateState {
-                original_body,
-                expires_tick: tick.saturating_add(duration),
-            },
-        );
+        let duration = self.config().ability_rules.echo_duplicate.duration_ticks;
+        self.insert_active_duplicate(owner, original_body, tick.saturating_add(duration));
     }
 
     pub(crate) fn take_pending_duplicate_revert(&mut self, owner: u32) -> Option<u64> {
-        self.pending_duplicate_reverts.remove(&owner)
+        self.remove_pending_duplicate_revert(owner)
     }
 
     /// Spawn a gliding D.Va Self-Destruct bomb that explodes after its configured fuse.
@@ -813,14 +865,18 @@ impl RoomSimulation {
         velocity: Vec3,
         tick: u32,
     ) {
-        let fuse = self.ability_rules.dva_mech.self_destruct_fuse_ticks;
-        self.self_destruct_bombs.push(super::SelfDestructBomb {
+        let fuse = self
+            .config()
+            .ability_rules
+            .dva_mech
+            .self_destruct_fuse_ticks;
+        self.spawn_self_destruct_bomb_entity(
             owner,
             team,
             position,
             velocity,
-            detonate_tick: tick.saturating_add(fuse),
-        });
+            tick.saturating_add(fuse),
+        );
     }
 
     /// D.Va Call Mech crush: AoE damage + knockback to nearby enemies.
@@ -832,8 +888,9 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) {
-        let dva = self.ability_rules.dva_mech;
+        let dva = self.config().ability_rules.dva_mech;
         let targets: Vec<(u32, Vec3)> = self
+            .spatial()
             .spatial_frame
             .as_ref()
             .map(|(_, frame)| {
@@ -841,7 +898,8 @@ impl RoomSimulation {
                     .candidates()
                     .iter()
                     .filter(|c| {
-                        c.entity != owner_wire && (self.free_for_all || c.team != Some(team))
+                        c.entity != owner_wire
+                            && (self.config().free_for_all || c.team != Some(team))
                     })
                     .filter_map(|c| {
                         let d = (c.position[0] - center[0])
@@ -888,27 +946,43 @@ impl RoomSimulation {
         &mut self,
     ) -> Vec<(u32, Vec<RoomScriptRequest>)> {
         let mut out = Vec::new();
-        let pet_entities: Vec<Entity> = self.pet_entities.values().copied().collect();
+        let pet_entities: Vec<Entity> =
+            self.actors_index().pet_entities.values().copied().collect();
         for entity in pet_entities {
-            if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
-                let owner = pet.owner;
-                if let Some(world) = pet.world.as_mut() {
-                    let reqs = world.script_requests.take();
-                    if !reqs.is_empty() {
-                        out.push((owner, reqs));
-                    }
+            let Some(owner) = self.world.get::<RoomPet>(entity).map(|p| p.owner) else {
+                continue;
+            };
+            if let Some(mut outbox) = self
+                .world
+                .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                    entity,
+                )
+            {
+                let reqs = outbox.script_requests.take();
+                if !reqs.is_empty() {
+                    out.push((owner, reqs));
                 }
             }
         }
-        let dep_entities: Vec<Entity> = self.deployable_entities.values().copied().collect();
+        let dep_entities: Vec<Entity> = self
+            .actors_index()
+            .deployable_entities
+            .values()
+            .copied()
+            .collect();
         for entity in dep_entities {
-            if let Some(mut deployable) = self.world.get_mut::<RoomDeployable>(entity) {
-                let owner = deployable.owner;
-                if let Some(world) = deployable.world.as_mut() {
-                    let reqs = world.script_requests.take();
-                    if !reqs.is_empty() {
-                        out.push((owner, reqs));
-                    }
+            let Some(owner) = self.world.get::<RoomDeployable>(entity).map(|d| d.owner) else {
+                continue;
+            };
+            if let Some(mut outbox) = self
+                .world
+                .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                    entity,
+                )
+            {
+                let reqs = outbox.script_requests.take();
+                if !reqs.is_empty() {
+                    out.push((owner, reqs));
                 }
             }
         }
@@ -917,11 +991,11 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub(crate) fn active_room_pets(&self) -> usize {
-        self.pet_entities.len()
+        self.actors_index().pet_entities.len()
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn active_room_deployables(&self) -> usize {
-        self.deployable_entities.len()
+        self.actors_index().deployable_entities.len()
     }
 }

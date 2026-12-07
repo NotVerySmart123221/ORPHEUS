@@ -107,11 +107,13 @@ impl RoomSimulation {
     }
 
     pub(in crate::game_combat) fn deployable_graphs(&self) -> Option<(Arc<GraphStore>, u64)> {
-        self.script_graphs
+        self.config()
+            .script_graphs
             .as_ref()
             .map(|(g, m)| (Arc::clone(g), *m))
             .or_else(|| {
-                self.stock_bots
+                self.config()
+                    .stock_bots
                     .as_ref()
                     .map(|c| (Arc::clone(&c.graphs), c.mode))
             })
@@ -131,11 +133,11 @@ impl RoomSimulation {
         local_offset: Option<Vec3>,
         tick: u32,
     ) {
-        if self.pet_entities.contains_key(&pet_id) {
+        if self.actors_index().pet_entities.contains_key(&pet_id) {
             return;
         }
         let graphs_and_mode = self.deployable_graphs();
-        let ice_wall = self.ability_rules.ice_wall.clone();
+        let ice_wall = self.config().ability_rules.ice_wall.clone();
         let is_ice_wall_root = definition == ice_wall.entity && attach.is_none();
         let (vitals, authored_body_vitals) = if is_ice_wall_root {
             (Some(Vitals::new(ice_wall.pillar_health, 0.0, 0.0)), false)
@@ -173,8 +175,15 @@ impl RoomSimulation {
         ) else {
             return;
         };
-        let (component, world_opt) = if let Some((graphs, mode)) = graphs_and_mode {
-            start_entity_vm(
+        let ecs_entity = self.world.spawn_empty().id();
+        let component = if let Some((graphs, mode)) = graphs_and_mode {
+            let spatial_frame = self
+                .spatial()
+                .spatial_frame
+                .as_ref()
+                .map(|(_, f)| Arc::clone(f));
+            self.start_entity_vm_ecs(
+                ecs_entity,
                 graphs,
                 mode,
                 pet_id,
@@ -183,13 +192,12 @@ impl RoomSimulation {
                 definition,
                 position,
                 tick,
-                self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f)),
+                spatial_frame,
                 None,
             )
         } else {
-            (None, None)
+            None
         };
-        let ecs_entity = self.world.spawn_empty().id();
         let max_hp = vitals.as_ref().map_or(0.0, Vitals::maximum);
         let solid_wall = is_ice_wall_root;
         let charge_ticks = if attach.is_none() && max_hp >= 800.0 {
@@ -216,10 +224,9 @@ impl RoomSimulation {
                 ai_fire_cooldown: 16,
                 charge_ticks,
                 component,
-                world: world_opt,
             },
         );
-        self.created.push(update);
+        self.events_mut().created.push(update);
         // Mei Ice Wall: automatically spawn flanking destructible solid pillars perpendicular to yaw.
         if is_ice_wall_root {
             let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
@@ -267,10 +274,9 @@ impl RoomSimulation {
                             ai_fire_cooldown: 0,
                             charge_ticks: 0,
                             component: None,
-                            world: None,
                         },
                     );
-                    self.created.push(pillar_update);
+                    self.events_mut().created.push(pillar_update);
                 }
             }
         }
@@ -288,7 +294,7 @@ impl RoomSimulation {
         yaw: i32,
         tick: u32,
     ) -> Vec<u32> {
-        let ice_wall = self.ability_rules.ice_wall.clone();
+        let ice_wall = self.config().ability_rules.ice_wall.clone();
         let rad = f64::from(yaw) * std::f64::consts::TAU / 65_536.0;
         let (sin_y, cos_y) = rad.sin_cos();
         let right = [cos_y, 0.0, -sin_y];
@@ -345,8 +351,8 @@ impl RoomSimulation {
 
     pub(in crate::game_combat) fn despawn_room_pet(&mut self, pet_id: u32) {
         if self.remove_pet_entity(pet_id).is_some() {
-            Arc::make_mut(&mut self.retired_entity_ids).insert(pet_id);
-            self.retired_enemies.push(pet_id);
+            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(pet_id);
+            self.events_mut().retired_enemies.push(pet_id);
         }
         // Clean up any flanking sub-pillars linked to this parent pet (e.g. Mei Ice Wall).
         let children: Vec<u32> = self
@@ -356,8 +362,8 @@ impl RoomSimulation {
             .collect();
         for child_id in children {
             if self.remove_pet_entity(child_id).is_some() {
-                Arc::make_mut(&mut self.retired_entity_ids).insert(child_id);
-                self.retired_enemies.push(child_id);
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(child_id);
+                self.events_mut().retired_enemies.push(child_id);
             }
         }
     }
@@ -378,8 +384,8 @@ impl RoomSimulation {
             .collect();
         for id in dead_deployables {
             if self.remove_deployable_entity(id).is_some() {
-                Arc::make_mut(&mut self.retired_entity_ids).insert(id);
-                self.retired_enemies.push(id);
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
+                self.events_mut().retired_enemies.push(id);
             }
         }
     }
@@ -402,7 +408,7 @@ impl RoomSimulation {
         if owner_ids.len() >= MAX_DEPLOYABLES_PER_OWNER {
             if let Some(&oldest) = owner_ids.first() {
                 if self.remove_deployable_entity(oldest).is_some() {
-                    self.retired_enemies.push(oldest);
+                    self.events_mut().retired_enemies.push(oldest);
                 }
             }
         }
@@ -413,6 +419,7 @@ impl RoomSimulation {
             .and_then(|(graphs, _)| graphs.persistent_projectile(spawn.definition));
         let proximity = graphs_and_mode.as_ref().and_then(|(graphs, mode)| {
             let hero = self
+                .actors_index()
                 .players_by_wire
                 .get(&owner)
                 .and_then(|&e| self.world.get::<super::PlayerBodyState>(e))
@@ -422,7 +429,11 @@ impl RoomSimulation {
                 proximity::Inputs {
                     entity,
                     creator: owner,
-                    frame: self.spatial_frame.as_ref().map(|(_, f)| f.as_ref()),
+                    frame: self
+                        .spatial()
+                        .spatial_frame
+                        .as_ref()
+                        .map(|(_, f)| f.as_ref()),
                     rules: graphs,
                     mode: *mode,
                     hero,
@@ -472,11 +483,18 @@ impl RoomSimulation {
         let armed_effects = graphs_and_mode.as_ref().and_then(|(graphs, _)| {
             crate::script_snapshot_wire::ArmingEffects::from_definition(graphs, body?)
         });
-        let (component, world_opt) = if proximity.is_some() {
+        let ecs_entity = self.world.spawn_empty().id();
+        let component = if proximity.is_some() {
             // The room owns the authored tracking and radial damage.
-            (None, None)
+            None
         } else if let Some((graphs, mode)) = graphs_and_mode {
-            start_entity_vm(
+            let spatial_frame = self
+                .spatial()
+                .spatial_frame
+                .as_ref()
+                .map(|(_, f)| Arc::clone(f));
+            self.start_entity_vm_ecs(
+                ecs_entity,
                 graphs,
                 mode,
                 entity,
@@ -485,11 +503,11 @@ impl RoomSimulation {
                 spawn.definition,
                 position,
                 tick,
-                self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f)),
+                spatial_frame,
                 spawn.on_spawn_graph,
             )
         } else {
-            (None, None)
+            None
         };
         let max_ticks = if let Some(p) = &proximity {
             p.lifetime
@@ -498,7 +516,6 @@ impl RoomSimulation {
         } else {
             SCRIPTLESS_DEPLOYABLE_TICKS
         };
-        let ecs_entity = self.world.spawn_empty().id();
         self.insert_deployable_entity(
             entity,
             RoomDeployable {
@@ -518,10 +535,9 @@ impl RoomSimulation {
                 armed_effects,
                 observer_baseline: None,
                 component,
-                world: world_opt,
             },
         );
-        self.created.push(update);
+        self.events_mut().created.push(update);
     }
 
     pub(in crate::game_combat) fn transfer_owner_pets_and_deployables(
@@ -529,35 +545,56 @@ impl RoomSimulation {
         old_owner: u32,
         new_owner: u32,
     ) {
-        let pet_ids: Vec<Entity> = self.pet_entities.values().copied().collect();
+        let pet_ids: Vec<Entity> = self.actors_index().pet_entities.values().copied().collect();
         for entity in pet_ids {
+            let mut updated_owner = false;
             if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
                 if pet.owner == old_owner {
                     pet.owner = new_owner;
-                    if let Some(world) = pet.world.as_mut() {
-                        world.owner = new_owner;
-                    }
+                    updated_owner = true;
                 }
                 if pet.attach == Some(old_owner) {
                     pet.attach = Some(new_owner);
                 }
             }
+            if updated_owner {
+                if let Some(mut sub) = self
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(entity)
+                {
+                    sub.owner = new_owner;
+                }
+            }
         }
-        let dep_ids: Vec<Entity> = self.deployable_entities.values().copied().collect();
+        let dep_ids: Vec<Entity> = self
+            .actors_index()
+            .deployable_entities
+            .values()
+            .copied()
+            .collect();
         for entity in dep_ids {
+            let mut updated_owner = false;
             if let Some(mut dep) = self.world.get_mut::<RoomDeployable>(entity) {
                 if dep.owner == old_owner {
                     dep.owner = new_owner;
-                    if let Some(world) = dep.world.as_mut() {
-                        world.owner = new_owner;
-                    }
+                    updated_owner = true;
+                }
+            }
+            if updated_owner {
+                if let Some(mut sub) = self
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(entity)
+                {
+                    sub.owner = new_owner;
                 }
             }
         }
     }
 
     pub(in crate::game_combat) fn barrier_probe_entries(&self) -> Vec<BarrierProbeEntry> {
-        let mut out = Vec::with_capacity(self.pet_entities.len() + self.deployable_entities.len());
+        let mut out = Vec::with_capacity(
+            self.actors_index().pet_entities.len() + self.actors_index().deployable_entities.len(),
+        );
         for (wire, pet) in self.iter_pets() {
             let Some(vitals) = pet.vitals.as_ref() else {
                 continue;
@@ -802,16 +839,22 @@ impl RoomSimulation {
         let Some((outcome, max_hp, prop_owner, is_barrier, health_update)) = applied else {
             return 0.0;
         };
-        self.scripted_health.extend(health_update);
+        self.events_mut().scripted_health.extend(health_update);
         if outcome.dealt > 0.0 && is_barrier && source != prop_owner {
             let now_secs = Self::sim_now_secs(tick);
             if let Some((blocker_owner, _)) = self.resolve_player_owner(prop_owner) {
-                self.scoreboard
-                    .record_damage_blocked(blocker_owner, outcome.dealt, now_secs);
+                self.services_mut().scoreboard.record_damage_blocked(
+                    blocker_owner,
+                    outcome.dealt,
+                    now_secs,
+                );
             }
             if let Some((attacker_owner, _)) = self.resolve_player_owner(source) {
-                self.scoreboard
-                    .record_barrier_damage(attacker_owner, outcome.dealt, now_secs);
+                self.services_mut().scoreboard.record_barrier_damage(
+                    attacker_owner,
+                    outcome.dealt,
+                    now_secs,
+                );
             }
         }
         if outcome.killed && !is_barrier && source != prop_owner {
@@ -860,7 +903,7 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) -> Option<f64> {
-        if self.deployable_entities.is_empty() || max_dist <= 0.0 {
+        if self.actors_index().deployable_entities.is_empty() || max_dist <= 0.0 {
             return None;
         }
         let mut hit: Option<(u32, f64, Vec3)> = None;
@@ -884,11 +927,12 @@ impl RoomSimulation {
         }
         let (wire, dist, center) = hit?;
         if self.remove_deployable_entity(wire).is_some() {
-            Arc::make_mut(&mut self.retired_entity_ids).insert(wire);
-            self.retired_enemies.push(wire);
+            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
+            self.events_mut().retired_enemies.push(wire);
         }
         let radius = 5.0_f64;
         let targets: Vec<(u32, f64)> = self
+            .spatial()
             .spatial_frame
             .as_ref()
             .map(|(_, frame)| {
@@ -939,14 +983,15 @@ impl RoomSimulation {
                     );
                 }
             }
-            let entry = self.actor_statuses.entry(target).or_default();
-            entry.dot_ticks = burn_ticks;
-            entry.dot_per_tick = if target == shooter {
-                burn_per_tick * 0.5
-            } else {
-                burn_per_tick
-            };
-            entry.dot_source = shooter;
+            if let Some(mut entry) = self.actor_status_mut(target) {
+                entry.dot_ticks = burn_ticks;
+                entry.dot_per_tick = if target == shooter {
+                    burn_per_tick * 0.5
+                } else {
+                    burn_per_tick
+                };
+                entry.dot_source = shooter;
+            }
         }
         Some(dist)
     }
@@ -1029,10 +1074,14 @@ impl RoomSimulation {
         self.advance_scheduled_voices(tick);
         self.advance_progression_and_replay(tick);
         self.step_hero_mechanics(tick, now);
-        let frame = self.spatial_frame.as_ref().map(|(_, f)| Arc::clone(f));
+        let frame = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, f)| Arc::clone(f));
 
         // Step active room pets (barriers, turrets, walls, teleporters).
-        if !self.pet_entities.is_empty() {
+        if !self.actors_index().pet_entities.is_empty() {
             let mut dead_pets = Vec::new();
             let attached_poses: Vec<(u32, Vec3, i32)> = self
                 .iter_pets()
@@ -1048,38 +1097,57 @@ impl RoomSimulation {
                     pet.yaw = yaw;
                 }
             }
-            let pet_pairs: Vec<(u32, Entity)> =
-                self.pet_entities.iter().map(|(&w, &e)| (w, e)).collect();
+            let pet_pairs: Vec<(u32, Entity)> = self
+                .actors_index()
+                .pet_entities
+                .iter()
+                .map(|(&w, &e)| (w, e))
+                .collect();
             for (id, entity) in pet_pairs {
-                let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) else {
-                    continue;
+                let (mut component_opt, pet_pos) = {
+                    let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) else {
+                        continue;
+                    };
+                    (pet.component.take(), pet.position)
                 };
-                let pet = &mut *pet;
-                if let (Some(component), Some(world)) = (pet.component.as_mut(), pet.world.as_mut())
-                {
-                    world.tick = tick;
-                    world.position = pet.position;
-                    world.spatial_frame = frame.clone();
-                    if component
-                        .advance_unposed(
-                            tick,
-                            false,
-                            &mut super::super::RoomScriptWorld::deployable(world),
-                        )
-                        .is_err()
+                if let Some(mut component) = component_opt.take() {
+                    if let Some(mut env) = self
+                        .world
+                        .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
                     {
-                        pet.component = None;
-                    } else if let Some(shots) = component.take_reported_shots() {
-                        if !shots.is_empty() {
-                            queue_deployable_volley_hits(component, world, &shots, tick);
+                        env.frame = tick;
+                        env.spatial_frame = frame.clone();
+                    }
+                    if let Some(mut pose) = self
+                        .world
+                        .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(entity)
+                    {
+                        pose.position = pet_pos;
+                    }
+                    let mut host =
+                        crate::room_script_world::EcsScriptWorld::new(&mut self.world, entity);
+                    if component.advance_unposed(tick, false, &mut host).is_ok() {
+                        if let Some(shots) = component.take_reported_shots() {
+                            if !shots.is_empty() {
+                                queue_deployable_volley_hits(&component, &mut host, &shots, tick);
+                            }
+                        }
+                        if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
+                            pet.component = Some(component);
                         }
                     }
                 }
-                let wire_vitals = pet.create_components.1;
-                if let Some(vitals) = pet.vitals.as_mut() {
-                    let health_update = take_entity_health(id, vitals, wire_vitals);
-                    let died = vitals.death().is_some();
-                    self.scripted_health.extend(health_update);
+                let health_info = self.world.get_mut::<RoomPet>(entity).and_then(|mut pet| {
+                    let wire_vitals = pet.create_components.1;
+                    pet.vitals.as_mut().map(|vitals| {
+                        (
+                            take_entity_health(id, vitals, wire_vitals),
+                            vitals.death().is_some(),
+                        )
+                    })
+                });
+                if let Some((health_update, died)) = health_info {
+                    self.events_mut().scripted_health.extend(health_update);
                     if died {
                         dead_pets.push(id);
                     }
@@ -1090,16 +1158,18 @@ impl RoomSimulation {
             }
         }
 
-        if self.deployable_entities.is_empty() {
+        if self.actors_index().deployable_entities.is_empty() {
             return;
         }
         let graphs_and_codecs = self
+            .config()
             .script_graphs
             .as_ref()
             .map(|(g, _)| Arc::clone(g))
-            .zip(self.script_codecs.as_ref().map(Arc::clone))
+            .zip(self.config().script_codecs.as_ref().map(Arc::clone))
             .or_else(|| {
-                self.stock_bots
+                self.config()
+                    .stock_bots
                     .as_ref()
                     .map(|c| (Arc::clone(&c.graphs), Arc::clone(&c.codecs)))
             });
@@ -1108,35 +1178,41 @@ impl RoomSimulation {
         });
         let mut expired = Vec::new();
         let dep_pairs: Vec<(u32, Entity)> = self
+            .actors_index()
             .deployable_entities
             .iter()
             .map(|(&w, &e)| (w, e))
             .collect();
         for (id, entity) in dep_pairs {
+            let mut component_opt = self
+                .world
+                .get_mut::<RoomDeployable>(entity)
+                .and_then(|mut d| d.component.take());
+            if let Some(mut component) = component_opt.take() {
+                if let Some(mut env) = self
+                    .world
+                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
+                {
+                    env.frame = tick;
+                    env.spatial_frame = frame.clone();
+                }
+                let mut host =
+                    crate::room_script_world::EcsScriptWorld::new(&mut self.world, entity);
+                if component.advance_unposed(tick, false, &mut host).is_ok() {
+                    if let Some(shots) = component.take_reported_shots() {
+                        if !shots.is_empty() {
+                            queue_deployable_volley_hits(&component, &mut host, &shots, tick);
+                        }
+                    }
+                    if let Some(mut deployable) = self.world.get_mut::<RoomDeployable>(entity) {
+                        deployable.component = Some(component);
+                    }
+                }
+            }
             let Some(mut deployable) = self.world.get_mut::<RoomDeployable>(entity) else {
                 continue;
             };
             let deployable = &mut *deployable;
-            if let (Some(component), Some(world)) =
-                (deployable.component.as_mut(), deployable.world.as_mut())
-            {
-                world.tick = tick;
-                world.spatial_frame = frame.clone();
-                if component
-                    .advance_unposed(
-                        tick,
-                        false,
-                        &mut super::super::RoomScriptWorld::deployable(world),
-                    )
-                    .is_err()
-                {
-                    deployable.component = None;
-                } else if let Some(shots) = component.take_reported_shots() {
-                    if !shots.is_empty() {
-                        queue_deployable_volley_hits(component, world, &shots, tick);
-                    }
-                }
-            }
             if let (Some(effects), Some(encoder)) = (&deployable.armed_effects, &encoder) {
                 if deployable.observer_baseline.is_none()
                     && tick.saturating_sub(deployable.spawned_tick) >= effects.ticks
@@ -1158,15 +1234,15 @@ impl RoomSimulation {
                 .as_mut()
                 .and_then(|vitals| take_entity_health(id, vitals, wire_vitals));
             let is_expired = deployable.is_expired(tick);
-            self.scripted_health.extend(health_update);
+            self.events_mut().scripted_health.extend(health_update);
             if is_expired {
                 expired.push(id);
             }
         }
         for id in expired {
             if self.remove_deployable_entity(id).is_some() {
-                Arc::make_mut(&mut self.retired_entity_ids).insert(id);
-                self.retired_enemies.push(id);
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
+                self.events_mut().retired_enemies.push(id);
             }
         }
     }

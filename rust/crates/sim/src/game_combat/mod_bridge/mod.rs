@@ -222,38 +222,51 @@ impl RoomSimulation {
             .lock()
             .ok()
             .and_then(|guard| guard.instantiate_stack_for_room().ok());
-        self.mod_host = Some(host);
-        self.mod_state.map_guid = map_guid;
-        self.mod_state.mode_guid = mode_guid;
-        self.mod_state.last_generation = 0;
-        self.mod_state.started_generation = 0;
-        self.mod_state.player_gravity_overrides.clear();
-        self.mod_state.player_speed_overrides.clear();
-        self.mod_state.actor_damage_scales.clear();
-        self.mod_state.actor_damage_taken_scales.clear();
-        self.mod_state.actor_healing_scales.clear();
-        self.mod_state.bot_ai_modes.clear();
-        self.mod_state.pending_hero_switches.clear();
-        self.mod_state.skin_overrides.clear();
-        self.mod_state.pending_skin_updates.clear();
-        self.mod_state.fault_counts.clear();
+        self.services_mut().mod_host = Some(host);
+        self.services_mut().mod_state.map_guid = map_guid;
+        self.services_mut().mod_state.mode_guid = mode_guid;
+        self.services_mut().mod_state.last_generation = 0;
+        self.services_mut().mod_state.started_generation = 0;
+        self.services_mut()
+            .mod_state
+            .player_gravity_overrides
+            .clear();
+        self.services_mut().mod_state.player_speed_overrides.clear();
+        self.services_mut().mod_state.actor_damage_scales.clear();
+        self.services_mut()
+            .mod_state
+            .actor_damage_taken_scales
+            .clear();
+        self.services_mut().mod_state.actor_healing_scales.clear();
+        self.services_mut().mod_state.bot_ai_modes.clear();
+        self.services_mut().mod_state.pending_hero_switches.clear();
+        self.services_mut().mod_state.skin_overrides.clear();
+        self.services_mut().mod_state.pending_skin_updates.clear();
+        self.services_mut().mod_state.fault_counts.clear();
         if let Some((_, scripts)) = instantiated {
-            self.mod_state.active_rules = compose_mod_rules(&scripts);
-            self.mod_state.room_scripts = scripts;
+            self.services_mut().mod_state.active_rules = compose_mod_rules(&scripts);
+            self.services_mut().mod_state.room_scripts = scripts;
         } else {
-            self.mod_state.active_rules = ModRules::default();
-            self.mod_state.room_scripts.clear();
+            self.services_mut().mod_state.active_rules = ModRules::default();
+            self.services_mut().mod_state.room_scripts.clear();
         }
         self.sync_player_mod_state();
     }
 
     pub fn take_mod_skin_update(&mut self, owner: u32) -> Option<Option<ModSkinOverride>> {
-        self.mod_state.pending_skin_updates.remove(&owner)
+        self.services_mut()
+            .mod_state
+            .pending_skin_updates
+            .remove(&owner)
     }
 
     #[cfg(test)]
     pub fn mod_skin_override(&self, owner: u32) -> Option<ModSkinOverride> {
-        self.mod_state.skin_overrides.get(&owner).copied()
+        self.services()
+            .mod_state
+            .skin_overrides
+            .get(&owner)
+            .copied()
     }
 
     pub fn take_mod_injected_buttons(&mut self, owner: u32) -> u32 {
@@ -269,7 +282,8 @@ impl RoomSimulation {
 
     #[cfg_attr(not(any(test, feature = "inspector")), allow(dead_code))]
     pub fn mod_stack_status(&self) -> Vec<String> {
-        self.mod_state
+        self.services()
+            .mod_state
             .room_scripts
             .iter()
             .map(|s| format!("{} (abi v{})", s.info().name, s.abi_version()))
@@ -277,47 +291,62 @@ impl RoomSimulation {
     }
 
     fn resolve_mod_player_ecs(&self, wire_or_owner: u32) -> Option<bevy_ecs::entity::Entity> {
-        self.players_by_wire
+        self.actors_index()
+            .players_by_wire
             .get(&wire_or_owner)
             .copied()
             .or_else(|| {
-                self.players_by_owner
+                self.actors_index()
+                    .players_by_owner
                     .get(&wire_or_owner)
-                    .and_then(|h| self.players_by_wire.get(&h.id.entity).copied())
+                    .and_then(|h| {
+                        self.actors_index()
+                            .players_by_wire
+                            .get(&h.id.entity)
+                            .copied()
+                    })
             })
     }
 
     pub fn set_mod_world_assets(&mut self, heroes: Arc<HeroCatalog>, rays: Arc<CollisionScene>) {
-        self.mod_state.heroes = Some(heroes);
-        self.mod_state.rays = Some(rays);
+        self.services_mut().mod_state.heroes = Some(heroes);
+        self.services_mut().mod_state.rays = Some(rays);
     }
 
     pub fn take_mod_hero_switch(&mut self, owner: u32) -> Option<u64> {
-        self.mod_state.pending_hero_switches.remove(&owner)
+        self.services_mut()
+            .mod_state
+            .pending_hero_switches
+            .remove(&owner)
     }
 
     pub fn drain_mod_chat_replies(&mut self) -> Vec<String> {
-        self.mod_state.pending_chat_replies.drain(..).collect()
+        self.services_mut()
+            .mod_state
+            .pending_chat_replies
+            .drain(..)
+            .collect()
     }
 
     pub(super) fn mod_friendly_fire(&self) -> bool {
-        self.mod_host.is_some() && self.mod_state.active_rules.friendly_fire
+        self.services().mod_host.is_some() && self.services().mod_state.active_rules.friendly_fire
     }
 
     pub(super) fn mod_healing_scale(&self) -> f64 {
-        if self.mod_host.is_some() {
-            self.mod_state.active_rules.healing_scale
+        if self.services().mod_host.is_some() {
+            self.services().mod_state.active_rules.healing_scale
         } else {
             1.0
         }
     }
 
     pub(super) fn mod_healing_scale_for(&self, healer: u32, target: u32) -> f64 {
-        if self.mod_host.is_none() {
+        if self.services().mod_host.is_none() {
             return 1.0;
         }
-        let base = self.mod_state.active_rules.healing_scale;
+        let base = self.services().mod_state.active_rules.healing_scale;
         let out = self
+            .services()
             .mod_state
             .actor_healing_scales
             .get(&healer)
@@ -329,16 +358,17 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn mod_active_rules(&self) -> ModRules {
-        self.mod_state.active_rules
+        self.services().mod_state.active_rules
     }
 
     #[cfg(test)]
     pub fn mod_broadcast_log(&self) -> &[String] {
-        &self.mod_state.broadcast_log
+        &self.services().mod_state.broadcast_log
     }
 
     fn hero_name_for(&self, hero_guid: u64) -> String {
-        self.mod_state
+        self.services()
+            .mod_state
             .heroes
             .as_deref()
             .and_then(|cat| cat.get(hero_guid))
@@ -347,7 +377,7 @@ impl RoomSimulation {
     }
 
     fn snapshot_player_for_mod(&self, wire: u32) -> Option<ModPlayerSnapshot> {
-        let &entity = self.players_by_wire.get(&wire)?;
+        let &entity = self.actors_index().players_by_wire.get(&wire)?;
         let state = self.world.get::<PlayerBodyState>(entity)?;
         let (health, max_health) = state
             .vitals()
@@ -386,12 +416,12 @@ impl RoomSimulation {
     }
 
     fn snapshot_bot_for_mod(&self, wire: u32) -> Option<ModPlayerSnapshot> {
-        let &entity = self.by_wire.get(&wire)?;
+        let &entity = self.actors_index().by_wire.get(&wire)?;
         let state = self.world.get::<BotState>(entity)?;
         let yaw_rad = state.bot.yaw * std::f64::consts::TAU / 65536.0;
         let facing = [yaw_rad.sin(), 0.0, yaw_rad.cos()];
         let emoting = matches!(
-            self.mod_state.bot_ai_modes.get(&wire),
+            self.services().mod_state.bot_ai_modes.get(&wire),
             Some(BotModAi::Dance { .. })
         );
         Some(ModPlayerSnapshot {
@@ -423,11 +453,13 @@ impl RoomSimulation {
         sender_entity: Option<u32>,
     ) -> (ModRoomContext, RoomModWorldView) {
         let players: Vec<ModPlayerSnapshot> = self
+            .actors_index()
             .players_by_wire
             .keys()
             .filter_map(|&wire| self.snapshot_player_for_mod(wire))
             .collect();
         let bots: Vec<ModPlayerSnapshot> = self
+            .actors_index()
             .by_wire
             .keys()
             .filter_map(|&wire| self.snapshot_bot_for_mod(wire))
@@ -438,45 +470,55 @@ impl RoomSimulation {
         let ctx = ModRoomContext {
             tick,
             elapsed_secs: now.as_secs_f64(),
-            map_guid: self.mod_state.map_guid,
-            mode_guid: self.mod_state.mode_guid,
+            map_guid: self.services().mod_state.map_guid,
+            mode_guid: self.services().mod_state.mode_guid,
             player_count: players.len(),
-            time_scale: self.mod_state.active_rules.time_scale,
-            rules: self.mod_state.active_rules,
+            time_scale: self.services().mod_state.active_rules.time_scale,
+            rules: self.services().mod_state.active_rules,
             sender_entity,
             players,
             bots,
         };
         let world_view = RoomModWorldView {
             actors,
-            heroes: self.mod_state.heroes.clone(),
-            rays: self.mod_state.rays.clone(),
+            heroes: self.services().mod_state.heroes.clone(),
+            rays: self.services().mod_state.rays.clone(),
         };
         (ctx, world_view)
     }
 
     fn sync_player_mod_state(&mut self) {
-        if self.mod_host.is_none() {
+        if self.services().mod_host.is_none() {
             return;
         }
-        let time_scale = self.mod_state.active_rules.time_scale.clamp(0.1, 3.0);
-        let base_gravity = self.mod_state.active_rules.gravity_scale * time_scale * time_scale;
-        let base_speed = self.mod_state.active_rules.speed_scale * time_scale;
-        let ult_scale = self.mod_state.active_rules.ult_charge_scale;
-        let cd_scale = (self.mod_state.active_rules.cooldown_scale / time_scale).clamp(0.05, 10.0);
+        let time_scale = self
+            .services()
+            .mod_state
+            .active_rules
+            .time_scale
+            .clamp(0.1, 3.0);
+        let base_gravity =
+            self.services().mod_state.active_rules.gravity_scale * time_scale * time_scale;
+        let base_speed = self.services().mod_state.active_rules.speed_scale * time_scale;
+        let ult_scale = self.services().mod_state.active_rules.ult_charge_scale;
+        let cd_scale =
+            (self.services().mod_state.active_rules.cooldown_scale / time_scale).clamp(0.05, 10.0);
         let entities: Vec<(u32, bevy_ecs::entity::Entity)> = self
+            .actors_index()
             .players_by_wire
             .iter()
             .map(|(&wire, &entity)| (wire, entity))
             .collect();
         for (wire, entity) in entities {
             let gravity = self
+                .services()
                 .mod_state
                 .player_gravity_overrides
                 .get(&wire)
                 .copied()
                 .map_or(base_gravity, |g| g * time_scale * time_scale);
             let speed = self
+                .services()
                 .mod_state
                 .player_speed_overrides
                 .get(&wire)
@@ -493,19 +535,27 @@ impl RoomSimulation {
     }
 
     fn sync_room_vm_generation(&mut self) -> Option<(u64, bool)> {
-        let host = self.mod_host.as_ref().map(Arc::clone)?;
+        let host = self.services().mod_host.as_ref().map(Arc::clone)?;
         let current_gen = host.lock().ok()?.generation();
-        if current_gen != self.mod_state.last_generation || self.mod_state.room_scripts.is_empty() {
+        if current_gen != self.services().mod_state.last_generation
+            || self.services().mod_state.room_scripts.is_empty()
+        {
             let (gen_id, scripts) = host.lock().ok()?.instantiate_stack_for_room().ok()?;
-            self.mod_state.last_generation = gen_id;
-            self.mod_state.active_rules = compose_mod_rules(&scripts);
-            self.mod_state.room_scripts = scripts;
-            self.mod_state.player_gravity_overrides.clear();
-            self.mod_state.player_speed_overrides.clear();
-            self.mod_state.actor_damage_scales.clear();
-            self.mod_state.actor_damage_taken_scales.clear();
-            self.mod_state.actor_healing_scales.clear();
-            self.mod_state.fault_counts.clear();
+            self.services_mut().mod_state.last_generation = gen_id;
+            self.services_mut().mod_state.active_rules = compose_mod_rules(&scripts);
+            self.services_mut().mod_state.room_scripts = scripts;
+            self.services_mut()
+                .mod_state
+                .player_gravity_overrides
+                .clear();
+            self.services_mut().mod_state.player_speed_overrides.clear();
+            self.services_mut().mod_state.actor_damage_scales.clear();
+            self.services_mut()
+                .mod_state
+                .actor_damage_taken_scales
+                .clear();
+            self.services_mut().mod_state.actor_healing_scales.clear();
+            self.services_mut().mod_state.fault_counts.clear();
             self.sync_player_mod_state();
             return Some((gen_id, true));
         }
@@ -518,7 +568,12 @@ impl RoomSimulation {
         hook: &'static str,
         error: impl std::fmt::Display,
     ) {
-        let count = self.mod_state.fault_counts.entry(hook).or_insert(0);
+        let count = self
+            .services_mut()
+            .mod_state
+            .fault_counts
+            .entry(hook)
+            .or_insert(0);
         *count = count.saturating_add(1);
         if *count <= MAX_FAULTS_PER_HOOK {
             eprintln!("[mod] hook `{hook}` fault #{count} (gen {generation}): {error}");
@@ -526,7 +581,13 @@ impl RoomSimulation {
     }
 
     fn hook_silenced(&self, hook: &'static str) -> bool {
-        self.mod_state.fault_counts.get(hook).copied().unwrap_or(0) >= MAX_FAULTS_PER_HOOK
+        self.services()
+            .mod_state
+            .fault_counts
+            .get(hook)
+            .copied()
+            .unwrap_or(0)
+            >= MAX_FAULTS_PER_HOOK
     }
 
     fn with_room_script(
@@ -536,11 +597,13 @@ impl RoomSimulation {
             &mut RoomSimulation,
         ) -> Result<Vec<ModAction>, crate::mod_script::ModScriptError>,
     ) -> Option<Result<Vec<ModAction>, crate::mod_script::ModScriptError>> {
-        if self.mod_state.in_mod_callback || self.mod_state.room_scripts.is_empty() {
+        if self.services().mod_state.in_mod_callback
+            || self.services().mod_state.room_scripts.is_empty()
+        {
             return None;
         }
-        let scripts = std::mem::take(&mut self.mod_state.room_scripts);
-        self.mod_state.in_mod_callback = true;
+        let scripts = std::mem::take(&mut self.services_mut().mod_state.room_scripts);
+        self.services_mut().mod_state.in_mod_callback = true;
         let mut combined = Vec::new();
         let mut first_err = None;
         for script in &scripts {
@@ -550,8 +613,8 @@ impl RoomSimulation {
                 Err(_) => {}
             }
         }
-        self.mod_state.in_mod_callback = false;
-        self.mod_state.room_scripts = scripts;
+        self.services_mut().mod_state.in_mod_callback = false;
+        self.services_mut().mod_state.room_scripts = scripts;
         if let Some(err) = first_err {
             if combined.is_empty() {
                 return Some(Err(err));
@@ -570,6 +633,7 @@ impl RoomSimulation {
         };
         let owner = self.player_body(id).map(|s| s.owner).unwrap_or(0);
         let prev_hero = self
+            .services_mut()
             .mod_state
             .joined_owners
             .insert(owner, snapshot.hero_guid);
@@ -621,8 +685,11 @@ impl RoomSimulation {
     }
 
     pub(super) fn mod_on_player_leave(&mut self, owner: u32, id: BodyId, tick: u32) {
-        self.mod_state.joined_owners.remove(&owner);
-        self.mod_state.pending_hero_switches.remove(&owner);
+        self.services_mut().mod_state.joined_owners.remove(&owner);
+        self.services_mut()
+            .mod_state
+            .pending_hero_switches
+            .remove(&owner);
         let Some((gen_id, _)) = self.sync_room_vm_generation() else {
             return;
         };
@@ -661,21 +728,27 @@ impl RoomSimulation {
             return raw_damage;
         };
         let out_scale = self
+            .services()
             .mod_state
             .actor_damage_scales
             .get(&attacker)
             .copied()
             .unwrap_or(1.0);
         let in_scale = self
+            .services()
             .mod_state
             .actor_damage_taken_scales
             .get(&victim)
             .copied()
             .unwrap_or(1.0);
-        let scaled =
-            (raw_damage * self.mod_state.active_rules.damage_scale * out_scale * in_scale).max(0.0);
+        let scaled = (raw_damage
+            * self.services().mod_state.active_rules.damage_scale
+            * out_scale
+            * in_scale)
+            .max(0.0);
         if self.hook_silenced("on_damage")
             || !self
+                .services()
                 .mod_state
                 .room_scripts
                 .iter()
@@ -683,14 +756,14 @@ impl RoomSimulation {
         {
             return scaled;
         }
-        if self.mod_state.in_mod_callback {
+        if self.services().mod_state.in_mod_callback {
             return scaled;
         }
         let (ctx, world_view) = self.build_mod_context_and_world(tick, now, Some(attacker));
         let mut current_damage = scaled;
         let mut all_actions = Vec::new();
-        let scripts = std::mem::take(&mut self.mod_state.room_scripts);
-        self.mod_state.in_mod_callback = true;
+        let scripts = std::mem::take(&mut self.services_mut().mod_state.room_scripts);
+        self.services_mut().mod_state.in_mod_callback = true;
         for script in &scripts {
             if !script.has_on_damage() {
                 continue;
@@ -711,8 +784,8 @@ impl RoomSimulation {
                 Err(error) => self.log_mod_fault(gen_id, "on_damage", error),
             }
         }
-        self.mod_state.in_mod_callback = false;
-        self.mod_state.room_scripts = scripts;
+        self.services_mut().mod_state.in_mod_callback = false;
+        self.services_mut().mod_state.room_scripts = scripts;
         if !all_actions.is_empty() {
             self.apply_mod_actions(all_actions, tick, now);
         }
@@ -735,6 +808,7 @@ impl RoomSimulation {
         };
         if self.hook_silenced("on_heal")
             || !self
+                .services()
                 .mod_state
                 .room_scripts
                 .iter()
@@ -799,16 +873,24 @@ impl RoomSimulation {
         now: Duration,
     ) -> Vec<String> {
         let sender_entity = sender_owner
-            .and_then(|owner| self.players_by_owner.get(&owner).map(|h| h.id.entity))
-            .or_else(|| {
-                self.players_by_wire.iter().find_map(|(&wire, &ecs)| {
-                    self.world
-                        .get::<PlayerBodyState>(ecs)
-                        .filter(|s| s.name.eq_ignore_ascii_case(sender_name))
-                        .map(|_| wire)
-                })
+            .and_then(|owner| {
+                self.actors_index()
+                    .players_by_owner
+                    .get(&owner)
+                    .map(|h| h.id.entity)
             })
-            .or_else(|| self.players_by_wire.keys().next().copied());
+            .or_else(|| {
+                self.actors_index()
+                    .players_by_wire
+                    .iter()
+                    .find_map(|(&wire, &ecs)| {
+                        self.world
+                            .get::<PlayerBodyState>(ecs)
+                            .filter(|s| s.name.eq_ignore_ascii_case(sender_name))
+                            .map(|_| wire)
+                    })
+            })
+            .or_else(|| self.actors_index().players_by_wire.keys().next().copied());
 
         // Built-in `!skin <名称或GUID>` chat command backed by 104319 `SkinResolver`.
         if let Some(query) = text
@@ -823,13 +905,23 @@ impl RoomSimulation {
                         .get::<PlayerBodyState>(ecs_entity)
                         .map(|s| (s.owner, s.hero))
                     {
-                        if let Some(guid) =
-                            self.skin_resolver.resolve_for_hero_guid(query, hero_guid)
+                        if let Some(guid) = self
+                            .config()
+                            .skin_resolver
+                            .resolve_for_hero_guid(query, hero_guid)
                         {
-                            let entry = self.mod_state.skin_overrides.entry(owner).or_default();
-                            entry.skin_guid = Some(guid);
-                            let snapshot = *entry;
-                            self.mod_state
+                            let snapshot = {
+                                let entry = self
+                                    .services_mut()
+                                    .mod_state
+                                    .skin_overrides
+                                    .entry(owner)
+                                    .or_default();
+                                entry.skin_guid = Some(guid);
+                                *entry
+                            };
+                            self.services_mut()
+                                .mod_state
                                 .pending_skin_updates
                                 .insert(owner, Some(snapshot));
                             return vec![format!("[skin] applied 0x{guid:016X} for '{query}'")];
@@ -874,8 +966,8 @@ impl RoomSimulation {
         };
 
         // 1. Fire `on_room_start` on initial attach or live hot-reload.
-        if reloaded || self.mod_state.started_generation != gen_id {
-            self.mod_state.started_generation = gen_id;
+        if reloaded || self.services().mod_state.started_generation != gen_id {
+            self.services_mut().mod_state.started_generation = gen_id;
             let (ctx, world_view) = self.build_mod_context_and_world(tick, now, None);
             let outcome = self
                 .with_room_script(|script, _| script.on_room_start_with_world(&ctx, &world_view));
@@ -945,12 +1037,13 @@ impl RoomSimulation {
         // 4. Dispatch per-tick hook `on_tick` (only builds context when script defines `on_tick`).
         if !self.hook_silenced("on_tick")
             && self
+                .services()
                 .mod_state
                 .room_scripts
                 .iter()
                 .any(ModScript::has_on_tick)
         {
-            let dt = TICK_PERIOD.as_secs_f64() * self.mod_state.active_rules.time_scale;
+            let dt = TICK_PERIOD.as_secs_f64() * self.services().mod_state.active_rules.time_scale;
             let (ctx, world_view) = self.build_mod_context_and_world(tick, now, None);
             let outcome =
                 self.with_room_script(|script, _| script.on_tick_with_world(&ctx, dt, &world_view));
@@ -964,12 +1057,13 @@ impl RoomSimulation {
     }
 
     fn step_mod_bot_ai(&mut self, tick: u32) {
-        if self.mod_state.bot_ai_modes.is_empty() {
+        if self.services().mod_state.bot_ai_modes.is_empty() {
             return;
         }
-        let speed_base =
-            self.mod_state.active_rules.speed_scale * self.mod_state.active_rules.time_scale;
+        let speed_base = self.services().mod_state.active_rules.speed_scale
+            * self.services().mod_state.active_rules.time_scale;
         let player_positions: Vec<[f64; 3]> = self
+            .actors_index()
             .players_by_wire
             .values()
             .filter_map(|&e| self.world.get::<PlayerBodyState>(e))
@@ -977,6 +1071,7 @@ impl RoomSimulation {
             .map(|p| p.mover.pose().position)
             .collect();
         let entries: Vec<(u32, BotModAi)> = self
+            .services()
             .mod_state
             .bot_ai_modes
             .iter()
@@ -984,11 +1079,12 @@ impl RoomSimulation {
             .collect();
         let mut expired = Vec::new();
         for (wire, mode) in entries {
-            let Some(&ecs_entity) = self.by_wire.get(&wire) else {
+            let Some(&ecs_entity) = self.actors_index().by_wire.get(&wire) else {
                 expired.push(wire);
                 continue;
             };
             let speed_scale = self
+                .services()
                 .mod_state
                 .player_speed_overrides
                 .get(&wire)
@@ -1022,17 +1118,17 @@ impl RoomSimulation {
             }
         }
         for wire in expired {
-            self.mod_state.bot_ai_modes.remove(&wire);
+            self.services_mut().mod_state.bot_ai_modes.remove(&wire);
         }
     }
 
     fn step_custom_projectiles(&mut self, tick: u32, now: Duration) {
-        if self.mod_state.custom_projectiles.is_empty() {
+        if self.services().mod_state.custom_projectiles.is_empty() {
             return;
         }
-        let dt = TICK_PERIOD.as_secs_f64() * self.mod_state.active_rules.time_scale;
-        let rays = self.mod_state.rays.clone();
-        let mut active = std::mem::take(&mut self.mod_state.custom_projectiles);
+        let dt = TICK_PERIOD.as_secs_f64() * self.services().mod_state.active_rules.time_scale;
+        let rays = self.services().mod_state.rays.clone();
+        let mut active = std::mem::take(&mut self.services_mut().mod_state.custom_projectiles);
         let mut survivors = Vec::with_capacity(active.len());
         let mut impacts: Vec<(u32, [f64; 3], f64, f64)> = Vec::new();
 
@@ -1071,6 +1167,7 @@ impl RoomSimulation {
                 let hit_r = proj.radius.clamp(0.45, 1.0);
                 let hit_r2 = hit_r * hit_r;
                 let direct = self
+                    .actors_index()
                     .players_by_wire
                     .iter()
                     .filter(|&(&w, _)| w != proj.source)
@@ -1084,6 +1181,7 @@ impl RoomSimulation {
                         dx * dx + dy * dy + dz * dz <= hit_r2
                     })
                     || self
+                        .actors_index()
                         .by_wire
                         .iter()
                         .filter(|&(&w, _)| w != proj.source)
@@ -1107,12 +1205,12 @@ impl RoomSimulation {
                 survivors.push(proj);
             }
         }
-        self.mod_state.custom_projectiles = survivors;
+        self.services_mut().mod_state.custom_projectiles = survivors;
 
         for (source, center, damage, radius) in impacts {
             let r2 = radius * radius;
             let mut victims = Vec::new();
-            for (&wire, &e) in &self.players_by_wire {
+            for (&wire, &e) in &self.actors_index().players_by_wire {
                 if wire == source {
                     continue;
                 }
@@ -1128,7 +1226,7 @@ impl RoomSimulation {
                     }
                 }
             }
-            for (&wire, &e) in &self.by_wire {
+            for (&wire, &e) in &self.actors_index().by_wire {
                 if wire == source {
                     continue;
                 }

@@ -240,15 +240,12 @@ pub struct PosedProjectile {
     pub presentation: Option<Arc<ObservedShot>>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct HealthPackState {
-    pub(super) ready_at_tick: u32,
-    pub(super) hacked_by: Option<(u8, u32)>,
-    pub(super) last_picker: u32,
-    pub(super) generation: u8,
-    pub(super) was_cooling_down: bool,
-    pub(super) cooldown_ticks: u32,
-}
+mod ecs_components;
+mod ecs_resources;
+mod ecs_world_ops;
+pub(crate) use ecs_components::*;
+pub(crate) use ecs_resources::*;
+pub(crate) use ecs_world_ops::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HealthPackVisual {
@@ -258,61 +255,6 @@ pub struct HealthPackVisual {
     pub generation: u8,
     pub cooldown_secs: f64,
     pub remaining_ms: u32,
-}
-
-/// Room-authoritative per-actor combat status effects driven by retail `m_277A4ECA`
-/// effect GUIDs (anti-heal / heal-boost, sleep, freeze buildup, lingering HoT).
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct ActorStatus {
-    pub(super) anti_heal_until: Option<u32>,
-    pub(super) heal_boost_until: Option<u32>,
-    pub(super) sleep_until: Option<u32>,
-    pub(super) stunned_until: Option<u32>,
-    pub(super) hacked_until: Option<u32>,
-    pub(super) invulnerable_until: Option<u32>,
-    pub(super) cc_immune_until: Option<u32>,
-    pub(super) chill_stacks: u8,
-    pub(super) chill_last_tick: u32,
-    pub(super) hot_ticks: u16,
-    pub(super) hot_per_tick: f64,
-    pub(super) hot_source: u32,
-    pub(super) dot_ticks: u16,
-    pub(super) dot_per_tick: f64,
-    pub(super) dot_source: u32,
-    /// Root effect (e.g. Junkrat Steel Trap): clamps horizontal velocity without blocking weapon fire.
-    pub(super) rooted_until: Option<u32>,
-    /// Two-stage pull tether `(puller_wire, target_pos, expires_tick)` (e.g. Roadhog Chain Hook).
-    pub(super) hook_pull: Option<(u32, Vec3, u32)>,
-    /// Continuous beam charge level `0.0..=2.0` (level 1 -> 2 -> 3 ramp, e.g. Symmetra LMB).
-    pub(super) beam_charge: f32,
-    pub(super) beam_last_hit_tick: u32,
-}
-
-/// Fallen ally soul anchor spawned on player or bot death (10s window) for Mercy Resurrect.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SoulAnchor {
-    pub(super) body: BodyId,
-    pub(super) bot: Option<u32>,
-    pub(super) team: u8,
-    pub(super) position: Vec3,
-    pub(super) expires_tick: u32,
-}
-
-/// Active Echo Duplicate transform: reverts cleanly to `original_body` at 0 HP or `expires_tick`.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct DuplicateState {
-    pub(super) original_body: u64,
-    pub(super) expires_tick: u32,
-}
-
-/// Gliding Self-Destruct bomb (D.Va Q): glides forward and detonates for 1000 LOS damage.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SelfDestructBomb {
-    pub(super) owner: u32,
-    pub(super) team: u8,
-    pub(super) position: Vec3,
-    pub(super) velocity: Vec3,
-    pub(super) detonate_tick: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -373,20 +315,17 @@ pub(crate) use movement::MovementContactFrame;
 mod observed_projectiles;
 mod player;
 pub(crate) use crate::room_script_world::RoomScriptWorld;
-pub(crate) use deployables::DeployableWorld;
-pub(crate) use stock_bot::StockBotWorld;
 mod script_requests;
 pub(crate) use script_requests::ActorVoiceQuery;
 pub mod status_scripts;
 mod stock_bot;
 mod view_targeting;
-pub(crate) use encounter::{
-    ENCOUNTER_INSTANCE, EncounterRegistration, EncounterWorld, GateState, GateWorld,
-};
+pub(crate) use encounter::{ENCOUNTER_INSTANCE, EncounterRegistration, GateState};
 use encounter::{EncounterComponent, GateHandle};
 #[cfg(test)]
 pub(crate) use encounter::{EncounterPhase, GateDamageStage, GateHealth};
-use enemy::{BotState, EnemyState};
+pub(crate) use enemy::BotState;
+use enemy::EnemyState;
 use health::HealthEffect;
 use health_events::{HealthDamageEvidence, HealthEventContext, SampledBody};
 pub(crate) use observed_projectiles::{ObservedProjectileEvent, ObservedShot};
@@ -424,11 +363,6 @@ pub enum FlightOutcome {
     Failed(ProjectileToken),
     /// World-contact deployment and the actor that replaces this flight.
     Handoff(ProjectileToken, u32),
-}
-
-struct FlightBatch {
-    owner: BodyId,
-    order: Vec<Entity>,
 }
 
 /// One room frame's living candidates, optional body facts and static collision view.
@@ -478,107 +412,99 @@ struct EliminationStreak {
     count: u32,
 }
 
-/// Room-authoritative bot bodies, player bodies, and in-flight projectiles.
+/// Pure single-ECS room simulation container. All actors, projectiles, mines,
+/// status scripts, deployables, health packs, and room services live inside `world`.
 pub struct RoomSimulation {
-    world: World,
-    // Wire lookup also preserves the authored spawner order across respawns.
-    by_wire: IndexMap<u32, Entity>,
-    players_by_wire: IndexMap<u32, Entity>,
-    players_by_owner: IndexMap<u32, PlayerBodyHandle>,
-    team_member_counts: Option<crate::game_instance::TeamMemberCounts>,
-    free_for_all: bool,
-    map_guid: Option<u64>,
+    pub(crate) world: World,
+}
+
+impl RoomSimulation {
+    pub(crate) fn actors_index(&self) -> &RoomActorsIndexResource {
+        self.world.resource::<RoomActorsIndexResource>()
+    }
+
+    pub(crate) fn actors_index_mut(&mut self) -> &mut RoomActorsIndexResource {
+        self.world
+            .resource_mut::<RoomActorsIndexResource>()
+            .into_inner()
+    }
+
+    pub(crate) fn config(&self) -> &RoomConfigResource {
+        self.world.resource::<RoomConfigResource>()
+    }
+
+    pub(crate) fn config_mut(&mut self) -> &mut RoomConfigResource {
+        self.world.resource_mut::<RoomConfigResource>().into_inner()
+    }
+
+    fn spatial(&self) -> &RoomSpatialStateResource {
+        self.world.resource::<RoomSpatialStateResource>()
+    }
+
+    fn spatial_mut(&mut self) -> &mut RoomSpatialStateResource {
+        self.world
+            .resource_mut::<RoomSpatialStateResource>()
+            .into_inner()
+    }
+
+    pub(crate) fn events(&self) -> &RoomEventsOutboxResource {
+        self.world.resource::<RoomEventsOutboxResource>()
+    }
+
+    pub(crate) fn events_mut(&mut self) -> &mut RoomEventsOutboxResource {
+        self.world
+            .resource_mut::<RoomEventsOutboxResource>()
+            .into_inner()
+    }
+
+    fn services(&self) -> &RoomServicesResource {
+        self.world.resource::<RoomServicesResource>()
+    }
+
+    fn services_mut(&mut self) -> &mut RoomServicesResource {
+        self.world
+            .resource_mut::<RoomServicesResource>()
+            .into_inner()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
-    pub disable_practice_spawn_heal: bool,
-    combat_voice: Arc<crate::combat_voice::CombatVoiceCatalog>,
-    body_contact_sets: BTreeMap<u64, u16>,
-    received_damage_feedback: bool,
-    hurt_voice_history: HashMap<u32, (u32, usize)>,
-    spatial_queries: Option<RoomSpatialQueries>,
-    spatial_frame: Option<(u32, Arc<RoomSpatialFrame>)>,
-    movement_contacts: Option<movement::MovementContacts>,
-    environment: crate::map_environment::MapEnvironment,
-    ability_rules: Arc<crate::hero_ability_rules::HeroAbilityRules>,
-    game_params: Arc<crate::game_params::GameParamsCatalog>,
-    skin_resolver: Arc<crate::skin_resolver::SkinResolver>,
-    health_events: health_events::RoomHealthEvents,
-    // Generation maps live for the room's lifetime so reconnects cannot reset history.
-    player_generations: HashMap<u32, u64>,
-    latest_wire_generations: HashMap<u32, u64>,
-    next_bot: u32,
-    combat_active: bool,
-    player_targets_active: bool,
-    protected_hero: Option<u64>,
-    created: Vec<EntityUpdate>,
-    player_events: Vec<PlayerBodyEvent>,
-    player_deaths: Vec<player::PlayerDeath>,
-    observer_player_health: Vec<(u32, EntityUpdate)>,
-    scene_messages: Vec<crate::script_enemy::SceneMessage>,
-    external_targets: Option<Vec<crate::script_enemy::EnemyTarget>>,
-    external_enemy_damage: Vec<crate::script_enemy::EnemyDamage>,
-    scripted_health: Vec<EntityUpdate>,
-    retired_enemies: Vec<u32>,
-    retired_entity_ids: Arc<std::collections::BTreeSet<u32>>,
-    defender_messages: Vec<DefenderMessage>,
-    mode_voice_requests: Vec<crate::pve_encounter::voice::VoiceRequest>,
-    player_cues: Vec<PlayerRoomCue>,
-    mode_voice_set: Option<u64>,
-    mode_boss_pause: bool,
-    spawn_anchors: Option<Arc<crate::scene_assets::SpawnAnchors>>,
-    script_graphs: Option<(Arc<crate::script_graph::GraphStore>, u64)>,
-    script_codecs: Option<Arc<crate::script_codecs::CodecTable>>,
-    stock_bots: Option<stock_bot::StockBotCatalog>,
-    gate_handle: Option<GateHandle>,
-    encounter_entity: Option<Entity>,
-    // Handle lists preserve launch order within the worker's ordered peer turns.
-    projectiles: HashMap<u32, FlightBatch>,
-    server_projectile_wires: HashMap<Entity, u32>,
-    enemy_projectiles: Vec<Entity>,
-    projectile_reports: observed_projectiles::RoomProjectileReports,
-    mines: mine_room::MineRoom,
-    witch_staff_links: IndexMap<u32, (u32, u16)>,
-    entity_registry: crate::sim_ecs::EntityRegistry,
-    pet_entities: IndexMap<u32, Entity>,
-    deployable_entities: IndexMap<u32, Entity>,
-    actor_statuses: HashMap<u32, ActorStatus>,
-    status_scripts: IndexMap<(u32, u32), status_scripts::ActiveStatusScript>,
-    aura_status_scripts:
-        IndexMap<status_scripts::AuraStatusKey, status_scripts::ActiveAuraStatusScript>,
-    soul_anchors: Vec<SoulAnchor>,
-    active_duplicates: HashMap<u32, DuplicateState>,
-    pending_duplicate_reverts: HashMap<u32, u64>,
-    self_destruct_bombs: Vec<SelfDestructBomb>,
-    health_pack_states: Vec<HealthPackState>,
-    jump_pad_cooldowns: HashMap<u32, u32>,
-    scheduled_voices: Vec<(u32, u32, u64, u64)>,
-    bot_reply_cooldowns: HashMap<u32, u32>,
-    banter_scheduled: bool,
-    scoreboard: crate::game_progression::MatchScoreboard,
-    /// Tracks `(victim_wire -> (attacker_body_wire, tick))` for environmental cliff kills.
-    recent_attackers: HashMap<u32, (u32, u32)>,
-    stats_catalog: Option<(Arc<crate::game_stats::StatsCatalog>, u64)>,
-    replay: crate::game_replay::HighlightRecorder,
-    voice_chat: crate::game_replay::VoiceChatRouter,
-    interactive_props: crate::room_primitives::InteractivePropRuntime,
-    interactive_prop_floor_y: f64,
-    pvp_objective: Option<crate::pvp_mode::PvpObjectiveRuntime>,
-    payload_contacts: Option<crate::pvp_mode::collision::PayloadContacts>,
-    pvp_hud_room_managed: bool,
-    pvp_completion_emitted: bool,
-    pending_match_winner: Option<u8>,
-    last_pvp_payload_pos: Option<[f64; 3]>,
-    last_pvp_hud_key: Option<(u8, i32, u8, u8)>,
-    last_mode_clock_second: Option<u32>,
-    completed_career_records: Vec<(u32, crate::game_progression::CareerMatchRecord)>,
-    player_names: HashMap<u32, String>,
-    workshop_state: workshop_bridge::RoomWorkshopState,
-    #[cfg(feature = "lua-mods")]
-    mod_host: Option<Arc<std::sync::Mutex<crate::mod_script::ModHost>>>,
-    #[cfg(feature = "lua-mods")]
-    mod_state: mod_bridge::RoomModState,
-    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-    debug_rays: Arc<crate::game_debug::DebugRayHistory>,
-    practice_target_bot: Option<PracticeTargetBotState>,
+    pub fn set_disable_practice_spawn_heal(&mut self, disabled: bool) {
+        self.config_mut().disable_practice_spawn_heal = disabled;
+    }
+
+    pub(crate) fn alloc_ecs_order(&mut self) -> u64 {
+        self.actors_index_mut().alloc_order()
+    }
+
+    pub(crate) fn actor_entity_for_wire(&self, wire: u32) -> Option<Entity> {
+        self.actors_index().actor_entity_for_wire(wire)
+    }
+
+    pub(crate) fn actor_status(&self, wire: u32) -> Option<&ActorStatusComponent> {
+        let entity = self.actor_entity_for_wire(wire)?;
+        self.world.get::<ActorStatusComponent>(entity)
+    }
+
+    pub(crate) fn actor_status_mut(
+        &mut self,
+        wire: u32,
+    ) -> Option<bevy_ecs::world::Mut<'_, ActorStatusComponent>> {
+        let entity = self.actor_entity_for_wire(wire)?;
+        if self.world.get::<ActorStatusComponent>(entity).is_none() {
+            self.world
+                .entity_mut(entity)
+                .insert(ActorStatusComponent::default());
+        }
+        self.world.get_mut::<ActorStatusComponent>(entity)
+    }
+
+    pub(crate) fn remove_actor_status(&mut self, wire: u32) {
+        if let Some(entity) = self.actor_entity_for_wire(wire) {
+            if let Ok(mut e) = self.world.get_entity_mut(entity) {
+                e.remove::<ActorStatusComponent>();
+            }
+        }
+    }
 }
 
 struct PracticeTargetBotState {

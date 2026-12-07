@@ -64,7 +64,10 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn self_destruct_bomb_count(&self) -> usize {
-        self.self_destruct_bombs.len()
+        self.world
+            .iter_entities()
+            .filter(|e| e.get::<super::SelfDestructBombComponent>().is_some())
+            .count()
     }
 
     /// Echo Duplicate or possessed alternate body (e.g. D.Va MEKA, Junkrat RIP-Tire):
@@ -78,6 +81,7 @@ impl RoomSimulation {
             let body_template = state.body_template;
             let hero_guid = state.hero;
             let primary = self
+                .config()
                 .script_graphs
                 .as_ref()
                 .and_then(|(graphs, _)| {
@@ -87,14 +91,13 @@ impl RoomSimulation {
                     })
                 })
                 .or_else(|| {
-                    (body_template == self.ability_rules.dva_mech.meka_body)
-                        .then_some(self.ability_rules.dva_mech.pilot_body)
+                    (body_template == self.config().ability_rules.dva_mech.meka_body)
+                        .then_some(self.config().ability_rules.dva_mech.pilot_body)
                 });
             primary.filter(|&primary| primary != body_template)
         });
         let Some(revert_body) = self
-            .active_duplicates
-            .remove(&owner)
+            .remove_active_duplicate(owner)
             .map(|dup| dup.original_body)
             .or(possessed_revert)
         else {
@@ -104,7 +107,7 @@ impl RoomSimulation {
             let max_hp = state.vitals().map_or(200.0, |v| v.maximum());
             let _ = state.heal(max_hp);
         }
-        self.pending_duplicate_reverts.insert(owner, revert_body);
+        self.insert_pending_duplicate_revert(owner, revert_body);
         true
     }
 
@@ -140,7 +143,7 @@ impl RoomSimulation {
                 #[cfg(not(feature = "lua-mods"))]
                 let mod_heal = 1.0;
                 let mut scaled = amount * attacker_out_heal * victim_in_heal * mod_heal;
-                if let Some(status) = self.actor_statuses.get(&wire) {
+                if let Some(status) = self.actor_status(wire) {
                     if status
                         .anti_heal_until
                         .is_some_and(|until| source.frame < until)
@@ -157,8 +160,7 @@ impl RoomSimulation {
             }
             HealthEffect::Damage(amount) => {
                 let invulnerable = self
-                    .actor_statuses
-                    .get(&wire)
+                    .actor_status(wire)
                     .and_then(|s| s.invulnerable_until)
                     .is_some_and(|until| source.frame < until);
                 let base_scaled = if invulnerable {
@@ -192,7 +194,7 @@ impl RoomSimulation {
         let critical = impact.is_some_and(|impact| impact.critical);
         let effect = match effect {
             HealthEffect::Damage(amount) if amount > 0.0 => {
-                let clamp_floor = if let Some(&entity) = self.by_wire.get(&wire) {
+                let clamp_floor = if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
                     self.world.get::<BotState>(entity).and_then(|s| {
                         (!s.bot.dead
                             && self.immortality_floor_active(s.bot.position, s.bot.spawn.team))
@@ -244,14 +246,14 @@ impl RoomSimulation {
                     }
                 }
                 let update = super::bot_health_update(state, killed);
-                self.scripted_health.push(update);
+                self.events_mut().scripted_health.push(update);
                 if delta < 0.0 {
                     self.record_recent_attacker(source.killer, wire, source.frame);
                     if let Some((attacker_owner, attacker_body)) =
                         self.resolve_player_owner(source.killer)
                     {
                         if attacker_body != wire {
-                            self.scoreboard.record_damage(
+                            self.services_mut().scoreboard.record_damage(
                                 attacker_owner,
                                 wire,
                                 -delta,
@@ -259,6 +261,7 @@ impl RoomSimulation {
                                 Self::sim_now_secs(source.frame),
                             );
                             elim_fire = self
+                                .services()
                                 .scoreboard
                                 .preview_elimination_fire(attacker_owner, wire);
                         }
@@ -288,17 +291,21 @@ impl RoomSimulation {
                     );
                 }
                 if killed {
-                    self.soul_anchors.push(super::SoulAnchor {
-                        body: crate::game_replication::BodyId {
+                    self.spawn_soul_anchor(
+                        crate::game_replication::BodyId {
                             entity: wire,
                             generation: 0,
                         },
-                        bot: Some(wire),
-                        team: victim_team,
-                        position: bot_death_pos,
-                        expires_tick: source.frame.saturating_add(62 * 10),
-                    });
-                    self.recent_attackers.remove(&wire);
+                        Some(wire),
+                        victim_team,
+                        bot_death_pos,
+                        source.frame.saturating_add(62 * 10),
+                    );
+                    if let Some(e) = self.actor_entity_for_wire(wire) {
+                        if let Ok(mut ent) = self.world.get_entity_mut(e) {
+                            ent.remove::<super::RecentAttackerComponent>();
+                        }
+                    }
                     self.record_enemy_elimination(source.killer, wire, victim_team, source.frame);
                     #[cfg(feature = "lua-mods")]
                     self.mod_on_kill(source.killer, wire, critical, source.frame, now);
@@ -322,8 +329,8 @@ impl RoomSimulation {
             // Also resolve live room pets and deployables (barriers, turrets, Ice Wall,
             // Immortality Field) so beams, melee, and AoE `ModifyHealth` can damage them.
             if let HealthEffect::Damage(amount) = effect {
-                let is_pet = self.pet_entities.contains_key(&wire);
-                let is_dep = !is_pet && self.deployable_entities.contains_key(&wire);
+                let is_pet = self.actors_index().pet_entities.contains_key(&wire);
+                let is_dep = !is_pet && self.actors_index().deployable_entities.contains_key(&wire);
                 if is_pet || is_dep {
                     let dealt = self.damage_barrier_or_deployable(
                         wire,
@@ -362,20 +369,23 @@ impl RoomSimulation {
                 if let Some((owner, outcome, health)) =
                     self.damage_player_body_by_wire(id, amount, source, evidence)
                 {
-                    self.scripted_health.extend(health);
+                    self.events_mut().scripted_health.extend(health);
                     let mut elim_fire = 100u8;
                     if outcome.dealt > 0.0 {
                         let now_secs = Self::sim_now_secs(source.frame);
                         self.record_recent_attacker(source.killer, wire, source.frame);
                         if source.killer != wire {
-                            self.scoreboard
-                                .record_damage_taken(owner, outcome.dealt, now_secs);
+                            self.services_mut().scoreboard.record_damage_taken(
+                                owner,
+                                outcome.dealt,
+                                now_secs,
+                            );
                         }
                         if let Some((attacker_owner, attacker_body)) =
                             self.resolve_player_owner(source.killer)
                         {
                             if attacker_body != wire {
-                                self.scoreboard.record_damage(
+                                self.services_mut().scoreboard.record_damage(
                                     attacker_owner,
                                     wire,
                                     outcome.dealt,
@@ -383,6 +393,7 @@ impl RoomSimulation {
                                     now_secs,
                                 );
                                 elim_fire = self
+                                    .services()
                                     .scoreboard
                                     .preview_elimination_fire(attacker_owner, wire);
                             }
@@ -409,16 +420,20 @@ impl RoomSimulation {
                             .player_body(id)
                             .map(|s| s.mover.pose().position)
                             .unwrap_or([0.0; 3]);
-                        self.soul_anchors.push(super::SoulAnchor {
-                            body: id,
-                            bot: None,
-                            team: victim_team,
-                            position: death_pos,
-                            expires_tick: source.frame.saturating_add(62 * 10),
-                        });
-                        self.actor_statuses.remove(&wire);
-                        self.recent_attackers.remove(&wire);
-                        self.player_deaths.push(PlayerDeath {
+                        self.spawn_soul_anchor(
+                            id,
+                            None,
+                            victim_team,
+                            death_pos,
+                            source.frame.saturating_add(62 * 10),
+                        );
+                        self.remove_actor_status(wire);
+                        if let Some(e) = self.actor_entity_for_wire(wire) {
+                            if let Ok(mut ent) = self.world.get_entity_mut(e) {
+                                ent.remove::<super::RecentAttackerComponent>();
+                            }
+                        }
+                        self.events_mut().player_deaths.push(PlayerDeath {
                             owner,
                             body: id,
                             source: source.killer,
@@ -430,7 +445,7 @@ impl RoomSimulation {
                             victim_team,
                             source.frame,
                         );
-                        self.scoreboard.record_death(owner, wire);
+                        self.services_mut().scoreboard.record_death(owner, wire);
                         #[cfg(feature = "lua-mods")]
                         self.mod_on_kill(source.killer, wire, critical, source.frame, now);
                     }
@@ -443,7 +458,7 @@ impl RoomSimulation {
                 {
                     let healed = state.heal(amount);
                     if let Some(health) = state.take_health_update() {
-                        self.scripted_health.push(EntityUpdate {
+                        self.events_mut().scripted_health.push(EntityUpdate {
                             entity: wire,
                             operation: Some(Operation::Update(vec![health])),
                             ..Default::default()
@@ -465,14 +480,13 @@ impl RoomSimulation {
         if self.actor_combat_modifiers(wire).4 {
             return true;
         }
-        self.actor_statuses
-            .get(&wire)
+        self.actor_status(wire)
             .and_then(|s| s.cc_immune_until)
             .is_some_and(|until| tick < until)
     }
 
     pub(super) fn wake_sleeping_actor(&mut self, wire: u32, tick: u32) -> Result<(), CombatError> {
-        let was_sleeping = self.actor_statuses.get_mut(&wire).and_then(|status| {
+        let was_sleeping = self.actor_status_mut(wire).and_then(|mut status| {
             if status.sleep_until.is_some_and(|until| tick < until) {
                 status.sleep_until = None;
                 Some(status.stunned_until.unwrap_or(tick).saturating_sub(tick))
@@ -527,13 +541,14 @@ impl RoomSimulation {
         } else {
             return false;
         }
-        let entry = self.actor_statuses.entry(wire).or_default();
-        let slot = match kind {
-            super::status_scripts::Control::Sleep => &mut entry.sleep_until,
-            super::status_scripts::Control::Stun => &mut entry.stunned_until,
-        };
-        let until = tick.saturating_add(ticks);
-        *slot = Some(slot.map_or(until, |previous| previous.max(until)));
+        if let Some(mut entry) = self.actor_status_mut(wire) {
+            let slot = match kind {
+                super::status_scripts::Control::Sleep => &mut entry.sleep_until,
+                super::status_scripts::Control::Stun => &mut entry.stunned_until,
+            };
+            let until = tick.saturating_add(ticks);
+            *slot = Some(slot.map_or(until, |previous| previous.max(until)));
+        }
         true
     }
 
@@ -551,16 +566,25 @@ impl RoomSimulation {
         use super::status_scripts::Control;
         use crate::hero_ability_rules::ProjectileStatusEffectBehavior as EffectBehavior;
 
-        let Some(behavior) = self.ability_rules.projectile_status_effect(effect_guid) else {
+        let Some(behavior) = self
+            .config()
+            .ability_rules
+            .projectile_status_effect(effect_guid)
+        else {
             return;
         };
-        let graph = self.ability_rules.status_script(effect_guid);
+        let graph = self.config().ability_rules.status_script(effect_guid);
         if !self.admits_projectile_control(target_wire, effect_guid) {
             return;
         }
-        let graphs = self.script_graphs.as_ref().map(|(g, _)| g.as_ref());
+        let graphs = self
+            .config()
+            .script_graphs
+            .as_ref()
+            .map(|(g, _)| std::sync::Arc::clone(g));
         let authored_secs = |wrapper_graph: u32, fallback: f64| -> f64 {
             graphs
+                .as_deref()
                 .and_then(|store| extract_wrapper_stun_seconds(store, wrapper_graph))
                 .unwrap_or(fallback)
         };
@@ -591,7 +615,7 @@ impl RoomSimulation {
                         tick,
                     );
                     if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                        self.scoreboard.record_offensive_assist_link(
+                        self.services_mut().scoreboard.record_offensive_assist_link(
                             owner,
                             target_wire,
                             Self::sim_now_secs(tick),
@@ -621,7 +645,7 @@ impl RoomSimulation {
                         tick,
                     );
                     if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                        self.scoreboard.record_offensive_assist_link(
+                        self.services_mut().scoreboard.record_offensive_assist_link(
                             owner,
                             target_wire,
                             Self::sim_now_secs(tick),
@@ -635,14 +659,23 @@ impl RoomSimulation {
                 fallback_secs,
             } if !is_ally => {
                 if !self.actor_is_cc_immune(target_wire, tick) {
-                    let entry = self.actor_statuses.entry(target_wire).or_default();
-                    if tick.saturating_sub(entry.chill_last_tick) > 62 {
-                        entry.chill_stacks = 0;
-                    }
-                    entry.chill_last_tick = tick;
-                    entry.chill_stacks = entry.chill_stacks.saturating_add(1);
-                    if entry.chill_stacks >= stacks {
-                        entry.chill_stacks = 0;
+                    let triggered_freeze =
+                        if let Some(mut entry) = self.actor_status_mut(target_wire) {
+                            if tick.saturating_sub(entry.chill_last_tick) > 62 {
+                                entry.chill_stacks = 0;
+                            }
+                            entry.chill_last_tick = tick;
+                            entry.chill_stacks = entry.chill_stacks.saturating_add(1);
+                            if entry.chill_stacks >= stacks {
+                                entry.chill_stacks = 0;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                    if triggered_freeze {
                         let freeze_ticks =
                             secs_to_ticks(authored_secs(wrapper_graph, fallback_secs));
                         self.apply_actor_stun(target_wire, tick, freeze_ticks);
@@ -654,7 +687,7 @@ impl RoomSimulation {
                             tick,
                         );
                         if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                            self.scoreboard.record_offensive_assist_link(
+                            self.services_mut().scoreboard.record_offensive_assist_link(
                                 owner,
                                 target_wire,
                                 Self::sim_now_secs(tick),
@@ -666,24 +699,28 @@ impl RoomSimulation {
             EffectBehavior::HealModifier { duration_secs } => {
                 let ticks = secs_to_ticks(duration_secs);
                 let until = tick.saturating_add(ticks);
-                let entry = self.actor_statuses.entry(target_wire).or_default();
+                if let Some(mut entry) = self.actor_status_mut(target_wire) {
+                    if is_ally {
+                        entry.heal_boost_until = Some(until);
+                    } else {
+                        entry.anti_heal_until = Some(until);
+                    }
+                }
                 if is_ally {
-                    entry.heal_boost_until = Some(until);
                     if let (Some((supporter, _)), Some((ally, _))) = (
                         self.resolve_player_owner(source_wire),
                         self.resolve_player_owner(target_wire),
                     ) {
-                        self.scoreboard.record_defensive_assist_link(
+                        self.services_mut().scoreboard.record_defensive_assist_link(
                             supporter,
                             ally,
                             Self::sim_now_secs(tick),
                         );
                     }
                 } else {
-                    entry.anti_heal_until = Some(until);
                     self.emit_status_vfx_feedback(source_wire, target_wire);
                     if let Some((owner, _)) = self.resolve_player_owner(source_wire) {
-                        self.scoreboard.record_offensive_assist_link(
+                        self.services_mut().scoreboard.record_offensive_assist_link(
                             owner,
                             target_wire,
                             Self::sim_now_secs(tick),
@@ -696,17 +733,40 @@ impl RoomSimulation {
                 total_heal,
             } if is_ally => {
                 let ticks = secs_to_ticks(duration_secs).clamp(1, u32::from(u16::MAX)) as u16;
-                let entry = self.actor_statuses.entry(target_wire).or_default();
-                entry.hot_ticks = ticks;
-                entry.hot_per_tick = total_heal / f64::from(ticks);
-                entry.hot_source = source_wire;
+                if let Some(mut entry) = self.actor_status_mut(target_wire) {
+                    entry.hot_ticks = ticks;
+                    entry.hot_per_tick = total_heal / f64::from(ticks);
+                    entry.hot_source = source_wire;
+                }
             }
             _ => {}
         }
     }
 
     pub(super) fn step_status_effects(&mut self, tick: u32) {
-        if self.actor_statuses.is_empty() {
+        let active_entities: Vec<(u32, bevy_ecs::entity::Entity, bool)> = {
+            let idx = self.actors_index();
+            idx.by_wire
+                .iter()
+                .filter_map(|(&wire, &entity)| {
+                    self.world.get::<super::ActorStatusComponent>(entity)?;
+                    let alive = self
+                        .world
+                        .get::<BotState>(entity)
+                        .is_some_and(|s| !s.bot.dead);
+                    Some((wire, entity, alive))
+                })
+                .chain(idx.players_by_wire.iter().filter_map(|(&wire, &entity)| {
+                    self.world.get::<super::ActorStatusComponent>(entity)?;
+                    let alive = self
+                        .world
+                        .get::<PlayerBodyState>(entity)
+                        .is_some_and(|p| p.alive());
+                    Some((wire, entity, alive))
+                }))
+                .collect()
+        };
+        if active_entities.is_empty() {
             self.settle_control_scripts(tick);
             return;
         }
@@ -715,94 +775,100 @@ impl RoomSimulation {
         let mut unstunned_players = Vec::new();
         let mut rooted_wires = Vec::new();
         let mut hook_pulls: Vec<(u32, u32, [f64; 3])> = Vec::new();
-        let mut dead_wires = Vec::new();
-        for (&wire, status) in &self.actor_statuses {
-            let alive = if let Some(&entity) = self.by_wire.get(&wire) {
-                self.world
-                    .get::<BotState>(entity)
-                    .is_some_and(|s| !s.bot.dead)
-            } else if let Some(&entity) = self.players_by_wire.get(&wire) {
-                self.world
-                    .get::<PlayerBodyState>(entity)
-                    .is_some_and(|p| p.alive())
+        for &(wire, entity, alive) in &active_entities {
+            if !alive {
+                if self
+                    .world
+                    .get::<super::ActorStatusComponent>(entity)
+                    .is_some_and(|s| s.stunned_until.is_some())
+                {
+                    unstunned_players.push(wire);
+                }
+                if let Ok(mut e) = self.world.get_entity_mut(entity) {
+                    e.remove::<super::ActorStatusComponent>();
+                }
+            }
+        }
+        self.settle_control_scripts(tick);
+        for (wire, entity, alive) in active_entities {
+            if !alive {
+                continue;
+            }
+            let keep = if let Some(mut status) =
+                self.world.get_mut::<super::ActorStatusComponent>(entity)
+            {
+                if status.anti_heal_until.is_some_and(|until| tick >= until) {
+                    status.anti_heal_until = None;
+                }
+                if status.heal_boost_until.is_some_and(|until| tick >= until) {
+                    status.heal_boost_until = None;
+                }
+                if status.sleep_until.is_some_and(|until| tick >= until) {
+                    status.sleep_until = None;
+                    unstunned_players.push(wire);
+                }
+                if status.stunned_until.is_some_and(|until| tick >= until) {
+                    status.stunned_until = None;
+                    unstunned_players.push(wire);
+                }
+                if status.hacked_until.is_some_and(|until| tick >= until) {
+                    status.hacked_until = None;
+                }
+                if status.invulnerable_until.is_some_and(|until| tick >= until) {
+                    status.invulnerable_until = None;
+                }
+                if status.cc_immune_until.is_some_and(|until| tick >= until) {
+                    status.cc_immune_until = None;
+                }
+                if status.chill_stacks > 0 && tick.saturating_sub(status.chill_last_tick) > 94 {
+                    status.chill_stacks = 0;
+                }
+                if status.rooted_until.is_some_and(|until| tick >= until) {
+                    status.rooted_until = None;
+                } else if status.rooted_until.is_some() {
+                    rooted_wires.push(wire);
+                }
+                if let Some((puller, dest, until)) = status.hook_pull {
+                    if tick >= until {
+                        status.hook_pull = None;
+                    } else {
+                        hook_pulls.push((wire, puller, dest));
+                    }
+                }
+                if status.beam_charge > 0.0 && tick.saturating_sub(status.beam_last_hit_tick) > 124
+                {
+                    status.beam_charge = (status.beam_charge - 0.015).max(0.0);
+                }
+                if status.hot_ticks > 0 {
+                    status.hot_ticks -= 1;
+                    heals.push((status.hot_source, wire, status.hot_per_tick));
+                }
+                if status.dot_ticks > 0 {
+                    status.dot_ticks -= 1;
+                    dots.push((status.dot_source, wire, status.dot_per_tick));
+                }
+                status.anti_heal_until.is_some()
+                    || status.heal_boost_until.is_some()
+                    || status.sleep_until.is_some()
+                    || status.stunned_until.is_some()
+                    || status.hacked_until.is_some()
+                    || status.invulnerable_until.is_some()
+                    || status.cc_immune_until.is_some()
+                    || status.rooted_until.is_some()
+                    || status.hook_pull.is_some()
+                    || status.beam_charge > 0.0
+                    || status.chill_stacks > 0
+                    || status.hot_ticks > 0
+                    || status.dot_ticks > 0
             } else {
                 false
             };
-            if !alive {
-                dead_wires.push(wire);
-                if status.stunned_until.is_some() {
-                    unstunned_players.push(wire);
+            if !keep {
+                if let Ok(mut e) = self.world.get_entity_mut(entity) {
+                    e.remove::<super::ActorStatusComponent>();
                 }
             }
         }
-        for wire in dead_wires {
-            self.actor_statuses.remove(&wire);
-        }
-        self.settle_control_scripts(tick);
-        self.actor_statuses.retain(|&wire, status| {
-            if status.anti_heal_until.is_some_and(|until| tick >= until) {
-                status.anti_heal_until = None;
-            }
-            if status.heal_boost_until.is_some_and(|until| tick >= until) {
-                status.heal_boost_until = None;
-            }
-            if status.sleep_until.is_some_and(|until| tick >= until) {
-                status.sleep_until = None;
-                unstunned_players.push(wire);
-            }
-            if status.stunned_until.is_some_and(|until| tick >= until) {
-                status.stunned_until = None;
-                unstunned_players.push(wire);
-            }
-            if status.hacked_until.is_some_and(|until| tick >= until) {
-                status.hacked_until = None;
-            }
-            if status.invulnerable_until.is_some_and(|until| tick >= until) {
-                status.invulnerable_until = None;
-            }
-            if status.cc_immune_until.is_some_and(|until| tick >= until) {
-                status.cc_immune_until = None;
-            }
-            if status.chill_stacks > 0 && tick.saturating_sub(status.chill_last_tick) > 94 {
-                status.chill_stacks = 0;
-            }
-            if status.rooted_until.is_some_and(|until| tick >= until) {
-                status.rooted_until = None;
-            } else if status.rooted_until.is_some() {
-                rooted_wires.push(wire);
-            }
-            if let Some((puller, dest, until)) = status.hook_pull {
-                if tick >= until {
-                    status.hook_pull = None;
-                } else {
-                    hook_pulls.push((wire, puller, dest));
-                }
-            }
-            if status.beam_charge > 0.0 && tick.saturating_sub(status.beam_last_hit_tick) > 124 {
-                status.beam_charge = (status.beam_charge - 0.015).max(0.0);
-            }
-            if status.hot_ticks > 0 {
-                status.hot_ticks -= 1;
-                heals.push((status.hot_source, wire, status.hot_per_tick));
-            }
-            if status.dot_ticks > 0 {
-                status.dot_ticks -= 1;
-                dots.push((status.dot_source, wire, status.dot_per_tick));
-            }
-            status.anti_heal_until.is_some()
-                || status.heal_boost_until.is_some()
-                || status.sleep_until.is_some()
-                || status.stunned_until.is_some()
-                || status.hacked_until.is_some()
-                || status.invulnerable_until.is_some()
-                || status.cc_immune_until.is_some()
-                || status.rooted_until.is_some()
-                || status.hook_pull.is_some()
-                || status.beam_charge > 0.0
-                || status.chill_stacks > 0
-                || status.hot_ticks > 0
-                || status.dot_ticks > 0
-        });
         // Clamp horizontal velocity to zero on rooted targets (e.g. Junkrat Steel Trap).
         for wire in rooted_wires {
             if let Some(id) = self.player_handle_for_wire(wire) {
@@ -817,6 +883,7 @@ impl RoomSimulation {
         }
         // Step 2-stage Chain Hook pulls with LOS break validation.
         let frame_arc = self
+            .spatial()
             .spatial_frame
             .as_ref()
             .map(|(_, f)| std::sync::Arc::clone(f));
@@ -832,7 +899,7 @@ impl RoomSimulation {
             let dz = dest[2] - vpos[2];
             let dist = dx.hypot(dy).hypot(dz);
             if dist <= 0.6 {
-                if let Some(st) = self.actor_statuses.get_mut(&victim) {
+                if let Some(mut st) = self.actor_status_mut(victim) {
                     st.hook_pull = None;
                 }
                 continue;
@@ -857,7 +924,7 @@ impl RoomSimulation {
                     .is_some()
             });
             if los_broken {
-                if let Some(st) = self.actor_statuses.get_mut(&victim) {
+                if let Some(mut st) = self.actor_status_mut(victim) {
                     st.hook_pull = None;
                 }
                 continue;
@@ -875,8 +942,7 @@ impl RoomSimulation {
         }
         for wire in unstunned_players {
             if self
-                .actor_statuses
-                .get(&wire)
+                .actor_status(wire)
                 .is_some_and(|s| s.sleep_until.is_some() || s.stunned_until.is_some())
             {
                 continue;

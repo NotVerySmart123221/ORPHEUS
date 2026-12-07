@@ -384,7 +384,7 @@ fn admitted_health_request_cannot_credit_a_replacement_source() {
     room.prepare_spatial_frame(tick).unwrap();
     let queue_damage = |room: &RoomSimulation| {
         let mut requests = RoomScriptRequests::default();
-        let frame = &room.spatial_frame.as_ref().unwrap().1;
+        let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
         assert!(requests.queue_health(frame, target, -input.generic_damage));
         requests.take().pop().unwrap()
     };
@@ -399,13 +399,13 @@ fn admitted_health_request_cannot_credit_a_replacement_source() {
     let replacement = room.world.spawn(body).id();
     assert_ne!(replacement, previous.entity);
     assert_eq!(
-        room.by_wire.insert(source, replacement),
+        room.actors_index_mut().by_wire.insert(source, replacement),
         Some(previous.entity)
     );
 
     room.settle_script_request(stale, previous, tick, now)
         .unwrap();
-    assert!(room.health_events.pending.is_empty());
+    assert!(room.services().health_events.pending.is_empty());
     assert!(room.take_scripted_health().is_empty());
     assert_eq!(
         room.body_healths().unwrap()[&target],
@@ -435,11 +435,16 @@ fn admitted_health_request_cannot_credit_a_replacement_source() {
         room.body_healths().unwrap()[&target],
         expected.health_after_current_dead_source_request
     );
-    let change = room.health_events.pending.pop_front().unwrap();
+    let change = room
+        .services_mut()
+        .health_events
+        .pending
+        .pop_front()
+        .unwrap();
     assert!(change.source == Some(current));
     assert_eq!(change.target.wire, target);
     assert_eq!(change.delta, -input.generic_damage);
-    assert!(room.health_events.pending.is_empty());
+    assert!(room.services().health_events.pending.is_empty());
 }
 
 #[test]
@@ -546,7 +551,7 @@ fn native_room_health_events_keep_actual_deltas_and_hit_tag_availability_in_orde
         assert!(room.settle_health(bot, effect, dealer, now).unwrap());
     }
 
-    let changes = std::mem::take(&mut room.health_events.pending);
+    let changes = std::mem::take(&mut room.services_mut().health_events.pending);
     assert_eq!(changes.len(), expected.ordered_outcomes.len());
     for (change, outcome) in changes.into_iter().zip(expected.ordered_outcomes) {
         // Every damage on this fixture's ordinary pools reports a known empty
@@ -644,14 +649,22 @@ fn room_events_carry_actual_named_shield_losses_for_weapon_and_direct_damage() {
     }
 
     assert_eq!(
-        room.health_events.pending.len(),
+        room.services().health_events.pending.len(),
         input.expected_losses.len()
     );
     assert_eq!(
-        room.health_events.pending[0].named_pool_losses.as_deref(),
+        room.services().health_events.pending[0]
+            .named_pool_losses
+            .as_deref(),
         Some(hit.damage.named_pool_losses.as_slice())
     );
-    for (change, expected) in room.health_events.pending.iter().zip(input.expected_losses) {
+    for (change, expected) in room
+        .services()
+        .health_events
+        .pending
+        .iter()
+        .zip(input.expected_losses)
+    {
         let expected = expected.map(|losses| {
             losses
                 .into_iter()
@@ -685,7 +698,7 @@ fn settled_health_facts_stay_with_the_original_target_generation() {
         )
         .unwrap()
     );
-    assert!(room.health_events.pending.is_empty());
+    assert!(room.services().health_events.pending.is_empty());
     room.enable_host_health_events();
     assert!(
         room.settle_health(
@@ -708,8 +721,18 @@ fn settled_health_facts_stay_with_the_original_target_generation() {
     )
     .unwrap()
     .unwrap();
-    let heal = room.health_events.pending.pop_front().unwrap();
-    let hit = room.health_events.pending.pop_front().unwrap();
+    let heal = room
+        .services_mut()
+        .health_events
+        .pending
+        .pop_front()
+        .unwrap();
+    let hit = room
+        .services_mut()
+        .health_events
+        .pending
+        .pop_front()
+        .unwrap();
     assert_eq!(spawn_player(&mut room, 2).entity, source.entity);
     for (change, delta, killed, hit_tags, facts) in [
         (
@@ -750,15 +773,18 @@ fn settled_health_facts_stay_with_the_original_target_generation() {
         );
     }
 
-    let previous = room.by_wire[&target];
+    let previous = room.actors_index().by_wire[&target];
     let body = room.world.entity_mut(previous).take::<BotState>().unwrap();
     assert!(room.world.despawn(previous));
     let replacement = room.world.spawn(body).id();
     assert_ne!(replacement, previous);
-    assert_eq!(room.by_wire.insert(target, replacement), Some(previous));
+    assert_eq!(
+        room.actors_index_mut().by_wire.insert(target, replacement),
+        Some(previous)
+    );
     assert!(heal.resolve(&room).is_none());
     assert!(hit.resolve(&room).is_none());
-    assert!(room.health_events.pending.is_empty());
+    assert!(room.services().health_events.pending.is_empty());
 }
 
 #[test]

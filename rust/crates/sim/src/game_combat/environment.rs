@@ -4,65 +4,125 @@ use std::time::Duration;
 
 use crate::{map_environment::MapEnvironment, vitals::Death};
 
-use super::{CombatError, PlayerBodyState, RoomSimulation, health::HealthEffect};
+use super::{
+    CombatError, Entity, HealthPackComponent, JumpPadCooldownComponent, PlayerBodyState,
+    RoomSimulation, health::HealthEffect,
+};
 
 #[cfg(test)]
 mod tests;
 
 impl RoomSimulation {
+    fn sync_health_pack_entities(&mut self) {
+        let specs: Vec<_> = self.config().environment.health_packs().to_vec();
+        let existing_count = self
+            .world
+            .iter_entities()
+            .filter(|e| e.get::<HealthPackComponent>().is_some())
+            .count();
+        if existing_count == specs.len() {
+            return;
+        }
+        let stale: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| e.get::<HealthPackComponent>().map(|_| e.id()))
+            .collect();
+        for entity in stale {
+            let _ = self.world.despawn(entity);
+        }
+        for (index, pack) in specs.into_iter().enumerate() {
+            self.world.spawn(HealthPackComponent {
+                index,
+                position: pack.position,
+                ready_at_tick: 0,
+                hacked_by: None,
+                last_picker: 0,
+                generation: 0,
+                was_cooling_down: false,
+                cooldown_ticks: 0,
+            });
+        }
+    }
+
     pub fn set_environment(&mut self, environment: MapEnvironment) {
-        let pack_count = environment.health_packs().len();
-        self.environment = environment;
-        self.health_pack_states = vec![Default::default(); pack_count];
+        let stale: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| e.get::<HealthPackComponent>().map(|_| e.id()))
+            .collect();
+        for entity in stale {
+            let _ = self.world.despawn(entity);
+        }
+        let specs: Vec<_> = environment.health_packs().to_vec();
+        self.config_mut().environment = environment;
+        for (index, pack) in specs.into_iter().enumerate() {
+            self.world.spawn(HealthPackComponent {
+                index,
+                position: pack.position,
+                ready_at_tick: 0,
+                hacked_by: None,
+                last_picker: 0,
+                generation: 0,
+                was_cooling_down: false,
+                cooldown_ticks: 0,
+            });
+        }
     }
 
     pub fn player_respawn_delay(&self, mode: u64) -> Option<Duration> {
-        self.environment.player_respawn_delay(mode)
+        self.config().environment.player_respawn_delay(mode)
     }
 
     pub(crate) fn hack_health_pack(&mut self, position: [f64; 3], team: u8, tick: u32) -> bool {
-        let packs = self.environment.health_packs();
-        if self.health_pack_states.len() != packs.len() {
-            self.health_pack_states
-                .resize(packs.len(), Default::default());
-        }
-        let rule = self.ability_rules.sombra_hack;
-        let mut best: Option<(usize, f64)> = None;
-        for (idx, pack) in packs.iter().enumerate() {
+        self.sync_health_pack_entities();
+        let rule = self.config().ability_rules.sombra_hack;
+        let mut best: Option<(Entity, f64)> = None;
+        for e in self.world.iter_entities() {
+            let Some(pack) = e.get::<HealthPackComponent>() else {
+                continue;
+            };
             let d = (pack.position[0] - position[0])
                 .hypot(pack.position[1] - position[1])
                 .hypot(pack.position[2] - position[2]);
             if d <= rule.health_pack_range && best.is_none_or(|(_, prev)| d < prev) {
-                best = Some((idx, d));
+                best = Some((e.id(), d));
             }
         }
-        let Some((idx, _)) = best else {
+        let Some((entity, _)) = best else {
             return false;
         };
-        self.health_pack_states[idx].hacked_by =
-            Some((team, tick.saturating_add(rule.health_pack_duration_ticks)));
-        true
+        if let Some(mut pack) = self.world.get_mut::<HealthPackComponent>(entity) {
+            pack.hacked_by = Some((team, tick.saturating_add(rule.health_pack_duration_ticks)));
+            return true;
+        }
+        false
     }
 
     pub(crate) fn health_pack_visual_states(
         &self,
         tick: u32,
     ) -> Vec<crate::game_combat::HealthPackVisual> {
-        self.environment
-            .health_packs()
+        let mut by_index: Vec<(usize, HealthPackComponent)> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| e.get::<HealthPackComponent>().map(|c| (c.index, *c)))
+            .collect();
+        by_index.sort_by_key(|(idx, _)| *idx);
+        let packs = self.config().environment.health_packs();
+        packs
             .iter()
             .enumerate()
             .map(|(idx, pack)| {
-                let state = self
-                    .health_pack_states
-                    .get(idx)
-                    .copied()
-                    .unwrap_or_default();
-                let ready = tick >= state.ready_at_tick;
-                let total_ticks = if state.cooldown_ticks > 0 {
-                    state.cooldown_ticks
+                let state = by_index.iter().find(|(i, _)| *i == idx).map(|(_, c)| *c);
+                let ready_at = state.map_or(0, |s| s.ready_at_tick);
+                let ready = tick >= ready_at;
+                let hacked = state.is_some_and(|s| s.hacked_by.is_some());
+                let cooldown_ticks = state.map_or(0, |s| s.cooldown_ticks);
+                let total_ticks = if cooldown_ticks > 0 {
+                    cooldown_ticks
                 } else {
-                    pack.respawn_ticks(state.hacked_by.is_some())
+                    pack.respawn_ticks(hacked)
                 };
                 let cooldown_secs = if pack.mega { 15.0 } else { 10.0 };
                 let remaining_ms = if ready {
@@ -73,8 +133,12 @@ impl RoomSimulation {
                 crate::game_combat::HealthPackVisual {
                     mega: pack.mega,
                     ready,
-                    picker: if ready { 0 } else { state.last_picker },
-                    generation: state.generation.max(1),
+                    picker: if ready {
+                        0
+                    } else {
+                        state.map_or(0, |s| s.last_picker)
+                    },
+                    generation: state.map_or(1, |s| s.generation.max(1)),
                     cooldown_secs,
                     remaining_ms,
                 }
@@ -83,7 +147,7 @@ impl RoomSimulation {
     }
 
     pub(crate) fn practice_spawn_room_contains(&self, pos: [f64; 3]) -> bool {
-        self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
+        self.config().map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
             && Self::practice_spawn_room_box(pos)
     }
 
@@ -94,19 +158,19 @@ impl RoomSimulation {
     }
 
     pub(crate) fn player_position(&self, wire: u32) -> Option<[f64; 3]> {
-        let &entity = self.players_by_wire.get(&wire)?;
+        let &entity = self.actors_index().players_by_wire.get(&wire)?;
         let state = self.world.get::<PlayerBodyState>(entity)?;
         Some(state.mover.pose().position)
     }
 
     /// Whether this room defines hero-select zones (spawn rooms) at all.
     pub(crate) fn hero_select_zoned(&self) -> bool {
-        self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
-            || self.pvp_objective.is_some()
+        self.config().map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
+            || self.services().pvp_objective.is_some()
     }
 
     pub(crate) fn player_in_spawn_room(&self, wire: u32) -> bool {
-        let Some(&entity) = self.players_by_wire.get(&wire) else {
+        let Some(&entity) = self.actors_index().players_by_wire.get(&wire) else {
             return false;
         };
         let Some(state) = self.world.get::<PlayerBodyState>(entity) else {
@@ -114,9 +178,9 @@ impl RoomSimulation {
         };
         let pos = state.mover.pose().position;
         let team = state.team;
-        if self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP) {
+        if self.config().map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP) {
             team == 0 && self.practice_spawn_room_contains(pos)
-        } else if let Some(pvp) = &self.pvp_objective {
+        } else if let Some(pvp) = &self.services().pvp_objective {
             pvp.in_healing_room(team, pos)
         } else {
             false
@@ -130,38 +194,42 @@ impl RoomSimulation {
     ) -> Result<(), CombatError> {
         self.step_health_packs_and_jump_pads(tick, now)?;
         #[cfg(any(test, feature = "test-support"))]
-        let allow_practice_spawn_heal = !self.disable_practice_spawn_heal;
+        let allow_practice_spawn_heal = !self.config().disable_practice_spawn_heal;
         #[cfg(not(any(test, feature = "test-support")))]
         let allow_practice_spawn_heal = true;
-        if self.map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
+        if self.config().map_guid == Some(crate::game_content::PRACTICE_RANGE_MAP)
             && allow_practice_spawn_heal
         {
             let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
-            let wires: Vec<u32> = self.players_by_wire.keys().copied().collect();
-            for wire in wires {
-                let Some(&entity) = self.players_by_wire.get(&wire) else {
-                    continue;
-                };
-                let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) else {
-                    continue;
-                };
-                if state.team != 0 || !state.alive() {
-                    continue;
+            let players: Vec<(u32, Entity)> = self
+                .actors_index()
+                .players_by_wire
+                .iter()
+                .map(|(&wire, &entity)| (wire, entity))
+                .collect();
+            for (wire, entity) in players {
+                let mut health_update = None;
+                if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) {
+                    if state.team == 0
+                        && state.alive()
+                        && Self::practice_spawn_room_box(state.mover.pose().position)
+                        && state.heal(400.0 * dt) > 0.0
+                    {
+                        health_update = state.take_health_update();
+                    }
                 }
-                if Self::practice_spawn_room_box(state.mover.pose().position)
-                    && state.heal(400.0 * dt) > 0.0
-                {
-                    if let Some(component) = state.take_health_update() {
-                        self.scripted_health.push(crate::world::EntityUpdate {
+                if let Some(component) = health_update {
+                    self.events_mut()
+                        .scripted_health
+                        .push(crate::world::EntityUpdate {
                             entity: wire,
                             operation: Some(crate::world::Operation::Update(vec![component])),
                             ..Default::default()
                         });
-                    }
                 }
             }
         }
-        if self.environment.is_empty() {
+        if self.config().environment.is_empty() {
             return Ok(());
         }
 
@@ -170,12 +238,12 @@ impl RoomSimulation {
             let state = state?;
             if !state.bot.dead
                 && state.vitals.death().is_none()
-                && self.environment.lethal_at(state.bot.position)
+                && self.config().environment.lethal_at(state.bot.position)
             {
                 victims.push(state.bot.entity);
             }
         }
-        for (&wire, &entity) in &self.players_by_wire {
+        for (&wire, &entity) in &self.actors_index().players_by_wire {
             let state = self
                 .world
                 .get::<PlayerBodyState>(entity)
@@ -188,7 +256,10 @@ impl RoomSimulation {
             }
             if state.alive()
                 && state.vitals().is_some()
-                && self.environment.lethal_at(state.mover.pose().position)
+                && self
+                    .config()
+                    .environment
+                    .lethal_at(state.mover.pose().position)
             {
                 victims.push(wire);
             }
@@ -211,7 +282,7 @@ impl RoomSimulation {
             {
                 if killer != 0 && outcome.killed {
                     if let Some((attacker_owner, _)) = self.resolve_player_owner(killer) {
-                        self.scoreboard.record_elimination_detail(
+                        self.services_mut().scoreboard.record_elimination_detail(
                             attacker_owner,
                             false,
                             true,
@@ -239,24 +310,31 @@ impl RoomSimulation {
         tick: u32,
         now: Duration,
     ) -> Result<(), CombatError> {
-        let pack_specs: Vec<_> = self.environment.health_packs().to_vec();
+        let pack_specs: Vec<_> = self.config().environment.health_packs().to_vec();
         if !pack_specs.is_empty() {
-            if self.health_pack_states.len() != pack_specs.len() {
-                self.health_pack_states
-                    .resize(pack_specs.len(), Default::default());
-            }
-            for state in &mut self.health_pack_states {
-                if state.hacked_by.is_some_and(|(_, until)| tick >= until) {
-                    state.hacked_by = None;
-                }
-                if state.was_cooling_down && tick >= state.ready_at_tick {
-                    state.was_cooling_down = false;
-                    state.last_picker = 0;
-                    state.cooldown_ticks = 0;
-                    state.generation = (state.generation.max(1) % 3) + 1;
+            self.sync_health_pack_entities();
+            let mut pack_entities: Vec<(usize, Entity)> = self
+                .world
+                .iter_entities()
+                .filter_map(|e| e.get::<HealthPackComponent>().map(|c| (c.index, e.id())))
+                .collect();
+            pack_entities.sort_by_key(|(idx, _)| *idx);
+
+            for &(_, entity) in &pack_entities {
+                if let Some(mut state) = self.world.get_mut::<HealthPackComponent>(entity) {
+                    if state.hacked_by.is_some_and(|(_, until)| tick >= until) {
+                        state.hacked_by = None;
+                    }
+                    if state.was_cooling_down && tick >= state.ready_at_tick {
+                        state.was_cooling_down = false;
+                        state.last_picker = 0;
+                        state.cooldown_ticks = 0;
+                        state.generation = (state.generation.max(1) % 3) + 1;
+                    }
                 }
             }
             let players: Vec<(u32, u8, [f64; 3], bool)> = self
+                .actors_index()
                 .players_by_wire
                 .iter()
                 .filter_map(|(&wire, &entity)| {
@@ -266,12 +344,17 @@ impl RoomSimulation {
                     Some((wire, p.team, p.mover.pose().position, wounded))
                 })
                 .collect();
-            let mut pickups: Vec<(usize, u32, f64, bool)> = Vec::new();
-            for (idx, pack) in pack_specs.iter().enumerate() {
-                let st = self.health_pack_states[idx];
+            let mut pickups: Vec<(Entity, usize, u32, f64, bool)> = Vec::new();
+            for &(idx, entity) in &pack_entities {
+                let Some(st) = self.world.get::<HealthPackComponent>(entity).copied() else {
+                    continue;
+                };
                 if tick < st.ready_at_tick {
                     continue;
                 }
+                let Some(pack) = pack_specs.get(idx) else {
+                    continue;
+                };
                 for &(wire, team, pos, wounded) in &players {
                     if !wounded {
                         continue;
@@ -282,7 +365,13 @@ impl RoomSimulation {
                     let d = (pos[0] - pack.position[0]).hypot(pos[2] - pack.position[2]);
                     let dy = (pos[1] - pack.position[1]).abs();
                     if d <= 1.6 && dy <= 1.5 {
-                        pickups.push((idx, wire, pack.heal_amount(), st.hacked_by.is_some()));
+                        pickups.push((
+                            entity,
+                            idx,
+                            wire,
+                            pack.heal_amount(),
+                            st.hacked_by.is_some(),
+                        ));
                         break;
                     }
                 }
@@ -292,25 +381,26 @@ impl RoomSimulation {
                 frame: tick,
                 killer: 0,
             };
-            for (idx, wire, amount, hacked) in pickups {
+            for (entity, idx, wire, amount, hacked) in pickups {
                 if let Some(outcome) =
                     self.apply_health(wire, HealthEffect::Heal(amount), cause, now, None)?
                 {
                     if outcome.delta > 0.0 {
                         let respawn_ticks = pack_specs[idx].respawn_ticks(hacked);
-                        let st = &mut self.health_pack_states[idx];
-                        st.ready_at_tick = tick.saturating_add(respawn_ticks);
-                        st.last_picker = wire;
-                        st.was_cooling_down = true;
-                        st.cooldown_ticks = respawn_ticks;
+                        if let Some(mut st) = self.world.get_mut::<HealthPackComponent>(entity) {
+                            st.ready_at_tick = tick.saturating_add(respawn_ticks);
+                            st.last_picker = wire;
+                            st.was_cooling_down = true;
+                            st.cooldown_ticks = respawn_ticks;
+                        }
                     }
                 }
             }
         }
-        let pads: Vec<_> = self.environment.jump_pads().to_vec();
+        let pads: Vec<_> = self.config().environment.jump_pads().to_vec();
         if !pads.is_empty() {
             let mut launches = Vec::new();
-            for (&wire, &entity) in &self.players_by_wire {
+            for (&wire, &entity) in &self.actors_index().players_by_wire {
                 let Some(p) = self.world.get::<PlayerBodyState>(entity) else {
                     continue;
                 };
@@ -318,9 +408,9 @@ impl RoomSimulation {
                     continue;
                 }
                 if self
-                    .jump_pad_cooldowns
-                    .get(&wire)
-                    .is_some_and(|&until| tick < until)
+                    .world
+                    .get::<JumpPadCooldownComponent>(entity)
+                    .is_some_and(|cd| tick < cd.ready_tick)
                 {
                     continue;
                 }
@@ -329,24 +419,27 @@ impl RoomSimulation {
                     let d = (pos[0] - pad.position[0]).hypot(pos[2] - pad.position[2]);
                     let dy = (pos[1] - pad.position[1]).abs();
                     if d <= pad.radius && dy <= 1.2 {
-                        launches.push((wire, pad.velocity));
+                        launches.push((entity, wire, pad.velocity));
                         break;
                     }
                 }
             }
-            for (wire, vel) in launches {
-                self.jump_pad_cooldowns
-                    .insert(wire, tick.saturating_add(24));
+            for (entity, wire, vel) in launches {
+                self.world
+                    .entity_mut(entity)
+                    .insert(JumpPadCooldownComponent {
+                        ready_tick: tick.saturating_add(24),
+                    });
                 self.queue_combat_impulse(wire, tick, vel)?;
             }
         }
-        let platforms: Vec<_> = self.environment.moving_platforms().to_vec();
+        let platforms: Vec<_> = self.config().environment.moving_platforms().to_vec();
         if !platforms.is_empty() {
             let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
             let now_secs = now.as_secs_f64();
             let prev_secs = (now_secs - dt).max(0.0);
             let mut carries = Vec::new();
-            for (&wire, &entity) in &self.players_by_wire {
+            for (&wire, &entity) in &self.actors_index().players_by_wire {
                 let Some(p) = self.world.get::<PlayerBodyState>(entity) else {
                     continue;
                 };

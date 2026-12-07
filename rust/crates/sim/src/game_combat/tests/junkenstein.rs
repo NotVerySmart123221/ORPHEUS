@@ -141,7 +141,7 @@ pub(super) fn normal_common_enemy_death_updates_authored_team_score() {
         .unwrap();
         // Keep the declared defender invulnerable while real enemy attacks destroy the gate.
         room.take_external_enemy_damage();
-        for message in &room.scene_messages {
+        for message in &room.events().scene_messages {
             if message.message == 0x0240_0000_0000_06a4 {
                 assert_eq!(message.target, GAME_MODE_ENTITY);
                 score_messages.push(message.parameters.clone());
@@ -1103,7 +1103,11 @@ fn authored_encounter_enemies_publish_their_observer_baselines() {
             assert_eq!(enemy.scripts.ai_control_setting(), Some((5.0, false)));
         }
         if !matches!(hero, WITCH | JUNKRAT) {
-            let handle = room.by_wire.shift_remove(&entity).unwrap();
+            let handle = room
+                .actors_index_mut()
+                .by_wire
+                .shift_remove(&entity)
+                .unwrap();
             if hero == SUMMONER {
                 summoner = Some((entity, handle));
             } else {
@@ -1156,9 +1160,8 @@ fn authored_encounter_enemies_publish_their_observer_baselines() {
         let recipient = state(room, wounded).unwrap();
         assert!(
             recipient.enemy.as_ref().unwrap().fault.is_none(),
-            "recipient fault at {frame}, health {} from {damaged}, links {:?}: {:?}",
+            "recipient fault at {frame}, health {} from {damaged}: {:?}",
             recipient.vitals.total(),
-            room.witch_staff_links,
             recipient.enemy.as_ref().unwrap().fault
         );
     }
@@ -1179,7 +1182,6 @@ fn authored_encounter_enemies_publish_their_observer_baselines() {
         }
     };
     let recipient = state(room, wounded).unwrap();
-    let recipient_scripts = &recipient.enemy.as_ref().unwrap().scripts;
     assert!(
         recipient.enemy.as_ref().unwrap().fault.is_none(),
         "{:?}",
@@ -1188,8 +1190,16 @@ fn authored_encounter_enemies_publish_their_observer_baselines() {
     check_targets(room, defender, wounded, Some(1));
     let healed = recipient.vitals.total();
     assert!(healed > damaged, "staff healed {healed} from {damaged}");
-    let &(target, effect) = room.witch_staff_links.get(&witch).expect("staff link");
+    let (target, effect) = room
+        .world
+        .query::<&WitchStaffLinkComponent>()
+        .iter(&room.world)
+        .find(|link| link.source_wire == witch)
+        .map(|link| (link.target_wire, link.instance))
+        .expect("staff link");
     assert_eq!(target, wounded);
+    let recipient = state(room, wounded).unwrap();
+    let recipient_scripts = &recipient.enemy.as_ref().unwrap().scripts;
     let snapshot = recipient_scripts.body.snapshot().unwrap();
     assert_eq!(snapshot.instances[&effect].graph, 0x0079);
     assert_eq!(
@@ -1300,7 +1310,11 @@ fn authored_encounter_enemies_publish_their_observer_baselines() {
         pistol_damage.iter().all(|&amount| amount == 5.0),
         "{pistol_damage:?}"
     );
-    let handle = room.by_wire.shift_remove(&wounded).unwrap();
+    let handle = room
+        .actors_index_mut()
+        .by_wire
+        .shift_remove(&wounded)
+        .unwrap();
     assert!(room.world.despawn(handle));
     let mut covered = hostile.clone();
     covered.pose.feet = [58.0, 12.6, -91.0];
@@ -1381,10 +1395,14 @@ fn authored_encounter_enemies_publish_their_observer_baselines() {
     .unwrap();
     check_targets(room, 0, 0, None);
 
-    let handle = room.by_wire.shift_remove(&witch).unwrap();
+    let handle = room
+        .actors_index_mut()
+        .by_wire
+        .shift_remove(&witch)
+        .unwrap();
     assert!(room.world.despawn(handle));
     let (summoner, handle) = summoner.unwrap();
-    room.by_wire.insert(summoner, handle);
+    room.actors_index_mut().by_wire.insert(summoner, handle);
     // This synthetic defender explicitly has a team filter and no catalog tags.
     let mut target = crate::script_enemy::EnemyTarget {
         hero: None,
@@ -1729,11 +1747,14 @@ fn normal_zombardier_wave_fires_at_a_live_defender() {
         .unwrap();
         let damage = room.take_external_enemy_damage();
         let Some((body, _)) = spawned else { continue };
-        in_flight |= room.enemy_projectiles.iter().any(|&handle| {
-            room.world
-                .get::<crate::script_enemy::EnemyProjectile>(handle)
-                .is_some_and(|projectile| projectile.source == body)
-        });
+        in_flight |= room
+            .enemy_projectile_entities_ordered()
+            .into_iter()
+            .any(|handle| {
+                room.world
+                    .get::<crate::script_enemy::EnemyProjectile>(handle)
+                    .is_some_and(|projectile| projectile.source == body)
+            });
         source_retired |= room.take_retired_enemies().contains(&body);
         let enemy = state(room, body).and_then(|state| state.enemy.as_ref());
         if let Some(enemy) = enemy {
@@ -1901,7 +1922,7 @@ fn authored_junkrat_fires_a_grenade_at_the_defender() {
         )
         .unwrap();
         assert!(room.take_boss_intro_starts().is_empty());
-        in_flight |= !room.enemy_projectiles.is_empty();
+        in_flight |= !room.enemy_projectile_entities_ordered().is_empty();
         let enemy = state(room, body).unwrap().enemy.as_ref().unwrap();
         assert!(enemy.fault.is_none(), "frame {frame}: {:?}", enemy.fault);
         let hits = room.take_external_enemy_damage();
@@ -2217,7 +2238,7 @@ fn authored_roadhog_wave_runs_its_intro_and_both_weapon_modes() {
             )
             .unwrap();
             let damage = room.take_external_enemy_damage();
-            let split_in_flight = room.enemy_projectiles.len() > 1;
+            let split_in_flight = room.enemy_projectile_entities_ordered().len() > 1;
             let enemy = room
                 .state_mut(entity)
                 .unwrap()
@@ -2254,7 +2275,7 @@ fn authored_roadhog_wave_runs_its_intro_and_both_weapon_modes() {
 
     let (original, queries) = scene.bot_simulation();
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
-    room.set_spawn_anchors(Arc::clone(original.spawn_anchors.as_ref().unwrap()));
+    room.set_spawn_anchors(Arc::clone(original.spawn_anchors().unwrap()));
     let repeated = room
         .create_enemy(EnemySpawn {
             graphs,

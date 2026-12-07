@@ -2,15 +2,25 @@
 //! `BodyWorld`, `EnemyWorld`, `GateWorld`, `EncounterWorld`, `StockBotWorld`,
 //! and `DeployableWorld` onto one `impl World`.
 
+mod ai_and_director;
+pub(crate) mod components;
+mod ecs_host;
 mod effects;
+mod native_and_vars;
+mod pose_and_motion;
 mod queries;
+mod spatial_targeting;
+mod vitals_and_tags;
+mod voice_and_messages;
+
+pub(crate) use ecs_host::EcsScriptWorld;
 
 use std::collections::BTreeMap;
 
 use serde_json::Value as Json;
 
 use crate::{
-    game_combat::{DeployableWorld, EncounterWorld, GateWorld, RoomSpatialFrame, StockBotWorld},
+    game_combat::RoomSpatialFrame,
     script_enemy::EnemyWorld,
     script_graph::GraphStore,
     script_init::*,
@@ -21,10 +31,6 @@ use crate::{
 pub(crate) enum RoomScriptWorld<'a> {
     Player(&'a mut BodyWorld),
     Enemy(EnemyWorld<'a>),
-    Gate(GateWorld<'a>),
-    Encounter(EncounterWorld<'a>),
-    StockBot(&'a mut StockBotWorld),
-    Deployable(&'a mut DeployableWorld),
 }
 
 impl<'a> RoomScriptWorld<'a> {
@@ -34,22 +40,6 @@ impl<'a> RoomScriptWorld<'a> {
 
     pub(crate) fn enemy(host: EnemyWorld<'a>) -> Self {
         Self::Enemy(host)
-    }
-
-    pub(crate) fn gate(host: GateWorld<'a>) -> Self {
-        Self::Gate(host)
-    }
-
-    pub(crate) fn encounter(host: EncounterWorld<'a>) -> Self {
-        Self::Encounter(host)
-    }
-
-    pub(crate) fn stock_bot(host: &'a mut StockBotWorld) -> Self {
-        Self::StockBot(host)
-    }
-
-    pub(crate) fn deployable(host: &'a mut DeployableWorld) -> Self {
-        Self::Deployable(host)
     }
 
     #[cfg(test)]
@@ -72,19 +62,11 @@ impl<'a> RoomScriptWorld<'a> {
         match self {
             Self::Player(h) => (h.graphs_ref(), h.mode_guid()),
             Self::Enemy(h) => (h.graphs, h.binding.mode),
-            Self::Gate(h) => (h.graphs, h.mode),
-            Self::Encounter(h) => (h.graphs, h.mode),
-            Self::StockBot(h) => (h.graphs_ref(), h.mode_guid()),
-            Self::Deployable(h) => (h.graphs_ref(), h.mode_guid()),
         }
     }
 
     pub(super) fn spatial_frame(&self) -> Option<&RoomSpatialFrame> {
-        match self {
-            Self::Player(_) | Self::Enemy(_) | Self::Gate(_) | Self::Encounter(_) => None,
-            Self::StockBot(h) => h.spatial_frame_ref(),
-            Self::Deployable(h) => h.spatial_frame_ref(),
-        }
+        None
     }
 }
 

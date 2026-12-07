@@ -51,8 +51,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.apply_velocity_ops(site, frame, ops),
             Self::Enemy(h) => h.apply_velocity_ops(site, frame, ops),
-            Self::StockBot(h) => h.apply_velocity_ops(site, frame, ops),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_queue_blink(&mut self, site: Site, frame: u32, distance: f64) -> bool {
@@ -70,17 +69,7 @@ impl RoomScriptWorld<'_> {
     ) -> bool {
         match self {
             Self::Player(h) => h.queue_modify_health(site, target, delta, impulse),
-            Self::Deployable(h) => h.queue_modify_health(site, target, delta, impulse),
-            Self::StockBot(h) => h.queue_modify_health_with_instigator(
-                site,
-                None,
-                target,
-                delta,
-                impulse,
-                None,
-                HitTags::EMPTY,
-            ),
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
             Self::Enemy(_) => {
                 if delta != 0.0 {
                     self.queue_health_change(site, target, delta)
@@ -126,8 +115,7 @@ impl RoomScriptWorld<'_> {
     ) -> bool {
         match self {
             Self::Player(h) => h.set_combat_mod(site, entry),
-            Self::StockBot(h) => h.set_combat_mod(site, entry),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Enemy(_) => false,
         }
     }
@@ -224,9 +212,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.tracked_targets(site, origin, offset, radius, filter),
             Self::Enemy(h) => h.tracked_targets(site, origin, offset, radius, filter),
-            Self::StockBot(h) => h.tracked_targets(site, origin, offset, radius, filter),
-            Self::Deployable(h) => h.tracked_targets(site, origin, offset, radius, filter),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -252,17 +238,7 @@ impl RoomScriptWorld<'_> {
                 visible,
                 filter,
             ),
-            Self::StockBot(h) => h.swept_tracked_targets(
-                site,
-                origin,
-                start_offset,
-                end_offset,
-                local_space,
-                radius,
-                visible,
-                filter,
-            ),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => Some(
                 self.tracked_targets(site, origin, start_offset, radius, filter)?
                     .into_iter()
@@ -308,9 +284,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.queue_health_change(site, target, delta),
             Self::Enemy(h) => h.queue_health_change(site, target, delta),
-            Self::StockBot(h) => h.queue_health_change(site, target, delta),
-            Self::Deployable(h) => h.queue_health_change(site, target, delta),
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_queue_health_changes(
@@ -321,9 +295,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.queue_health_changes(site, changes),
             Self::Enemy(h) => h.queue_health_changes(site, changes),
-            Self::StockBot(h) => h.queue_health_changes(site, changes),
-            Self::Deployable(h) => h.queue_health_changes(site, changes),
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_queue_contact_damage(
@@ -393,8 +365,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.set_cinematic_aim_lock(site, active),
             Self::Enemy(h) => h.set_cinematic_aim_lock(site, active),
-            Self::StockBot(h) => h.set_cinematic_aim_lock(site, active),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_set_captured_aim_lock(
@@ -405,8 +376,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.set_captured_aim_lock(site, degrees),
             Self::Enemy(h) => h.set_captured_aim_lock(site, degrees),
-            Self::StockBot(h) => h.set_captured_aim_lock(site, degrees),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_set_pitch_lock(&mut self, site: Site, degrees: Option<f64>) -> bool {
@@ -438,13 +408,7 @@ impl RoomScriptWorld<'_> {
             Self::Player(h) => {
                 h.queue_modify_health_with_meta(site, target, delta, impulse, loadout, tags)
             }
-            Self::Deployable(h) => {
-                h.queue_modify_health_with_meta(site, target, delta, impulse, loadout, tags)
-            }
-            Self::StockBot(h) => h.queue_modify_health_with_instigator(
-                site, None, target, delta, impulse, loadout, tags,
-            ),
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
             Self::Enemy(_) => self.queue_modify_health(site, target, delta, impulse),
         }
     }
@@ -463,13 +427,7 @@ impl RoomScriptWorld<'_> {
             Self::Player(h) => h.queue_modify_health_with_instigator(
                 site, instigator, target, delta, impulse, loadout, tags,
             ),
-            Self::StockBot(h) => h.queue_modify_health_with_instigator(
-                site, instigator, target, delta, impulse, loadout, tags,
-            ),
-            Self::Deployable(h) => {
-                h.queue_modify_health_with_meta(site, target, delta, impulse, loadout, tags)
-            }
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
             Self::Enemy(_) => {
                 self.queue_modify_health_with_meta(site, target, delta, impulse, loadout, tags)
             }
@@ -499,24 +457,21 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.voice_context(site),
             Self::Enemy(h) => h.voice_context(site),
-            Self::StockBot(h) => h.voice_context(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_voice_manager(&mut self, site: Site) -> Option<bool> {
         match self {
             Self::Player(h) => h.voice_manager(site),
             Self::Enemy(h) => h.voice_manager(site),
-            Self::StockBot(h) => h.voice_manager(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_voice_clock(&mut self, site: Site, now_ms: u64) -> Option<f64> {
         match self {
             Self::Player(h) => h.voice_clock(site, now_ms),
             Self::Enemy(h) => h.voice_clock(site, now_ms),
-            Self::StockBot(h) => h.voice_clock(site, now_ms),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_voice_stimulus(
@@ -527,8 +482,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.voice_stimulus(site, guid),
             Self::Enemy(h) => h.voice_stimulus(site, guid),
-            Self::StockBot(h) => h.voice_stimulus(site, guid),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_voice_allow(
@@ -539,8 +493,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.voice_allow(site, stimulus),
             Self::Enemy(h) => h.voice_allow(site, stimulus),
-            Self::StockBot(h) => h.voice_allow(site, stimulus),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_voice_submit(
@@ -553,8 +506,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.voice_submit(site, stimulus, targets, actor),
             Self::Enemy(h) => h.voice_submit(site, stimulus, targets, actor),
-            Self::StockBot(h) => h.voice_submit(site, stimulus, targets, actor),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => Ok(None),
+            _ => Ok(None),
         }
     }
     pub(super) fn dispatch_voice_duration(
@@ -567,16 +519,14 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.voice_duration(site, handle, guid, mode),
             Self::Enemy(h) => h.voice_duration(site, handle, guid, mode),
-            Self::StockBot(h) => h.voice_duration(site, handle, guid, mode),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_voice_part(&mut self, site: Site, number: u16) -> Option<f64> {
         match self {
             Self::Player(h) => h.voice_part(site, number),
             Self::Enemy(h) => h.voice_part(site, number),
-            Self::StockBot(h) => h.voice_part(site, number),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_play_boss_intro_voice(
@@ -595,8 +545,7 @@ impl RoomScriptWorld<'_> {
         actor: &crate::script_wire::Value,
     ) -> Option<u64> {
         match self {
-            Self::Encounter(h) => h.play_victory_voice(site, actor),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) | Self::Enemy(_) => None,
         }
     }
@@ -607,8 +556,7 @@ impl RoomScriptWorld<'_> {
         attacker: Option<u32>,
     ) -> Option<u64> {
         match self {
-            Self::Gate(h) => h.play_gate_voice(site, stimulus, attacker),
-            Self::Encounter(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) | Self::Enemy(_) => None,
         }
     }
@@ -621,14 +569,12 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.route_game_message(site, message, parameters),
             Self::Enemy(h) => h.route_game_message(site, message, parameters),
-            Self::Encounter(h) => h.route_game_message(site, message, parameters),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_queue_mode_action(&mut self, site: Site) -> bool {
         match self {
-            Self::Encounter(h) => h.queue_mode_action(site),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Player(_) | Self::Enemy(_) => false,
         }
     }
@@ -663,8 +609,7 @@ impl RoomScriptWorld<'_> {
     ) -> Option<bool> {
         match self {
             Self::Enemy(h) => h.ai_control_override(site, record, active),
-            Self::StockBot(h) => h.ai_control_override(site, record, active),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) => None,
         }
     }
@@ -699,8 +644,7 @@ impl RoomScriptWorld<'_> {
     ) -> Option<bool> {
         match self {
             Self::Enemy(h) => h.ai_weapon_override(site, record, active),
-            Self::StockBot(h) => h.ai_weapon_override(site, record, active),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) => None,
         }
     }
@@ -710,8 +654,7 @@ impl RoomScriptWorld<'_> {
         request: &EntityCreation,
     ) -> Result<Option<u32>, String> {
         match self {
-            Self::Encounter(h) => h.create_entity(site, request),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => Ok(None),
+            _ => Ok(None),
             Self::Player(_) | Self::Enemy(_) => {
                 Err("entity creation service is unavailable".into())
             }
@@ -726,16 +669,11 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.play_script(site, target, request),
             Self::Enemy(h) => h.play_script(site, target, request),
-            Self::Encounter(h) => h.play_script(site, target, request),
-            Self::StockBot(h) => h.play_script(site, target, request),
-            Self::Deployable(h) => h.play_script(site, target, request),
-            Self::Gate(_) => false,
         }
     }
     pub(super) fn dispatch_creation_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         match self {
-            Self::Encounter(h) => h.creation_position(entity),
-            Self::Gate(_) | Self::StockBot(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) | Self::Enemy(_) => None,
         }
     }
@@ -754,28 +692,19 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.entity_variable(entity, id),
             Self::Enemy(h) => h.entity_variable(entity, id),
-            Self::Gate(h) => h.entity_variable(entity, id),
-            Self::Encounter(h) => h.entity_variable(entity, id),
-            Self::StockBot(h) => h.entity_variable(entity, id),
-            Self::Deployable(h) => h.entity_variable(entity, id),
         }
     }
     pub(super) fn dispatch_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         match self {
             Self::Player(h) => h.position(entity),
             Self::Enemy(h) => h.position(entity),
-            Self::Gate(_) => None,
-            Self::Encounter(h) => h.position(entity),
-            Self::StockBot(h) => h.position(entity),
-            Self::Deployable(h) => h.position(entity),
         }
     }
     pub(super) fn dispatch_authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         match self {
             Self::Player(h) => h.authored_position(entity),
             Self::Enemy(h) => h.authored_position(entity),
-            Self::StockBot(h) => h.authored_position(entity),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_body_bone_point(
@@ -787,9 +716,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.body_bone_point(entity, bone, local),
             Self::Enemy(h) => h.body_bone_point(entity, bone, local),
-            Self::StockBot(h) => h.body_bone_point(entity, bone, local),
-            Self::Deployable(h) => h.body_bone_point(entity, bone, local),
-            Self::Gate(_) | Self::Encounter(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_native(
@@ -800,10 +727,6 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.native(site, config),
             Self::Enemy(h) => h.native(site, config),
-            Self::Gate(h) => h.native(site, config),
-            Self::Encounter(h) => h.native(site, config),
-            Self::StockBot(h) => h.native(site, config),
-            Self::Deployable(h) => h.native(site, config),
         }
     }
     pub(super) fn dispatch_body_scale(
@@ -815,8 +738,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.body_scale(site, target, override_value),
             Self::Enemy(h) => h.body_scale(site, target, override_value),
-            Self::StockBot(h) => h.body_scale(site, target, override_value),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_add_health_pool(
@@ -829,8 +751,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.add_health_pool(site, kind, maximum, current),
             Self::Enemy(h) => h.add_health_pool(site, kind, maximum, current),
-            Self::StockBot(h) => h.add_health_pool(site, kind, maximum, current),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_add_temporary_shield(
@@ -843,8 +764,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.add_temporary_shield(site, identifier, amount, stacked),
             Self::Enemy(h) => h.add_temporary_shield(site, identifier, amount, stacked),
-            Self::StockBot(h) => h.add_temporary_shield(site, identifier, amount, stacked),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_drain_temporary_shield(
@@ -856,16 +776,14 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.drain_temporary_shield(site, identifier, amount),
             Self::Enemy(h) => h.drain_temporary_shield(site, identifier, amount),
-            Self::StockBot(h) => h.drain_temporary_shield(site, identifier, amount),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_remove_health_pool(&mut self, site: Site, pool: u32) -> Option<f64> {
         match self {
             Self::Player(h) => h.remove_health_pool(site, pool),
             Self::Enemy(h) => h.remove_health_pool(site, pool),
-            Self::StockBot(h) => h.remove_health_pool(site, pool),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
         }
     }
     pub(super) fn dispatch_add_wave_health(
@@ -881,8 +799,7 @@ impl RoomScriptWorld<'_> {
     pub(super) fn dispatch_assign_team(&mut self, site: Site, entity: u32, team: i8) -> bool {
         match self {
             Self::Player(h) => h.assign_team(site, entity, team),
-            Self::Gate(h) => h.assign_team(site, entity, team),
-            Self::Encounter(_) | Self::StockBot(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Enemy(_) => false,
         }
     }
@@ -895,8 +812,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.set_target_tag_effect(site, effect, active),
             Self::Enemy(h) => h.set_target_tag_effect(site, effect, active),
-            Self::StockBot(h) => h.set_target_tag_effect(site, effect, active),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_body_on_fire(
@@ -919,10 +835,6 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.related_entity(site, relation, entity),
             Self::Enemy(h) => h.related_entity(site, relation, entity),
-            Self::Encounter(h) => h.related_entity(site, relation, entity),
-            Self::StockBot(h) => h.related_entity(site, relation, entity),
-            Self::Deployable(h) => h.related_entity(site, relation, entity),
-            Self::Gate(_) => None,
         }
     }
     pub(super) fn dispatch_linked_entity(
@@ -945,16 +857,14 @@ impl RoomScriptWorld<'_> {
     ) -> bool {
         match self {
             Self::Enemy(h) => h.set_display_name(site, entity, name, active),
-            Self::StockBot(h) => h.set_display_name(site, entity, name, active),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
             Self::Player(_) => false,
         }
     }
     pub(super) fn dispatch_selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
         match self {
             Self::Enemy(h) => h.selects_ai_behavior(site),
-            Self::StockBot(h) => h.selects_ai_behavior(site),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Player(_) => None,
         }
     }
@@ -967,9 +877,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.queue_room_message(site, target, message),
             Self::Enemy(h) => h.queue_room_message(site, target, message),
-            Self::StockBot(h) => h.queue_room_message(site, target, message),
-            Self::Deployable(h) => h.queue_room_message(site, target, message),
-            Self::Gate(_) | Self::Encounter(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_queue_room_cue(
@@ -981,8 +889,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.queue_room_cue(site, targets, cue),
             Self::Enemy(h) => h.queue_room_cue(site, targets, cue),
-            Self::StockBot(h) => h.queue_room_cue(site, targets, cue),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_queue_equipped_voice(
@@ -1005,8 +912,7 @@ impl RoomScriptWorld<'_> {
     ) -> Option<f64> {
         match self {
             Self::Player(h) => h.animation_duration(site, blend_tree, alias, category),
-            Self::StockBot(h) => h.animation_duration(site, blend_tree, alias, category),
-            Self::Gate(_) | Self::Encounter(_) | Self::Deployable(_) => None,
+            _ => None,
             Self::Enemy(_) => None,
         }
     }
@@ -1019,9 +925,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.queue_actor_voice(site, criterion, choose),
             _ => {
-                if let Self::StockBot(h) = self {
-                    h.queue_actor_voice(site, criterion, choose);
-                }
+                
             }
         }
     }
@@ -1039,11 +943,7 @@ impl RoomScriptWorld<'_> {
                 site, criterion, speaker, subject, audience, choose,
             ),
             _ => {
-                if let Self::StockBot(h) = self {
-                    h.queue_actor_voice_with_audience(
-                        site, criterion, speaker, subject, audience, choose,
-                    );
-                }
+                
             }
         }
     }
@@ -1057,9 +957,7 @@ impl RoomScriptWorld<'_> {
         match self {
             Self::Player(h) => h.send_message(source, target, message, parameters),
             Self::Enemy(h) => h.send_message(source, target, message, parameters),
-            Self::Gate(h) => h.send_message(source, target, message, parameters),
-            Self::Encounter(h) => h.send_message(source, target, message, parameters),
-            Self::StockBot(_) | Self::Deployable(_) => false,
+            _ => false,
         }
     }
     pub(super) fn dispatch_shockwave_targets(

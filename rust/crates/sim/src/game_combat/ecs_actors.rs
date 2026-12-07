@@ -4,19 +4,19 @@ impl RoomSimulation {
     pub fn take_completed_career_records(
         &mut self,
     ) -> Vec<(u32, crate::game_progression::CareerMatchRecord)> {
-        std::mem::take(&mut self.completed_career_records)
+        std::mem::take(&mut self.events_mut().completed_career_records)
     }
 
     pub fn set_ability_rules(&mut self, rules: Arc<crate::hero_ability_rules::HeroAbilityRules>) {
-        self.ability_rules = rules;
+        self.config_mut().ability_rules = rules;
     }
 
     pub fn set_game_params(&mut self, params: Arc<crate::game_params::GameParamsCatalog>) {
-        self.game_params = params;
+        self.config_mut().game_params = params;
     }
 
     pub fn set_skin_resolver(&mut self, resolver: Arc<crate::skin_resolver::SkinResolver>) {
-        self.skin_resolver = resolver;
+        self.config_mut().skin_resolver = resolver;
     }
 
     /// Query all 4 combat actor families (`Player`, `StockBot`, `EncounterEnemy`,
@@ -27,12 +27,12 @@ impl RoomSimulation {
         use crate::sim_ecs::{CombatActorKind, CombatActorSummary};
 
         let mut summaries = Vec::with_capacity(
-            self.players_by_wire.len()
-                + self.by_wire.len()
-                + self.deployable_entities.len()
-                + self.pet_entities.len(),
+            self.actors_index().players_by_wire.len()
+                + self.actors_index().by_wire.len()
+                + self.actors_index().deployable_entities.len()
+                + self.actors_index().pet_entities.len(),
         );
-        for (&wire, &entity) in &self.players_by_wire {
+        for (&wire, &entity) in &self.actors_index().players_by_wire {
             if let Some(player) = self.world.get::<PlayerBodyState>(entity) {
                 let (alive, health, max_health) = player.vitals().map_or((true, 0.0, 0.0), |v| {
                     (v.death().is_none(), v.total(), v.maximum())
@@ -48,7 +48,7 @@ impl RoomSimulation {
                 });
             }
         }
-        for (&wire, &entity) in &self.by_wire {
+        for (&wire, &entity) in &self.actors_index().by_wire {
             if let Some(state) = self.world.get::<BotState>(entity) {
                 let kind = if state.enemy.is_some() {
                     CombatActorKind::EncounterEnemy
@@ -98,7 +98,7 @@ impl RoomSimulation {
     }
 
     pub(super) fn pet(&self, wire: u32) -> Option<&deployables::RoomPet> {
-        let &entity = self.pet_entities.get(&wire)?;
+        let &entity = self.actors_index().pet_entities.get(&wire)?;
         self.world.get::<deployables::RoomPet>(entity)
     }
 
@@ -106,27 +106,33 @@ impl RoomSimulation {
         &mut self,
         wire: u32,
     ) -> Option<bevy_ecs::world::Mut<'_, deployables::RoomPet>> {
-        let &entity = self.pet_entities.get(&wire)?;
+        let &entity = self.actors_index().pet_entities.get(&wire)?;
         self.world.get_mut::<deployables::RoomPet>(entity)
     }
 
     pub(super) fn iter_pets(&self) -> impl Iterator<Item = (u32, &deployables::RoomPet)> + '_ {
-        self.pet_entities.iter().filter_map(|(&wire, &entity)| {
-            Some((wire, self.world.get::<deployables::RoomPet>(entity)?))
-        })
+        self.actors_index()
+            .pet_entities
+            .iter()
+            .filter_map(|(&wire, &entity)| {
+                Some((wire, self.world.get::<deployables::RoomPet>(entity)?))
+            })
     }
 
     pub(super) fn insert_pet_entity(&mut self, wire: u32, pet: deployables::RoomPet) {
         let entity = pet.ecs_entity;
         self.world.entity_mut(entity).insert(pet);
-        self.pet_entities.insert(wire, entity);
-        self.entity_registry
-            .register(wire, entity, crate::sim_ecs::CombatActorKind::Deployable);
+        self.actors_index_mut().pet_entities.insert(wire, entity);
+        self.actors_index_mut().entity_registry.register(
+            wire,
+            entity,
+            crate::sim_ecs::CombatActorKind::Deployable,
+        );
     }
 
     pub(super) fn remove_pet_entity(&mut self, wire: u32) -> Option<deployables::RoomPet> {
-        let entity = self.pet_entities.shift_remove(&wire)?;
-        self.entity_registry.remove(wire);
+        let entity = self.actors_index_mut().pet_entities.shift_remove(&wire)?;
+        self.actors_index_mut().entity_registry.remove(wire);
         let pet = self
             .world
             .get_entity_mut(entity)
@@ -137,7 +143,7 @@ impl RoomSimulation {
     }
 
     pub(super) fn deployable(&self, wire: u32) -> Option<&deployables::RoomDeployable> {
-        let &entity = self.deployable_entities.get(&wire)?;
+        let &entity = self.actors_index().deployable_entities.get(&wire)?;
         self.world.get::<deployables::RoomDeployable>(entity)
     }
 
@@ -145,14 +151,15 @@ impl RoomSimulation {
         &mut self,
         wire: u32,
     ) -> Option<bevy_ecs::world::Mut<'_, deployables::RoomDeployable>> {
-        let &entity = self.deployable_entities.get(&wire)?;
+        let &entity = self.actors_index().deployable_entities.get(&wire)?;
         self.world.get_mut::<deployables::RoomDeployable>(entity)
     }
 
     pub(super) fn iter_deployables(
         &self,
     ) -> impl Iterator<Item = (u32, &deployables::RoomDeployable)> + '_ {
-        self.deployable_entities
+        self.actors_index()
+            .deployable_entities
             .iter()
             .filter_map(|(&wire, &entity)| {
                 Some((wire, self.world.get::<deployables::RoomDeployable>(entity)?))
@@ -162,17 +169,25 @@ impl RoomSimulation {
     pub(super) fn insert_deployable_entity(&mut self, wire: u32, dep: deployables::RoomDeployable) {
         let entity = dep.ecs_entity;
         self.world.entity_mut(entity).insert(dep);
-        self.deployable_entities.insert(wire, entity);
-        self.entity_registry
-            .register(wire, entity, crate::sim_ecs::CombatActorKind::Deployable);
+        self.actors_index_mut()
+            .deployable_entities
+            .insert(wire, entity);
+        self.actors_index_mut().entity_registry.register(
+            wire,
+            entity,
+            crate::sim_ecs::CombatActorKind::Deployable,
+        );
     }
 
     pub(super) fn remove_deployable_entity(
         &mut self,
         wire: u32,
     ) -> Option<deployables::RoomDeployable> {
-        let entity = self.deployable_entities.shift_remove(&wire)?;
-        self.entity_registry.remove(wire);
+        let entity = self
+            .actors_index_mut()
+            .deployable_entities
+            .shift_remove(&wire)?;
+        self.actors_index_mut().entity_registry.remove(wire);
         let dep = self
             .world
             .get_entity_mut(entity)
@@ -184,27 +199,27 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn set_spawn_anchors(&mut self, anchors: Arc<crate::scene_assets::SpawnAnchors>) {
-        self.spawn_anchors = Some(anchors);
+        self.config_mut().spawn_anchors = Some(anchors);
     }
 
     pub fn spawn_anchors(&self) -> Option<&Arc<crate::scene_assets::SpawnAnchors>> {
-        self.spawn_anchors.as_ref()
+        self.config().spawn_anchors.as_ref()
     }
 
     pub fn set_free_for_all(&mut self, free_for_all: bool) {
-        self.free_for_all = free_for_all;
+        self.config_mut().free_for_all = free_for_all;
     }
 
     pub fn enable_received_damage_feedback(&mut self) {
-        self.received_damage_feedback = true;
+        self.config_mut().received_damage_feedback = true;
     }
 
     pub fn set_combat_voice(&mut self, catalog: Arc<crate::combat_voice::CombatVoiceCatalog>) {
-        self.combat_voice = catalog;
+        self.config_mut().combat_voice = catalog;
     }
 
     pub fn set_body_contact_sets(&mut self, sets: BTreeMap<u64, u16>) {
-        self.body_contact_sets = sets;
+        self.config_mut().body_contact_sets = sets;
     }
 
     pub fn set_stats_catalog(
@@ -212,19 +227,19 @@ impl RoomSimulation {
         catalog: Arc<crate::game_stats::StatsCatalog>,
         mode_guid: u64,
     ) {
-        self.stats_catalog = Some((catalog, mode_guid));
+        self.config_mut().stats_catalog = Some((catalog, mode_guid));
     }
 
     pub fn scoreboard_mut(&mut self) -> &mut crate::game_progression::MatchScoreboard {
-        &mut self.scoreboard
+        &mut self.services_mut().scoreboard
     }
 
     pub fn replay(&self) -> &crate::game_replay::HighlightRecorder {
-        &self.replay
+        &self.services().replay
     }
 
     pub fn voice_chat_mut(&mut self) -> &mut crate::game_replay::VoiceChatRouter {
-        &mut self.voice_chat
+        &mut self.services_mut().voice_chat
     }
 
     pub(super) fn sim_now_secs(tick: u32) -> f64 {
@@ -234,7 +249,7 @@ impl RoomSimulation {
     /// Resolve a player body wire (or a pet/deployable wire owned by a player)
     /// into `(controller_owner, body_wire)`.
     pub(super) fn resolve_player_owner(&self, wire: u32) -> Option<(u32, u32)> {
-        let body_wire = if self.players_by_wire.contains_key(&wire) {
+        let body_wire = if self.actors_index().players_by_wire.contains_key(&wire) {
             wire
         } else if let Some(pet) = self.pet(wire) {
             pet.owner
@@ -261,13 +276,20 @@ impl RoomSimulation {
         if body_wire == victim_wire {
             return;
         }
-        let hostile = self.free_for_all
+        let hostile = self.config().free_for_all
             || match (self.actor_team(body_wire), self.actor_team(victim_wire)) {
                 (Some(a), Some(b)) => a != b,
                 _ => true,
             };
         if hostile {
-            self.recent_attackers.insert(victim_wire, (body_wire, tick));
+            if let Some(entity) = self.actor_entity_for_wire(victim_wire) {
+                self.world
+                    .entity_mut(entity)
+                    .insert(RecentAttackerComponent {
+                        attacker_wire: body_wire,
+                        tick,
+                    });
+            }
         }
     }
 
@@ -277,8 +299,10 @@ impl RoomSimulation {
         tick: u32,
     ) -> Option<u32> {
         const ENVIRONMENTAL_CREDIT_TICKS: u32 = 625; // 10 seconds at 62.5 Hz
-        let &(attacker, at_tick) = self.recent_attackers.get(&victim_wire)?;
-        (tick.saturating_sub(at_tick) <= ENVIRONMENTAL_CREDIT_TICKS).then_some(attacker)
+        let entity = self.actor_entity_for_wire(victim_wire)?;
+        let recent = self.world.get::<RecentAttackerComponent>(entity)?;
+        (tick.saturating_sub(recent.tick) <= ENVIRONMENTAL_CREDIT_TICKS)
+            .then_some(recent.attacker_wire)
     }
 
     pub(super) fn award_retail_score_event(
@@ -289,23 +313,32 @@ impl RoomSimulation {
         tick: u32,
     ) {
         if let Some((owner, _)) = self.resolve_player_owner(actor_wire) {
-            self.scoreboard
-                .record_score_event(owner, points, label, Self::sim_now_secs(tick));
+            self.services_mut().scoreboard.record_score_event(
+                owner,
+                points,
+                label,
+                Self::sim_now_secs(tick),
+            );
         }
     }
 
     pub(super) fn advance_progression_and_replay(&mut self, tick: u32) {
         let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
         let now_secs = Self::sim_now_secs(tick);
-        self.scoreboard.tick_on_fire(dt, now_secs);
-        for popup in self.scoreboard.take_score_popups() {
-            if let Some(&handle) = self.players_by_owner.get(&popup.owner) {
-                if let Some(player) = self.world.get::<PlayerBodyState>(handle.entity) {
-                    self.player_cues.push(PlayerRoomCue {
+        self.services_mut().scoreboard.tick_on_fire(dt, now_secs);
+        let popups = self.services_mut().scoreboard.take_score_popups();
+        for popup in popups {
+            if let Some(&handle) = self.actors_index().players_by_owner.get(&popup.owner) {
+                if let Some(listener) = self
+                    .world
+                    .get::<PlayerBodyState>(handle.entity)
+                    .map(|p| p.id)
+                {
+                    self.events_mut().player_cues.push(PlayerRoomCue {
                         owner: popup.owner,
-                        listener: player.id,
+                        listener,
                         source: crate::script_init::RoomBodyIdentity {
-                            wire: player.id.entity,
+                            wire: listener.entity,
                             generation: handle.entity.to_bits(),
                         },
                         notice: CombatNotice::ScorePopup {
@@ -317,19 +350,21 @@ impl RoomSimulation {
             }
         }
         let owner_fire_states: Vec<(u32, bool)> = self
+            .actors_index()
             .players_by_owner
             .keys()
             .map(|&owner| {
                 (
                     owner,
-                    self.scoreboard
+                    self.services()
+                        .scoreboard
                         .player(owner)
                         .is_some_and(|b| b.on_fire.on_fire),
                 )
             })
             .collect();
         for (owner, on_fire) in owner_fire_states {
-            if let Some(&handle) = self.players_by_owner.get(&owner) {
+            if let Some(&handle) = self.actors_index().players_by_owner.get(&owner) {
                 if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(handle.entity) {
                     if let Some(runtime) = state.runtime.as_mut() {
                         runtime.set_on_fire(on_fire);
@@ -337,19 +372,29 @@ impl RoomSimulation {
                 }
             }
         }
-        if let Some((catalog, mode)) = &self.stats_catalog {
+        let stats_catalog = self
+            .config()
+            .stats_catalog
+            .as_ref()
+            .map(|(catalog, mode)| (Arc::clone(catalog), *mode));
+        if let Some((catalog, mode)) = stats_catalog {
             let (owner_updates, observer_updates) = self
+                .services_mut()
                 .scoreboard
-                .collect_board_updates_with_observers(catalog, *mode, tick, 6);
+                .collect_board_updates_with_observers(&catalog, mode, tick, 6);
             for (_, update) in owner_updates {
-                self.scripted_health.push(update);
+                self.events_mut().scripted_health.push(update);
             }
-            self.observer_player_health.extend(observer_updates);
+            self.events_mut()
+                .observer_player_health
+                .extend(observer_updates);
         }
         // Record compact 30Hz actor snapshots for Killcam & POTG playback.
-        if tick % 2 == 0 && !self.players_by_wire.is_empty() {
-            let mut poses = Vec::with_capacity(self.players_by_wire.len() + self.by_wire.len());
-            for (&wire, &entity) in &self.players_by_wire {
+        if tick % 2 == 0 && !self.actors_index().players_by_wire.is_empty() {
+            let mut poses = Vec::with_capacity(
+                self.actors_index().players_by_wire.len() + self.actors_index().by_wire.len(),
+            );
+            for (&wire, &entity) in &self.actors_index().players_by_wire {
                 if let Some(p) = self.world.get::<PlayerBodyState>(entity) {
                     let mp = p.mover.pose();
                     poses.push(crate::game_replay::ReplayActorPose {
@@ -364,7 +409,7 @@ impl RoomSimulation {
                     });
                 }
             }
-            for (&wire, &entity) in &self.by_wire {
+            for (&wire, &entity) in &self.actors_index().by_wire {
                 if let Some(s) = self.world.get::<BotState>(entity) {
                     let mp = s.bot.movement(tick);
                     poses.push(crate::game_replay::ReplayActorPose {
@@ -379,7 +424,7 @@ impl RoomSimulation {
                     });
                 }
             }
-            self.replay.record_frame(tick, poses);
+            self.services_mut().replay.record_frame(tick, poses);
         }
     }
 
@@ -391,13 +436,14 @@ impl RoomSimulation {
         now_tick: u32,
     ) {
         if self
-            .bot_reply_cooldowns
-            .get(&bot_wire)
-            .is_some_and(|&until| now_tick < until)
+            .actor_entity_for_wire(bot_wire)
+            .and_then(|e| self.world.get::<BotReplyCooldownComponent>(e))
+            .is_some_and(|cd| now_tick < cd.ready_tick)
         {
             return;
         }
         let Some(hero) = self
+            .actors_index()
             .by_wire
             .get(&bot_wire)
             .and_then(|&entity| self.world.get::<BotState>(entity))
@@ -407,6 +453,7 @@ impl RoomSimulation {
             return;
         };
         let Some(catalog) = self
+            .spatial()
             .spatial_queries
             .as_ref()
             .and_then(|q| q.actor_voice.as_deref())
@@ -420,9 +467,14 @@ impl RoomSimulation {
         else {
             return;
         };
-        self.bot_reply_cooldowns
-            .insert(bot_wire, now_tick.saturating_add(62 * 6));
-        self.scheduled_voices.push((
+        if let Some(entity) = self.actor_entity_for_wire(bot_wire) {
+            self.world
+                .entity_mut(entity)
+                .insert(BotReplyCooldownComponent {
+                    ready_tick: now_tick.saturating_add(62 * 6),
+                });
+        }
+        self.events_mut().scheduled_voices.push((
             now_tick.saturating_add(delay_ticks),
             bot_wire,
             resolved_stimulus,
@@ -432,6 +484,7 @@ impl RoomSimulation {
 
     pub(super) fn trigger_nearby_bot_hello_reply(&mut self, speaker_wire: u32, tick: u32) {
         let Some(speaker_pos) = self
+            .actors_index()
             .players_by_wire
             .get(&speaker_wire)
             .and_then(|&entity| self.world.get::<PlayerBodyState>(entity))
@@ -440,7 +493,7 @@ impl RoomSimulation {
             return;
         };
         let mut nearest: Option<(f64, u32)> = None;
-        for (&wire, &entity) in &self.by_wire {
+        for (&wire, &entity) in &self.actors_index().by_wire {
             let Some(state) = self.world.get::<BotState>(entity) else {
                 continue;
             };
@@ -456,14 +509,14 @@ impl RoomSimulation {
         }
         if let Some((_, bot_wire)) = nearest {
             if self
-                .bot_reply_cooldowns
-                .get(&bot_wire)
-                .is_some_and(|&until| tick < until)
+                .actor_entity_for_wire(bot_wire)
+                .and_then(|e| self.world.get::<BotReplyCooldownComponent>(e))
+                .is_some_and(|cd| tick < cd.ready_tick)
             {
                 return;
             }
             let mut handled_by_script = false;
-            if let Some(&entity) = self.by_wire.get(&bot_wire) {
+            if let Some(&entity) = self.actors_index().by_wire.get(&bot_wire) {
                 if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
                     if !state.bot.dead {
                         // Face stationary, non-firing bots toward the greeting speaker.
@@ -485,8 +538,13 @@ impl RoomSimulation {
                 // Retail `0x174F` -> `0x0686` -> `0x0341` drives both the 3rd-person
                 // wave animation (`Anim 0x02DE`) and the authored Hello voice line;
                 // schedule the voice line only as a fallback when actor voice is missing.
-                self.bot_reply_cooldowns
-                    .insert(bot_wire, tick.saturating_add(62 * 6));
+                if let Some(entity) = self.actor_entity_for_wire(bot_wire) {
+                    self.world
+                        .entity_mut(entity)
+                        .insert(BotReplyCooldownComponent {
+                            ready_tick: tick.saturating_add(62 * 6),
+                        });
+                }
             } else {
                 self.schedule_bot_voice_reply(
                     bot_wire,
@@ -499,13 +557,18 @@ impl RoomSimulation {
     }
 
     pub(super) fn advance_scheduled_voices(&mut self, tick: u32) {
-        if !self.banter_scheduled && self.players_by_wire.len() >= 2 && tick > 62 * 3 {
+        if !self.config().banter_scheduled
+            && self.actors_index().players_by_wire.len() >= 2
+            && tick > 62 * 3
+        {
             if let Some(catalog) = self
+                .spatial()
                 .spatial_queries
                 .as_ref()
-                .and_then(|q| q.actor_voice.as_deref())
+                .and_then(|q| q.actor_voice.as_ref().map(Arc::clone))
             {
                 let active: Vec<(u32, u64)> = self
+                    .actors_index()
                     .players_by_wire
                     .values()
                     .filter_map(|&e| self.world.get::<PlayerBodyState>(e))
@@ -513,26 +576,27 @@ impl RoomSimulation {
                     .map(|p| (p.id.entity, p.hero))
                     .collect();
                 let heroes: Vec<u64> = active.iter().map(|&(_, h)| h).collect();
-                if let Some(conv) = catalog.matching_conversation(self.map_guid, &heroes) {
+                if let Some(conv) = catalog.matching_conversation(self.config().map_guid, &heroes) {
                     let mut cursor = tick.saturating_add(62);
+                    let mut queued = Vec::new();
                     for turn in &conv.turns {
                         if let Some(&(wire, _)) = active.iter().find(|&&(_, h)| h == turn.hero) {
-                            self.scheduled_voices
-                                .push((cursor, wire, turn.stimulus, turn.line));
+                            queued.push((cursor, wire, turn.stimulus, turn.line));
                             let dur =
                                 catalog.line_duration(turn.line) + turn.delay_after_secs.max(0.5);
                             cursor = cursor.saturating_add((dur * 62.5).ceil() as u32);
                         }
                     }
-                    self.banter_scheduled = true;
+                    self.events_mut().scheduled_voices.extend(queued);
+                    self.config_mut().banter_scheduled = true;
                 }
             }
         }
-        if self.scheduled_voices.is_empty() {
+        if self.events().scheduled_voices.is_empty() {
             return;
         }
         let mut due = Vec::new();
-        self.scheduled_voices.retain(|entry| {
+        self.events_mut().scheduled_voices.retain(|entry| {
             if entry.0 <= tick {
                 due.push(*entry);
                 false
@@ -546,6 +610,7 @@ impl RoomSimulation {
             };
             let source_id = source.identity();
             let listeners: Vec<(u32, BodyId)> = self
+                .actors_index()
                 .players_by_wire
                 .values()
                 .filter_map(|&entity| self.world.get::<PlayerBodyState>(entity))
@@ -553,7 +618,7 @@ impl RoomSimulation {
                 .map(|p| (p.owner, p.id))
                 .collect();
             for (owner, listener) in listeners {
-                self.player_cues.push(PlayerRoomCue {
+                self.events_mut().player_cues.push(PlayerRoomCue {
                     owner,
                     listener,
                     source: source_id,
@@ -575,8 +640,8 @@ impl RoomSimulation {
         ground: Arc<CollisionScene>,
         needs: RoomSpatialNeeds,
     ) {
-        self.free_for_all = free_for_all;
-        self.spatial_queries = Some(RoomSpatialQueries {
+        self.config_mut().free_for_all = free_for_all;
+        self.spatial_mut().spatial_queries = Some(RoomSpatialQueries {
             free_for_all,
             ground,
             breakables: None,
@@ -587,23 +652,23 @@ impl RoomSimulation {
     }
 
     pub fn set_breakables(&mut self, breakables: Arc<crate::collision_scene::BreakableState>) {
-        if let Some(queries) = &mut self.spatial_queries {
+        if let Some(queries) = &mut self.spatial_mut().spatial_queries {
             queries.breakables = Some(breakables);
         }
     }
 
     pub fn set_map_guid(&mut self, map: u64) {
-        self.map_guid = Some(map);
+        self.config_mut().map_guid = Some(map);
     }
 
     pub fn enable_actor_voice(&mut self, catalog: Arc<ActorVoiceCatalog>) {
-        if let Some(queries) = &mut self.spatial_queries {
+        if let Some(queries) = &mut self.spatial_mut().spatial_queries {
             queries.actor_voice = Some(catalog);
         }
     }
 
     pub fn enable_spatial_actor_rays(&mut self, movers: Arc<crate::mover_settings::MoverCatalog>) {
-        if let Some(queries) = &mut self.spatial_queries {
+        if let Some(queries) = &mut self.spatial_mut().spatial_queries {
             queries.actor_movers = Some(movers);
         }
     }
@@ -613,10 +678,11 @@ impl RoomSimulation {
         &self,
         frame: u32,
     ) -> Result<Option<Arc<RoomSpatialFrame>>, CombatError> {
-        let Some(queries) = &self.spatial_queries else {
+        let Some(queries) = &self.spatial().spatial_queries else {
             return Ok(None);
         };
-        let capacity = self.players_by_wire.len() + self.by_wire.len();
+        let capacity =
+            self.actors_index().players_by_wire.len() + self.actors_index().by_wire.len();
         let mut candidates = Vec::with_capacity(capacity);
         let actor_queries = queries
             .actor_movers
@@ -628,9 +694,9 @@ impl RoomSimulation {
         let mut script_targets = HashMap::with_capacity(capacity);
         let mut dead_positions = HashMap::new();
         let mut dead_voice = HashMap::new();
-        let mut player_wires = HashMap::with_capacity(self.players_by_wire.len());
+        let mut player_wires = HashMap::with_capacity(self.actors_index().players_by_wire.len());
         let actor_voice = queries.actor_voice.as_ref().map(Arc::clone);
-        for (state, &entity) in self.states().zip(self.by_wire.values()) {
+        for (state, &entity) in self.states().zip(self.actors_index().by_wire.values()) {
             let state = state?;
             let bot = &state.bot;
             let alive = !bot.dead && state.vitals.death().is_none();
@@ -710,7 +776,7 @@ impl RoomSimulation {
                 });
             }
         }
-        for (&wire, &entity) in &self.players_by_wire {
+        for (&wire, &entity) in &self.actors_index().players_by_wire {
             let state = self
                 .world
                 .get::<PlayerBodyState>(entity)
@@ -857,25 +923,26 @@ impl RoomSimulation {
             ground: Arc::clone(&queries.ground),
             breakables: queries.breakables.as_ref().map(Arc::clone),
             actor_voice,
-            map_guid: self.map_guid,
-            retired: Arc::clone(&self.retired_entity_ids),
+            map_guid: self.config().map_guid,
+            retired: Arc::clone(&self.actors_index().retired_entity_ids),
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
             captured_tick: frame,
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
-            debug_rays: Arc::clone(&self.debug_rays),
+            debug_rays: Arc::clone(&self.spatial().debug_rays),
         })))
     }
 
     #[cfg(test)]
     pub fn spatial_frame(&self) -> Option<Arc<RoomSpatialFrame>> {
-        self.spatial_frame
+        self.spatial()
+            .spatial_frame
             .as_ref()
             .map(|(_, frame)| Arc::clone(frame))
     }
 
     /// Read the frozen room frame without the owner's captured body generation.
     pub fn owner_startup_spatial_frame(&self, owner: u32) -> Option<Arc<RoomSpatialFrame>> {
-        let mut frame = Arc::clone(&self.spatial_frame.as_ref()?.1);
+        let mut frame = Arc::clone(&self.spatial().spatial_frame.as_ref()?.1);
         let Some(&wire) = frame.player_wires.get(&owner) else {
             return Some(frame);
         };
@@ -905,6 +972,7 @@ impl RoomSimulation {
     /// Freeze room queries at the first use of this room frame.
     pub fn prepare_spatial_frame(&mut self, frame: u32) -> Result<(), CombatError> {
         if self
+            .spatial()
             .spatial_frame
             .as_ref()
             .is_some_and(|(previous, _)| *previous == frame)
@@ -914,14 +982,21 @@ impl RoomSimulation {
         let Some(spatial) = self.capture_spatial_frame(frame)? else {
             return Ok(());
         };
-        for &entity in self.players_by_wire.values() {
+        let player_entities: Vec<Entity> = self
+            .actors_index()
+            .players_by_wire
+            .values()
+            .copied()
+            .collect();
+        for entity in player_entities {
             if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) {
                 if let Some(runtime) = state.runtime.as_mut() {
                     runtime.set_spatial_frame(Arc::clone(&spatial));
                 }
             }
         }
-        for &entity in self.by_wire.values() {
+        let bot_entities: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        for entity in bot_entities {
             if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
                 if let Some(enemy) = state.enemy.as_mut() {
                     enemy.binding.spatial_frame = Some(Arc::clone(&spatial));
@@ -931,14 +1006,14 @@ impl RoomSimulation {
                 }
             }
         }
-        self.spatial_frame = Some((frame, spatial));
+        self.spatial_mut().spatial_frame = Some((frame, spatial));
         Ok(())
     }
 
     pub(in crate::game_combat) fn states(
         &self,
     ) -> impl ExactSizeIterator<Item = Result<&BotState, CombatError>> {
-        self.by_wire.iter().map(|(&wire, &entity)| {
+        self.actors_index().by_wire.iter().map(|(&wire, &entity)| {
             let state = self
                 .world
                 .get::<BotState>(entity)
@@ -969,7 +1044,7 @@ impl RoomSimulation {
         &mut self,
         wire: u32,
     ) -> Result<Option<&mut BotState>, CombatError> {
-        let Some(&entity) = self.by_wire.get(&wire) else {
+        let Some(&entity) = self.actors_index().by_wire.get(&wire) else {
             return Ok(None);
         };
         let state = self
@@ -990,7 +1065,8 @@ impl RoomSimulation {
     }
 
     pub fn body_script_state(&self, body: u32) -> crate::script_entity_state::EntityScriptState {
-        self.by_wire
+        self.actors_index()
+            .by_wire
             .get(&body)
             .and_then(|entity| self.world.get::<BotState>(*entity))
             .map_or_else(Default::default, |state| state.script_state())
@@ -1043,26 +1119,33 @@ impl RoomSimulation {
     }
 
     pub fn encounter_body_alive(&self, wire_id: u32) -> bool {
-        self.by_wire
+        self.actors_index()
+            .by_wire
             .get(&wire_id)
             .and_then(|&entity| self.world.get::<BotState>(entity))
             .is_some_and(|state| !state.bot.dead && state.vitals.death().is_none())
     }
 
     pub fn encounter_enemy_hero(&self, wire_id: u32) -> Option<u64> {
-        let state = self.world.get::<BotState>(*self.by_wire.get(&wire_id)?)?;
+        let state = self
+            .world
+            .get::<BotState>(*self.actors_index().by_wire.get(&wire_id)?)?;
         Some(state.enemy.as_ref()?.binding.hero)
     }
 
     pub fn encounter_possessor(&self, body: u32) -> Option<u32> {
-        let state = self.world.get::<BotState>(*self.by_wire.get(&body)?)?;
+        let state = self
+            .world
+            .get::<BotState>(*self.actors_index().by_wire.get(&body)?)?;
         let enemy = state.enemy.as_ref()?;
         (!state.bot.dead && state.vitals.death().is_none() && enemy.fault.is_none())
             .then_some(enemy.binding.controller)
     }
 
     pub fn encounter_body_has_target_tag(&self, body: u32, tag: u64) -> Option<bool> {
-        let state = self.world.get::<BotState>(*self.by_wire.get(&body)?)?;
+        let state = self
+            .world
+            .get::<BotState>(*self.actors_index().by_wire.get(&body)?)?;
         let enemy = state.enemy.as_ref()?;
         enemy
             .scripts
@@ -1071,7 +1154,13 @@ impl RoomSimulation {
 
     pub fn take_boss_intro_starts(&mut self) -> Vec<(u32, crate::script_wire::Variables)> {
         let mut starts = Vec::new();
-        for (&body, &handle) in &self.by_wire {
+        let bots: Vec<(u32, Entity)> = self
+            .actors_index()
+            .by_wire
+            .iter()
+            .map(|(&b, &h)| (b, h))
+            .collect();
+        for (body, handle) in bots {
             let state = self
                 .world
                 .get_mut::<BotState>(handle)
@@ -1116,7 +1205,13 @@ impl RoomSimulation {
     }
 
     pub fn for_each_body_mut(&mut self, mut step: impl FnMut(&mut Bot)) -> Result<(), CombatError> {
-        for (&wire, &entity) in &self.by_wire {
+        let bots: Vec<(u32, Entity)> = self
+            .actors_index()
+            .by_wire
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (wire, entity) in bots {
             let mut state = self
                 .world
                 .get_mut::<BotState>(entity)
@@ -1135,7 +1230,7 @@ impl RoomSimulation {
 
     #[cfg(any(test, feature = "inspector", feature = "test-support"))]
     pub(in crate::game_combat) fn record_debug_ray(&self, ray: crate::game_debug::DebugRay) {
-        self.debug_rays.push(ray);
+        self.spatial().debug_rays.push(ray);
     }
 
     #[cfg(any(test, feature = "inspector", feature = "test-support"))]
@@ -1144,7 +1239,7 @@ impl RoomSimulation {
             MAX_DEBUG_CONTACT_NORMALS, MAX_DEBUG_GROUND_PROBES, PhysicsOverlay, PhysicsTruncation,
         };
 
-        let (rays, rays_truncated) = self.debug_rays.snapshot();
+        let (rays, rays_truncated) = self.spatial().debug_rays.snapshot();
         let mut contact_normals = Vec::new();
         let mut ground_probes = Vec::new();
         let mut truncated = PhysicsTruncation {
@@ -1322,7 +1417,7 @@ impl RoomSimulation {
                     position: bot.position,
                     velocity: bot.velocity,
                     alive: !bot.dead,
-                    health: Some(if self.combat_active {
+                    health: Some(if self.config().combat_active {
                         state.vitals.total()
                     } else {
                         bot.spawn.health
@@ -1337,7 +1432,8 @@ impl RoomSimulation {
     }
 
     pub fn set_junkenstein_defenders(&mut self, defenders: Arc<[u32]>) {
-        for &handle in self.by_wire.values() {
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        for handle in handles {
             let mut state = self
                 .world
                 .get_mut::<BotState>(handle)
@@ -1351,9 +1447,10 @@ impl RoomSimulation {
     pub fn take_defender_sightings(
         &mut self,
     ) -> Vec<crate::pve_encounter::messages::DefenderSighting> {
-        self.by_wire
-            .values()
-            .filter_map(|&handle| {
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| {
                 self.world
                     .get_mut::<BotState>(handle)
                     .expect("live bot handle")

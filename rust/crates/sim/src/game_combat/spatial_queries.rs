@@ -2,15 +2,16 @@ use super::*;
 
 impl RoomSimulation {
     pub fn queue_defender_message(&mut self, message: DefenderMessage) -> bool {
-        if self.defender_messages.len() >= crate::script_init::MAX_INIT_WORK {
+        if self.events().defender_messages.len() >= crate::script_init::MAX_INIT_WORK {
             return false;
         }
-        self.defender_messages.push(message);
+        self.events_mut().defender_messages.push(message);
         true
     }
 
     pub fn queue_enemy_result(&mut self, parameters: &crate::script_wire::Variables) {
-        for &handle in self.by_wire.values() {
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        for handle in handles {
             let state = self
                 .world
                 .get_mut::<BotState>(handle)
@@ -47,8 +48,9 @@ impl RoomSimulation {
     }
 
     pub fn take_defender_messages(&mut self) -> Vec<DefenderMessage> {
-        let mut messages = std::mem::take(&mut self.defender_messages);
-        for &handle in self.by_wire.values() {
+        let mut messages = std::mem::take(&mut self.events_mut().defender_messages);
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        for handle in handles {
             let state = self
                 .world
                 .get_mut::<BotState>(handle)
@@ -61,18 +63,19 @@ impl RoomSimulation {
     }
 
     pub fn queue_mode_voice(&mut self, request: crate::pve_encounter::voice::VoiceRequest) {
-        self.mode_voice_requests.push(request);
+        self.events_mut().mode_voice_requests.push(request);
     }
 
     pub fn take_encounter_voice_requests(
         &mut self,
     ) -> Vec<crate::pve_encounter::voice::VoiceRequest> {
         let mut requests = self.take_gate_voice_requests();
-        requests.extend(std::mem::take(&mut self.mode_voice_requests));
+        requests.extend(std::mem::take(&mut self.events_mut().mode_voice_requests));
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
         requests.extend(
-            self.by_wire
-                .values()
-                .filter_map(|&handle| {
+            handles
+                .into_iter()
+                .filter_map(|handle| {
                     self.world
                         .get_mut::<BotState>(handle)
                         .expect("live bot handle")
@@ -87,7 +90,7 @@ impl RoomSimulation {
     }
 
     pub fn activate_combat(&mut self) {
-        self.combat_active = true;
+        self.config_mut().combat_active = true;
     }
 
     pub(in crate::game_combat) fn record_poses(
@@ -95,7 +98,13 @@ impl RoomSimulation {
         queries: &BotQueries<'_>,
         tick: u32,
     ) -> Result<(), CombatError> {
-        for (&wire, &entity) in &self.by_wire {
+        let bots: Vec<(u32, Entity)> = self
+            .actors_index()
+            .by_wire
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (wire, entity) in bots {
             let state = self
                 .world
                 .get_mut::<BotState>(entity)
@@ -111,14 +120,14 @@ impl RoomSimulation {
     }
 
     pub(super) fn actor_combat_modifiers(&self, wire: u32) -> (f64, f64, f64, f64, bool) {
-        if let Some(&entity) = self.players_by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
             if let Some(player) = self.world.get::<PlayerBodyState>(entity) {
                 if let Some(runtime) = player.runtime.as_deref() {
                     return runtime.combat_modifiers();
                 }
             }
         }
-        if let Some(&entity) = self.by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
             if let Some(bot) = self.world.get::<BotState>(entity) {
                 if let Some(script) = bot.stock_script.as_ref() {
                     return script.combat_modifiers();
@@ -133,7 +142,7 @@ impl RoomSimulation {
         target_wire: u32,
         incoming_dir: Vec3,
     ) -> Option<(bool, Vec3, Vec3)> {
-        let &entity = self.players_by_wire.get(&target_wire)?;
+        let &entity = self.actors_index().players_by_wire.get(&target_wire)?;
         let player = self.world.get::<PlayerBodyState>(entity)?;
         if !player.alive() {
             return None;
@@ -170,17 +179,18 @@ impl RoomSimulation {
         {
             return false;
         }
-        self.players_by_wire
+        self.actors_index()
+            .players_by_wire
             .get(&source_wire)
             .and_then(|&e| self.world.get::<PlayerBodyState>(e))
             .is_some_and(|p| crate::game_heroes::hero_slug(p.hero) == Some("ana"))
     }
 
     pub(super) fn actor_team(&self, wire: u32) -> Option<u8> {
-        if let Some(&entity) = self.by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
             return self.world.get::<BotState>(entity).map(|s| s.bot.spawn.team);
         }
-        if let Some(&entity) = self.players_by_wire.get(&wire) {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
             return self.world.get::<PlayerBodyState>(entity).map(|s| s.team);
         }
         None
@@ -219,7 +229,8 @@ impl RoomSimulation {
             })
             .flatten();
         if let Some(owner) = shooter_owner {
-            self.scoreboard
+            self.services_mut()
+                .scoreboard
                 .record_shot_fired(owner, Self::sim_now_secs(context.tick));
         }
         let view = ViewFrame::from_command(&shot.command, context.quanta);
@@ -229,7 +240,9 @@ impl RoomSimulation {
         let ffa = queries.free_for_all() || self.mod_friendly_fire();
         #[cfg(not(feature = "lua-mods"))]
         let ffa = queries.free_for_all();
-        let mut candidates = Vec::with_capacity(self.by_wire.len() + self.players_by_wire.len());
+        let mut candidates = Vec::with_capacity(
+            self.actors_index().by_wire.len() + self.actors_index().players_by_wire.len(),
+        );
         for state in self.states() {
             let state = state?;
             let bot = &state.bot;
@@ -289,7 +302,8 @@ impl RoomSimulation {
             return Ok(None);
         }
         let barrier_probe = if policy.affects_enemies
-            && (!self.pet_entities.is_empty() || !self.deployable_entities.is_empty())
+            && (!self.actors_index().pet_entities.is_empty()
+                || !self.actors_index().deployable_entities.is_empty())
         {
             self.probe_barrier_ray(
                 Some(context.team),
@@ -386,12 +400,20 @@ impl RoomSimulation {
                 });
             }
             let prop_reach = wall.map_or(ray.reach, |surface| surface.distance);
-            self.interactive_props
-                .hit_prop_by_ray(ray.origin, ray.direction, prop_reach, 12.0);
+            self.services_mut().interactive_props.hit_prop_by_ray(
+                ray.origin,
+                ray.direction,
+                prop_reach,
+                12.0,
+            );
             return Ok(None);
         };
-        self.interactive_props
-            .hit_prop_by_ray(ray.origin, ray.direction, impact.distance, 12.0);
+        self.services_mut().interactive_props.hit_prop_by_ray(
+            ray.origin,
+            ray.direction,
+            impact.distance,
+            12.0,
+        );
         for (dist, placement) in breakable_hits {
             if dist <= impact.distance {
                 queries.mark_breakable(placement);
@@ -423,10 +445,11 @@ impl RoomSimulation {
             };
             let instant_heal = if is_ana_rifle {
                 let rem = impact.damage * 0.75;
-                let entry = self.actor_statuses.entry(impact.entity).or_default();
-                entry.hot_ticks = 37;
-                entry.hot_per_tick = rem / 37.0;
-                entry.hot_source = shot.source;
+                if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                    entry.hot_ticks = 37;
+                    entry.hot_per_tick = rem / 37.0;
+                    entry.hot_source = shot.source;
+                }
                 impact.damage * 0.25
             } else {
                 impact.damage
@@ -445,18 +468,24 @@ impl RoomSimulation {
             return Ok(None);
         }
         if let Some(owner) = shooter_owner {
-            self.scoreboard
+            self.services_mut()
+                .scoreboard
                 .record_shot_hit(owner, Self::sim_now_secs(context.tick));
         }
         if is_ana_rifle {
             let mut dot_impact = impact;
             dot_impact.damage = impact.damage * 0.25;
             let rem = impact.damage * 0.75;
-            let entry = self.actor_statuses.entry(impact.entity).or_default();
-            entry.dot_ticks = 37;
-            entry.dot_per_tick = rem / 37.0;
-            entry.dot_source = shot.source;
-            if self.players_by_wire.contains_key(&impact.entity) {
+            if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                entry.dot_ticks = 37;
+                entry.dot_per_tick = rem / 37.0;
+                entry.dot_source = shot.source;
+            }
+            if self
+                .actors_index()
+                .players_by_wire
+                .contains_key(&impact.entity)
+            {
                 return self.apply_player_impact(
                     shot.source,
                     shot.shot_frame,
@@ -466,7 +495,11 @@ impl RoomSimulation {
             }
             return self.apply_bot_impact(shot.source, shot.shot_frame, context, &dot_impact);
         }
-        if self.players_by_wire.contains_key(&impact.entity) {
+        if self
+            .actors_index()
+            .players_by_wire
+            .contains_key(&impact.entity)
+        {
             if let Some((reflect, _, _)) = self.check_player_deflect(impact.entity, shot.direction)
             {
                 if reflect && impact.damage > 0.0 && shot.source != impact.entity {
@@ -497,9 +530,9 @@ impl RoomSimulation {
         team: u8,
         pulses: &[HealingPulse],
     ) -> Result<Vec<EntityUpdate>, CombatError> {
-        let start = self.scripted_health.len();
+        let start = self.events().scripted_health.len();
         self.heal_allies(queries, team, None, None, pulses)?;
-        Ok(self.scripted_health.split_off(start))
+        Ok(self.events_mut().scripted_health.split_off(start))
     }
 
     pub fn heal_allies(
@@ -521,10 +554,20 @@ impl RoomSimulation {
         let healing_scale = self.mod_healing_scale();
         let source_out_heal =
             field_owner.map_or(1.0, |id| self.actor_combat_modifiers(id.entity).2);
-        let current_tick = self.spatial_frame.as_ref().map_or(0, |(tick, _)| *tick);
+        let current_tick = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map_or(0, |(tick, _)| *tick);
         let mut credited_heals = Vec::new();
-        for (&wire, &entity) in &self.by_wire {
-            let status_scale = match self.actor_statuses.get(&wire) {
+        let bots: Vec<(u32, Entity)> = self
+            .actors_index()
+            .by_wire
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (wire, entity) in bots {
+            let status_scale = match self.actor_status(wire) {
                 Some(status)
                     if status
                         .anti_heal_until
@@ -568,22 +611,27 @@ impl RoomSimulation {
             if let Some(script) = &mut state.stock_script {
                 script.on_heal(source.map_or(0, |s| s.wire), state.vitals.total(), healed);
             }
-            self.scripted_health.push(bot_health_update(state, false));
+            let update = bot_health_update(state, false);
+            self.events_mut().scripted_health.push(update);
             if let Some(owner_body) = source {
                 credited_heals.push((owner_body.wire, wire, healed));
             }
             let target = SampledBody { wire, entity };
             let room_status = self.sample_health_target_room_status(target);
-            self.health_events.stage(
-                source,
-                target,
-                healed,
-                false,
-                HealthEventContext {
-                    world: &self.world,
-                    damage: None,
+            self.world.resource_scope(
+                |world, mut services: bevy_ecs::world::Mut<'_, RoomServicesResource>| {
+                    services.health_events.stage(
+                        source,
+                        target,
+                        healed,
+                        false,
+                        HealthEventContext {
+                            world,
+                            damage: None,
+                        },
+                        room_status,
+                    );
                 },
-                room_status,
             );
         }
         for (healer, target, healed) in credited_heals {
@@ -598,7 +646,9 @@ impl RoomSimulation {
         queries: &BotQueries<'_>,
         tick: u32,
     ) -> Result<Vec<WeaponTarget>, CombatError> {
-        let mut targets = Vec::with_capacity(self.by_wire.len() + self.players_by_wire.len());
+        let mut targets = Vec::with_capacity(
+            self.actors_index().by_wire.len() + self.actors_index().players_by_wire.len(),
+        );
         for state in self.states() {
             let bot = &state?.bot;
             if bot.spawn_hitbox_ready(tick) {
@@ -631,7 +681,8 @@ impl RoomSimulation {
         let targets = {
             let mut targets = targets;
             targets.extend(
-                self.external_targets
+                self.events()
+                    .external_targets
                     .iter()
                     .flatten()
                     .filter(|target| target.alive)
@@ -658,47 +709,46 @@ impl RoomSimulation {
         if !self.player_body_generation_current(owner) {
             return Ok((Vec::new(), Vec::new()));
         }
-        if let Some(batch) = self.projectiles.get(&connection) {
+        if let Some((batch_owner, batch_order)) =
+            self.player_flight_entities_by_connection(connection)
+        {
             // Body generations are monotonic within a live connection. Late
             // work cannot inspect, advance or retire the replacement's batch.
-            if owner.generation < batch.owner.generation {
+            if owner.generation < batch_owner.generation {
                 return Ok((Vec::new(), Vec::new()));
             }
-            if owner.generation == batch.owner.generation && owner.entity != batch.owner.entity {
+            if owner.generation == batch_owner.generation && owner.entity != batch_owner.entity {
                 return Err(CombatError::FlightOwnerIdentity {
                     connection,
                     generation: owner.generation,
-                    expected: batch.owner.entity,
+                    expected: batch_owner.entity,
                     actual: owner.entity,
                 });
             }
-            for &entity in &batch.order {
+            for entity in batch_order {
                 if self.world.get::<AdmittedFlight>(entity).is_none() {
                     return Err(CombatError::MissingFlight { connection, entity });
                 }
             }
+            if batch_owner != owner {
+                self.retire_projectiles(connection);
+            }
         }
-        if self
-            .projectiles
-            .get(&connection)
-            .is_some_and(|batch| batch.owner != owner)
-        {
-            self.retire_projectiles(connection);
-        }
-        let mut order = self
-            .projectiles
-            .remove(&connection)
-            .map_or_else(Vec::new, |batch| batch.order);
         let proj_shooter_owner = self.resolve_player_owner(owner.entity).map(|(o, _)| o);
         if let Some(p_owner) = proj_shooter_owner {
             let now_secs = Self::sim_now_secs(context.tick);
             for launch in &launches {
                 if launch.flight.target_policy().affects_enemies {
-                    self.scoreboard.record_shot_fired(p_owner, now_secs);
+                    self.services_mut()
+                        .scoreboard
+                        .record_shot_fired(p_owner, now_secs);
                 }
             }
         }
-        self.spawn_admitted_launches(launches, &mut order);
+        self.spawn_admitted_launches(connection, owner, launches);
+        let order = self
+            .player_flight_entities_by_connection(connection)
+            .map_or_else(Vec::new, |(_, order)| order);
         let mut outcomes = Vec::new();
         let mut hits = Vec::new();
         if order.is_empty() {
@@ -706,7 +756,6 @@ impl RoomSimulation {
         }
 
         self.activate_combat();
-        let mut continuing = Vec::with_capacity(order.len());
         #[cfg(feature = "lua-mods")]
         let ffa = queries.free_for_all() || self.mod_friendly_fire();
         #[cfg(not(feature = "lua-mods"))]
@@ -767,7 +816,8 @@ impl RoomSimulation {
             let check_barriers = !piercing
                 && !mine_handoff
                 && policy.affects_enemies
-                && (!self.pet_entities.is_empty() || !self.deployable_entities.is_empty());
+                && (!self.actors_index().pet_entities.is_empty()
+                    || !self.actors_index().deployable_entities.is_empty());
             let barrier_entries = if check_barriers {
                 self.barrier_probe_entries()
             } else {
@@ -884,12 +934,17 @@ impl RoomSimulation {
                             self.deliver_applied_heal(owner.entity, impact.entity, outcome.delta);
                         }
                     }
-                } else if self.players_by_wire.contains_key(&impact.entity) {
+                } else if self
+                    .actors_index()
+                    .players_by_wire
+                    .contains_key(&impact.entity)
+                {
                     if let Some(hit) =
                         self.apply_player_impact(owner.entity, launch_frame, context, impact)?
                     {
                         if let Some(p_owner) = proj_shooter_owner {
-                            self.scoreboard
+                            self.services_mut()
+                                .scoreboard
                                 .record_shot_hit(p_owner, Self::sim_now_secs(context.tick));
                         }
                         hits.push(hit);
@@ -898,7 +953,8 @@ impl RoomSimulation {
                     self.apply_bot_impact(owner.entity, launch_frame, context, impact)?
                 {
                     if let Some(p_owner) = proj_shooter_owner {
-                        self.scoreboard
+                        self.services_mut()
+                            .scoreboard
                             .record_shot_hit(p_owner, Self::sim_now_secs(context.tick));
                     }
                     hits.push(hit);
@@ -917,7 +973,6 @@ impl RoomSimulation {
             let mut completed_point = None;
             match result {
                 Ok(None) => {
-                    continuing.push(entity);
                     continue;
                 }
                 Ok(Some(end)) => {
@@ -932,7 +987,8 @@ impl RoomSimulation {
                                 // contract's actor with the accepted movement
                                 // create instead of a catalog deployable.
                                 if let (false, Some(normal)) = (end.expired, end.normal) {
-                                    let actor_entity = self.mines.deploy(
+                                    let actor_entity = mine_room::deploy_mine_ecs(
+                                        &mut self.world,
                                         &actor,
                                         mine_room::MineDeployer {
                                             owner: owner.entity,
@@ -966,7 +1022,7 @@ impl RoomSimulation {
                             queries.break_in_sphere(end.point, blast_radius);
                         }
                         if end.impact {
-                            self.interactive_props.hit_props_in_sphere(
+                            self.services_mut().interactive_props.hit_props_in_sphere(
                                 end.point,
                                 blast_radius.max(1.5),
                                 14.0,
@@ -1063,7 +1119,7 @@ impl RoomSimulation {
                             !effect_guid.is_some_and(|effect| {
                                 crate::script_control::LEGACY_PROJECTILE_CONTROL
                                     .has_effect_marker(&crate::script_wire::Value::Asset(effect))
-                                    && self.ability_rules.status_script(effect).is_some()
+                                    && self.config().ability_rules.status_script(effect).is_some()
                             })
                         });
                         if impact.damage == 0.0 {
@@ -1088,10 +1144,11 @@ impl RoomSimulation {
                             };
                             let instant_heal = if is_ana_rifle {
                                 let rem = impact.damage * 0.75;
-                                let entry = self.actor_statuses.entry(impact.entity).or_default();
-                                entry.hot_ticks = 37;
-                                entry.hot_per_tick = rem / 37.0;
-                                entry.hot_source = owner.entity;
+                                if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                                    entry.hot_ticks = 37;
+                                    entry.hot_per_tick = rem / 37.0;
+                                    entry.hot_source = owner.entity;
+                                }
                                 impact.damage * 0.25
                             } else {
                                 impact.damage
@@ -1126,18 +1183,23 @@ impl RoomSimulation {
                             let mut dot_impact = *impact;
                             dot_impact.damage = impact.damage * 0.25;
                             let rem = impact.damage * 0.75;
-                            let entry = self.actor_statuses.entry(impact.entity).or_default();
-                            entry.dot_ticks = 37;
-                            entry.dot_per_tick = rem / 37.0;
-                            entry.dot_source = owner.entity;
-                            if self.players_by_wire.contains_key(&impact.entity) {
+                            if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                                entry.dot_ticks = 37;
+                                entry.dot_per_tick = rem / 37.0;
+                                entry.dot_source = owner.entity;
+                            }
+                            if self
+                                .actors_index()
+                                .players_by_wire
+                                .contains_key(&impact.entity)
+                            {
                                 if let Some(hit) = self.apply_player_impact(
                                     owner.entity,
                                     launch_frame,
                                     context,
                                     &dot_impact,
                                 )? {
-                                    record_projectile_hit(&mut self.scoreboard);
+                                    record_projectile_hit(&mut self.services_mut().scoreboard);
                                     hits.push(hit);
                                 }
                             } else if let Some(hit) = self.apply_bot_impact(
@@ -1146,12 +1208,16 @@ impl RoomSimulation {
                                 context,
                                 &dot_impact,
                             )? {
-                                record_projectile_hit(&mut self.scoreboard);
+                                record_projectile_hit(&mut self.services_mut().scoreboard);
                                 hits.push(hit);
                             }
                             continue;
                         }
-                        if self.players_by_wire.contains_key(&impact.entity) {
+                        if self
+                            .actors_index()
+                            .players_by_wire
+                            .contains_key(&impact.entity)
+                        {
                             if impact.entity != owner.entity {
                                 if let Some((reflect, _, _)) =
                                     self.check_player_deflect(impact.entity, proj_dir)
@@ -1180,7 +1246,7 @@ impl RoomSimulation {
                                 impact,
                             )? {
                                 if impact.entity != owner.entity {
-                                    record_projectile_hit(&mut self.scoreboard);
+                                    record_projectile_hit(&mut self.services_mut().scoreboard);
                                 }
                                 if hit.notices[1].is_some() {
                                     killed_in_tick.push(impact.entity);
@@ -1204,7 +1270,7 @@ impl RoomSimulation {
                         if let Some(hit) =
                             self.apply_bot_impact(owner.entity, launch_frame, context, impact)?
                         {
-                            record_projectile_hit(&mut self.scoreboard);
+                            record_projectile_hit(&mut self.services_mut().scoreboard);
                             if hit.notices[1].is_some() {
                                 killed_in_tick.push(impact.entity);
                             }
@@ -1276,21 +1342,16 @@ impl RoomSimulation {
                 completed_impact,
                 completed_point,
             );
-            if let Some(wire) = self.server_projectile_wires.remove(&entity) {
-                self.retired_enemies.push(wire);
+            if let Some(wire) = self
+                .world
+                .get::<ServerProjectileWireComponent>(entity)
+                .map(|w| w.0)
+            {
+                self.events_mut().retired_enemies.push(wire);
             }
             if !self.world.despawn(entity) {
                 return Err(CombatError::MissingFlight { connection, entity });
             }
-        }
-        if !continuing.is_empty() {
-            self.projectiles.insert(
-                connection,
-                FlightBatch {
-                    owner,
-                    order: continuing,
-                },
-            );
         }
         Ok((outcomes, hits))
     }

@@ -3,7 +3,7 @@ use super::*;
 impl RoomSimulation {
     #[cfg(any(test, feature = "test-support"))]
     pub fn invalidate_bot_component(&mut self) -> bool {
-        let Some(&entity) = self.by_wire.values().next() else {
+        let Some(&entity) = self.actors_index().by_wire.values().next() else {
             return false;
         };
         let Ok(mut entity) = self.world.get_entity_mut(entity) else {
@@ -14,59 +14,98 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn reset_test_bodies(&mut self) {
-        for entity in self.by_wire.drain(..).map(|(_, entity)| entity) {
-            self.world.despawn(entity);
+        let bot_entities: Vec<Entity> = self
+            .actors_index_mut()
+            .by_wire
+            .drain(..)
+            .map(|(_, entity)| entity)
+            .collect();
+        for entity in bot_entities {
+            let _ = self.world.despawn(entity);
         }
         self.clear_players();
         self.clear_projectiles();
-        for entity in self.enemy_projectiles.drain(..) {
-            self.world.despawn(entity);
+        let enemy_proj: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                e.get::<crate::script_enemy::EnemyProjectile>()
+                    .map(|_| e.id())
+            })
+            .collect();
+        for entity in enemy_proj {
+            let _ = self.world.despawn(entity);
         }
-        self.projectile_reports = Default::default();
-        self.player_generations.clear();
-        self.latest_wire_generations.clear();
-        self.next_bot = BOT_ENTITY;
-        self.combat_active = false;
-        self.player_targets_active = false;
-        self.protected_hero = None;
-        self.created.clear();
-        self.player_events.clear();
-        self.player_deaths.clear();
-        self.observer_player_health.clear();
-        self.scene_messages.clear();
-        self.external_targets = None;
-        self.external_enemy_damage.clear();
-        self.scripted_health.clear();
-        self.retired_enemies.clear();
-        self.retired_entity_ids = Arc::default();
-        self.spatial_frame = None;
-        self.defender_messages.clear();
-        self.mode_voice_requests.clear();
-        self.player_cues.clear();
-        self.witch_staff_links.clear();
-        self.interactive_props = Default::default();
-        self.interactive_prop_floor_y = 0.0;
-        self.pvp_objective = None;
-        self.payload_contacts = None;
-        self.pvp_completion_emitted = false;
-        self.pending_match_winner = None;
-        self.last_pvp_payload_pos = None;
-        self.last_pvp_hud_key = None;
-        self.last_mode_clock_second = None;
-        self.completed_career_records.clear();
-        self.soul_anchors.clear();
-        self.active_duplicates.clear();
-        self.pending_duplicate_reverts.clear();
-        self.self_destruct_bombs.clear();
-        self.workshop_state = workshop_bridge::RoomWorkshopState::default();
-        #[cfg(feature = "lua-mods")]
-        {
-            self.mod_host = None;
-            self.mod_state = mod_bridge::RoomModState::default();
+        let misc_entities: Vec<Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                (e.get::<SoulAnchorComponent>().is_some()
+                    || e.get::<SelfDestructBombComponent>().is_some()
+                    || e.get::<PendingDuplicateRevertComponent>().is_some()
+                    || e.get::<WitchStaffLinkComponent>().is_some())
+                .then_some(e.id())
+            })
+            .collect();
+        for entity in misc_entities {
+            let _ = self.world.despawn(entity);
         }
-        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+        self.clear_all_status_scripts_ecs();
         {
-            self.debug_rays.clear();
+            let idx = self.actors_index_mut();
+            idx.player_generations.clear();
+            idx.latest_wire_generations.clear();
+            idx.next_bot = BOT_ENTITY;
+            idx.retired_entity_ids = Arc::default();
+        }
+        {
+            let cfg = self.config_mut();
+            cfg.combat_active = false;
+            cfg.player_targets_active = false;
+            cfg.protected_hero = None;
+        }
+        {
+            let ev = self.events_mut();
+            ev.created.clear();
+            ev.player_events.clear();
+            ev.player_deaths.clear();
+            ev.observer_player_health.clear();
+            ev.scene_messages.clear();
+            ev.external_targets = None;
+            ev.external_enemy_damage.clear();
+            ev.scripted_health.clear();
+            ev.retired_enemies.clear();
+            ev.defender_messages.clear();
+            ev.mode_voice_requests.clear();
+            ev.player_cues.clear();
+            ev.completed_career_records.clear();
+        }
+        {
+            let sp = self.spatial_mut();
+            sp.spatial_frame = None;
+            #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+            {
+                sp.debug_rays.clear();
+            }
+        }
+        {
+            let svc = self.services_mut();
+            svc.projectile_reports = Default::default();
+            svc.interactive_props = Default::default();
+            svc.interactive_prop_floor_y = 0.0;
+            svc.pvp_objective = None;
+            svc.payload_contacts = None;
+            svc.pvp_completion_emitted = false;
+            svc.pending_match_winner = None;
+            svc.last_pvp_payload_pos = None;
+            svc.last_pvp_hud_key = None;
+            svc.last_mode_clock_second = None;
+            svc.workshop_state = workshop_bridge::RoomWorkshopState::default();
+            #[cfg(feature = "lua-mods")]
+            {
+                svc.mod_host = None;
+                svc.mod_state = mod_bridge::RoomModState::default();
+            }
         }
         self.debug_assert_encounter_invariants();
     }

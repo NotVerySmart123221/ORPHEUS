@@ -90,7 +90,7 @@ fn wave() -> GroundWave {
 #[test]
 fn charge_guard_enclosure_uses_capsules_and_excludes_its_owner_and_allies() {
     let (room, ids) = room(floor(25.0, false));
-    let frame = &room.spatial_frame.as_ref().unwrap().1;
+    let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
     let near = frame
         .hostile_sphere_candidates(ids[0], [0.0, 0.5, 0.0], 4.0)
         .unwrap();
@@ -116,7 +116,7 @@ fn travelling_wave_selects_grounded_opponents_at_the_authored_arrival_times() {
         (floor(25.0, true), 1),
     ] {
         let (room, ids) = room(ground);
-        let frame = &room.spatial_frame.as_ref().unwrap().1;
+        let frame = &room.spatial().spatial_frame.as_ref().unwrap().1;
         for elapsed in [0, 99, 100, 299, 300, 499, 500, 900] {
             let n = expected
                 .iter()
@@ -243,7 +243,7 @@ fn prepared_earthshatter_wave_settles_authored_damage_as_it_reaches_each_bot() {
         (468, Value::Array(vec![Value::Entity(ids[2])])),
     ]);
     let mut host = Host {
-        frame: room.spatial_frame.as_ref().unwrap().1.clone(),
+        frame: room.spatial().spatial_frame.as_ref().unwrap().1.clone(),
         requests: Default::default(),
         scale: 1.0,
         ray_origin: [0.0, 0.5, 1.0],

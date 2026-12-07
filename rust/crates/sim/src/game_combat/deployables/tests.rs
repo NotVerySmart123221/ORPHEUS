@@ -621,13 +621,7 @@ fn duplicate_expiry_and_soul_anchor_resurrect_settle_cleanly() {
         entity: 0xa000_0101,
         generation: 1,
     };
-    sim.soul_anchors.push(crate::game_combat::SoulAnchor {
-        body,
-        bot: None,
-        team: 0,
-        position: [10.0, 0.0, 10.0],
-        expires_tick: 1000,
-    });
+    sim.spawn_soul_anchor(body, None, 0, [10.0, 0.0, 10.0], 1000);
     assert!(
         sim.try_resurrect_nearest_ally(0, 0, [25.0, 0.0, 25.0], 200, Duration::from_secs(3))
             .is_none()
@@ -635,7 +629,12 @@ fn duplicate_expiry_and_soul_anchor_resurrect_settle_cleanly() {
     let revived =
         sim.try_resurrect_nearest_ally(0, 0, [12.0, 0.0, 11.0], 200, Duration::from_secs(3));
     assert_eq!(revived.map(|a| a.body), Some(body));
-    assert!(sim.soul_anchors.is_empty());
+    let remaining_anchors = sim
+        .world
+        .query::<&crate::game_combat::SoulAnchorComponent>()
+        .iter(&sim.world)
+        .count();
+    assert_eq!(remaining_anchors, 0);
 }
 
 #[test]
@@ -749,7 +748,7 @@ fn wrecking_ball_minefield_spawns_fifteen_shootable_mines_and_detonates_after_ar
     sim.prepare_spatial_frame(10 + MINE_ARM_TICKS).unwrap();
     sim.advance_deployables(10 + MINE_ARM_TICKS);
     assert!(sim.deployable(first_mine).is_none());
-    let enemy_entity = sim.by_wire[&enemy_wire];
+    let enemy_entity = sim.actors_index().by_wire[&enemy_wire];
     let enemy_state = sim
         .world
         .get::<crate::game_combat::BotState>(enemy_entity)

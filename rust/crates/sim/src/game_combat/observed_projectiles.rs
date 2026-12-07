@@ -87,24 +87,31 @@ pub(super) struct RoomProjectileReports {
 
 impl RoomSimulation {
     pub(super) fn report_projectile_handoff(&mut self, flight: Entity, actor: u32) {
-        if let Some(link) = self.world.get::<ObservedFlight>(flight) {
-            self.projectile_reports
+        if let Some(batch) = self.world.get::<ObservedFlight>(flight).map(|l| l.batch) {
+            self.services_mut()
+                .projectile_reports
                 .events
-                .push(ObservedProjectileEvent::Handoff {
-                    id: link.batch,
-                    actor,
-                });
+                .push(ObservedProjectileEvent::Handoff { id: batch, actor });
         }
     }
     pub(super) fn spawn_admitted_launches(
         &mut self,
+        connection: u32,
+        owner: crate::game_replication::BodyId,
         launches: Vec<super::AdmittedFlight>,
-        order: &mut Vec<Entity>,
     ) {
         let mut iter = launches.into_iter().peekable();
         while let Some(first) = iter.next() {
             let Some(presentation) = first.presentation.clone() else {
-                order.push(self.world.spawn(first).id());
+                let sequence = self.alloc_ecs_order();
+                self.world.spawn((
+                    first,
+                    super::FlightOwnerComponent {
+                        connection,
+                        owner,
+                        sequence,
+                    },
+                ));
                 continue;
             };
             let event_key = presentation.volley.event;
@@ -124,23 +131,29 @@ impl RoomSimulation {
                 .ok()
                 .filter(|&count| count > 0)
                 .and_then(|count| {
-                    let id = self.projectile_reports.next_id;
-                    self.projectile_reports.next_id = id.checked_add(1)?;
-                    self.projectile_reports
-                        .events
-                        .push(ObservedProjectileEvent::Launched {
-                            id,
-                            presentation,
-                            count,
-                        });
+                    let reports = &mut self.services_mut().projectile_reports;
+                    let id = reports.next_id;
+                    reports.next_id = id.checked_add(1)?;
+                    reports.events.push(ObservedProjectileEvent::Launched {
+                        id,
+                        presentation,
+                        count,
+                    });
                     Some(id)
                 });
             for (ordinal, launch) in group.into_iter().enumerate() {
-                let mut entity = self.world.spawn(launch);
+                let sequence = self.alloc_ecs_order();
+                let mut entity = self.world.spawn((
+                    launch,
+                    super::FlightOwnerComponent {
+                        connection,
+                        owner,
+                        sequence,
+                    },
+                ));
                 if let Some(batch) = batch_id {
                     entity.insert(ObservedFlight { batch, ordinal });
                 }
-                order.push(entity.id());
             }
         }
     }
@@ -155,25 +168,25 @@ impl RoomSimulation {
                 let count = u16::try_from(flights.len())
                     .ok()
                     .filter(|&count| count > 0)?;
-                let id = self.projectile_reports.next_id;
-                self.projectile_reports.next_id = id.checked_add(1)?;
-                self.projectile_reports
-                    .events
-                    .push(ObservedProjectileEvent::Launched {
-                        id,
-                        presentation: Arc::new(presentation),
-                        count,
-                    });
+                let reports = &mut self.services_mut().projectile_reports;
+                let id = reports.next_id;
+                reports.next_id = id.checked_add(1)?;
+                reports.events.push(ObservedProjectileEvent::Launched {
+                    id,
+                    presentation: Arc::new(presentation),
+                    count,
+                });
                 Some(id)
             });
-            self.enemy_projectiles
-                .extend(flights.into_iter().enumerate().map(|(ordinal, flight)| {
-                    let mut entity = self.world.spawn(flight);
-                    if let Some(id) = id {
-                        entity.insert(ObservedFlight { batch: id, ordinal });
-                    }
-                    entity.id()
-                }));
+            for (ordinal, flight) in flights.into_iter().enumerate() {
+                let order = self.alloc_ecs_order();
+                let mut entity = self
+                    .world
+                    .spawn((flight, super::EnemyFlightOrderComponent(order)));
+                if let Some(id) = id {
+                    entity.insert(ObservedFlight { batch: id, ordinal });
+                }
+            }
         }
     }
 
@@ -188,7 +201,8 @@ impl RoomSimulation {
         else {
             return;
         };
-        self.projectile_reports
+        self.services_mut()
+            .projectile_reports
             .events
             .push(ObservedProjectileEvent::Completed {
                 id: batch,
@@ -200,6 +214,6 @@ impl RoomSimulation {
     }
 
     pub fn take_projectile_reports(&mut self) -> Vec<ObservedProjectileEvent> {
-        std::mem::take(&mut self.projectile_reports.events)
+        std::mem::take(&mut self.services_mut().projectile_reports.events)
     }
 }

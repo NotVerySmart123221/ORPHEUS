@@ -97,7 +97,7 @@ impl PreparedScene {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn disable_practice_spawn_heal_for_test(&mut self) {
-        self.simulation.disable_practice_spawn_heal = true;
+        self.simulation.set_disable_practice_spawn_heal(true);
     }
 
     #[cfg(any(test, feature = "test-support"))]

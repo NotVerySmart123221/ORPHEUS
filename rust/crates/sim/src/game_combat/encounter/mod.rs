@@ -1,16 +1,13 @@
 //! Room-owned generic destructible objective and encounter state inside `RoomSimulation`'s ECS world.
 
 mod objective;
-mod world;
 
 #[cfg(test)]
 pub(crate) use self::objective::GateDamageStage;
 pub(crate) use self::objective::{
     DestructibleObjectiveComponent, DestructibleObjectiveSchema, GateComponent, GateHandle,
-    GateHealth, GateRuntime, GateState, GateWorld, SpawnerWaveSystem,
+    GateHealth, GateRuntime, GateState, SpawnerWaveSystem,
 };
-pub(crate) use self::world::EncounterWorld;
-use self::world::EnemyCreator;
 
 use std::{collections::BTreeSet, io, sync::Arc};
 
@@ -128,7 +125,7 @@ impl RoomSimulation {
         gate: JunkensteinGate,
         anchors: Arc<SpawnAnchors>,
     ) -> Result<GateHandle, CombatError> {
-        if self.gate_handle.is_some() {
+        if self.actors_index().gate_handle.is_some() {
             return Err(CombatError::GateAlreadyRegistered(gate.entity));
         }
         if gate.entity == 0 || gate.position.iter().any(|axis| !axis.is_finite()) {
@@ -146,8 +143,8 @@ impl RoomSimulation {
             })
             .id();
         let handle = GateHandle { entity, wire };
-        self.gate_handle = Some(handle);
-        self.spawn_anchors = Some(anchors);
+        self.actors_index_mut().gate_handle = Some(handle);
+        self.config_mut().spawn_anchors = Some(anchors);
         self.debug_assert_encounter_invariants();
         Ok(handle)
     }
@@ -156,10 +153,10 @@ impl RoomSimulation {
         &mut self,
         registration: EncounterRegistration,
     ) -> Result<Entity, CombatError> {
-        if self.encounter_entity.is_some() {
+        if self.actors_index().encounter_entity.is_some() {
             return Err(CombatError::EncounterAlreadyRegistered);
         }
-        let Some(handle) = self.gate_handle else {
+        let Some(handle) = self.actors_index().gate_handle else {
             return Err(CombatError::MissingEncounterGate);
         };
         let gate_graph = {
@@ -263,15 +260,19 @@ impl RoomSimulation {
             .expect("validated gate entity")
             .runtime = Some(gate_runtime);
         let entity = self.world.spawn((encounter, wave_system)).id();
-        self.encounter_entity = Some(entity);
+        self.actors_index_mut().encounter_entity = Some(entity);
         self.set_mode_voice_set(voice_set);
-        self.mode_boss_pause = boss_pause;
+        self.config_mut().mode_boss_pause = boss_pause;
         self.debug_assert_encounter_invariants();
         Ok(entity)
     }
 
     pub fn validate_gate_and_encounter_handles(&self) -> Result<(), CombatError> {
-        if let Some(handle) = self.gate_handle {
+        let (gate_handle, encounter_entity) = {
+            let idx = self.actors_index();
+            (idx.gate_handle, idx.encounter_entity)
+        };
+        if let Some(handle) = gate_handle {
             let gate =
                 self.world
                     .get::<GateComponent>(handle.entity)
@@ -285,15 +286,15 @@ impl RoomSimulation {
                     actual: gate.definition.entity,
                 });
             }
-            if self.encounter_entity.is_some() && gate.runtime.is_none() {
+            if encounter_entity.is_some() && gate.runtime.is_none() {
                 return Err(CombatError::MissingGate {
                     wire: handle.wire,
                     entity: handle.entity,
                 });
             }
         }
-        if let Some(entity) = self.encounter_entity {
-            if self.gate_handle.is_none() {
+        if let Some(entity) = encounter_entity {
+            if gate_handle.is_none() {
                 return Err(CombatError::MissingEncounterGate);
             }
             if self.world.get::<EncounterComponent>(entity).is_none() {
@@ -307,35 +308,39 @@ impl RoomSimulation {
         if !cfg!(debug_assertions) {
             return;
         }
-        if let Some(handle) = self.gate_handle {
+        let (gate_handle, encounter_entity) = {
+            let idx = self.actors_index();
+            (idx.gate_handle, idx.encounter_entity)
+        };
+        if let Some(handle) = gate_handle {
             let gate = self
                 .world
                 .get::<GateComponent>(handle.entity)
                 .expect("gate_handle references missing GateComponent");
             debug_assert_eq!(gate.definition.entity, handle.wire);
-            debug_assert!(self.spawn_anchors.is_some());
-            debug_assert_eq!(gate.runtime.is_some(), self.encounter_entity.is_some());
+            debug_assert!(self.config().spawn_anchors.is_some());
+            debug_assert_eq!(gate.runtime.is_some(), encounter_entity.is_some());
         } else {
-            debug_assert!(self.encounter_entity.is_none());
+            debug_assert!(encounter_entity.is_none());
         }
-        if let Some(entity) = self.encounter_entity {
+        if let Some(entity) = encounter_entity {
             let encounter = self
                 .world
                 .get::<EncounterComponent>(entity)
                 .expect("encounter_entity references missing EncounterComponent");
-            debug_assert_eq!(self.mode_voice_set, Some(encounter.voice_set));
-            debug_assert_eq!(encounter.boss_pause, self.mode_boss_pause);
+            debug_assert_eq!(self.config().mode_voice_set, Some(encounter.voice_set));
+            debug_assert_eq!(encounter.boss_pause, self.config().mode_boss_pause);
         }
     }
 
     fn gate_component(&self) -> Option<&GateComponent> {
-        let handle = self.gate_handle?;
+        let handle = self.actors_index().gate_handle?;
         let gate = self.world.get::<GateComponent>(handle.entity)?;
         (gate.definition.entity == handle.wire).then_some(gate)
     }
 
     fn encounter_component(&self) -> Option<&EncounterComponent> {
-        let entity = self.encounter_entity?;
+        let entity = self.actors_index().encounter_entity?;
         self.world.get::<EncounterComponent>(entity)
     }
 
@@ -370,7 +375,7 @@ impl RoomSimulation {
         }
         self.validate_gate_and_encounter_handles()
             .map_err(io::Error::other)?;
-        let Some(handle) = self.gate_handle else {
+        let Some(handle) = self.actors_index().gate_handle else {
             return Err(invalid("missing Junkenstein gate"));
         };
         let Some(mode_variables) = self
@@ -391,37 +396,36 @@ impl RoomSimulation {
             (gate.definition.graph, runtime)
         };
         let mut runtime = original_runtime.clone();
-        let result = {
-            let mut world = super::RoomScriptWorld::gate(GateWorld {
-                graphs: &runtime.graphs,
-                mode: runtime.mode,
-                entity: handle.wire,
-                state: &mut runtime.state,
-                bodies: self,
-                mode_variables: &mode_variables,
-            });
-            runtime
-                .script
-                .set_instance_variable(1, 8567, Value::Float(capacity), &mut world)
-                .map_err(invalid)
-                .and_then(|()| runtime.script.run_now(&mut world).map_err(invalid))
-                .and_then(|()| {
-                    if runtime.script.resolved_variable(
-                        0,
-                        crate::script_expr::Variable {
-                            scope: crate::script_expr::Scope::Entity,
-                            id: 7786,
-                        },
-                    ) != Some(Value::Float(capacity))
-                    {
-                        Err(invalid(
-                            "gate capacity override did not reach its authored binding",
-                        ))
-                    } else {
-                        Ok(())
-                    }
-                })
-        };
+        let result = self.with_gate_script_world(
+            Arc::clone(&runtime.graphs),
+            runtime.mode,
+            handle.wire,
+            &mut runtime.state,
+            Arc::new(mode_variables),
+            |world| {
+                runtime
+                    .script
+                    .set_instance_variable(1, 8567, Value::Float(capacity), world)
+                    .map_err(invalid)
+                    .and_then(|()| runtime.script.run_now(world).map_err(invalid))
+                    .and_then(|()| {
+                        if runtime.script.resolved_variable(
+                            0,
+                            crate::script_expr::Variable {
+                                scope: crate::script_expr::Scope::Entity,
+                                id: 7786,
+                            },
+                        ) != Some(Value::Float(capacity))
+                        {
+                            Err(invalid(
+                                "gate capacity override did not reach its authored binding",
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    })
+            },
+        );
         let final_runtime = if result.is_ok() {
             if let Some(snapshot) = runtime.script.snapshot() {
                 runtime.health =
@@ -441,7 +445,7 @@ impl RoomSimulation {
     }
 
     pub fn take_gate_voice_requests(&mut self) -> Vec<crate::pve_encounter::voice::VoiceRequest> {
-        let Some(handle) = self.gate_handle else {
+        let Some(handle) = self.actors_index().gate_handle else {
             return Vec::new();
         };
         let Some(mut gate) = self.world.get_mut::<GateComponent>(handle.entity) else {
@@ -463,7 +467,9 @@ impl RoomSimulation {
 
     pub fn encounter_boss_pause(&self) -> bool {
         self.encounter_component()
-            .map_or(self.mode_boss_pause, |encounter| encounter.boss_pause)
+            .map_or(self.config().mode_boss_pause, |encounter| {
+                encounter.boss_pause
+            })
     }
 
     pub fn encounter_countdown(&self) -> Option<CountdownFrame> {
@@ -917,8 +923,11 @@ impl RoomSimulation {
         hero: Option<u64>,
     ) -> Result<(), CombatError> {
         self.validate_gate_and_encounter_handles()?;
-        let (Some(gate_handle), Some(encounter_entity)) = (self.gate_handle, self.encounter_entity)
-        else {
+        let (gate_handle, encounter_entity) = {
+            let idx = self.actors_index();
+            (idx.gate_handle, idx.encounter_entity)
+        };
+        let (Some(gate_handle), Some(encounter_entity)) = (gate_handle, encounter_entity) else {
             return Ok(());
         };
         let mut encounter = self
@@ -977,7 +986,7 @@ impl RoomSimulation {
                 eprintln!("Junkenstein encounter halted: {fault}");
                 self.set_mode_boss_pause(false);
                 self.world.despawn(encounter_entity);
-                self.encounter_entity = None;
+                self.actors_index_mut().encounter_entity = None;
                 self.debug_assert_encounter_invariants();
             }
         }
@@ -988,7 +997,7 @@ impl RoomSimulation {
     fn step_encounter_components(
         &mut self,
         gate: &JunkensteinGate,
-        anchors: &SpawnAnchors,
+        anchors: &Arc<SpawnAnchors>,
         gate_runtime: &mut GateRuntime,
         encounter: &mut EncounterComponent,
         collision: &CollisionScene,
@@ -1036,20 +1045,22 @@ impl RoomSimulation {
             .variables
             .clone();
         {
-            let mode_variables = &encounter
-                .script
-                .snapshot()
-                .ok_or(InitFault::Halted)?
-                .variables;
-            let mut gate_world = super::RoomScriptWorld::gate(GateWorld {
-                graphs: &gate_runtime.graphs,
-                mode: gate_runtime.mode,
-                entity: gate.entity,
-                state: &mut gate_runtime.state,
-                bodies: self,
+            let mode_variables = Arc::new(
+                encounter
+                    .script
+                    .snapshot()
+                    .ok_or(InitFault::Halted)?
+                    .variables
+                    .clone(),
+            );
+            self.with_gate_script_world(
+                Arc::clone(&gate_runtime.graphs),
+                gate_runtime.mode,
+                gate.entity,
+                &mut gate_runtime.state,
                 mode_variables,
-            });
-            gate_runtime.script.advance_frame(frame, &mut gate_world)?;
+                |gate_world| gate_runtime.script.advance_frame(frame, gate_world),
+            )?;
         }
         // E6: notify mode script of changed gate entity variables.
         let gate_variables = &gate_runtime
@@ -1095,11 +1106,12 @@ impl RoomSimulation {
             }
         }
         // E9: advance encounter mode script.
-        let gate_variables = &gate_runtime
+        let gate_variables = gate_runtime
             .script
             .snapshot()
             .ok_or(InitFault::Halted)?
-            .variables;
+            .variables
+            .clone();
         let mode_variables = Arc::new(
             encounter
                 .script
@@ -1109,29 +1121,31 @@ impl RoomSimulation {
                 .clone(),
         );
         let was_ended = encounter.result_action.is_some();
-        let mut world = super::RoomScriptWorld::encounter(EncounterWorld {
-            graphs: &encounter.graphs,
-            mode: encounter.mode,
-            gate,
-            anchors,
-            gate_variables,
-            bodies: self,
-            creator: encounter.codecs.as_ref().map(|codecs| EnemyCreator {
-                graphs: &encounter.graphs,
-                codecs,
-                catalog: encounter.npcs.as_deref(),
-                heroes: &encounter.heroes,
-                movers: &encounter.movers,
+        let spawner = encounter.codecs.as_ref().map(|codecs| {
+            crate::room_script_world::components::DirectorEnemySpawner {
+                graphs: Arc::clone(&encounter.graphs),
+                codecs: Arc::clone(codecs),
+                catalog: encounter.npcs.clone(),
+                heroes: Arc::clone(&encounter.heroes),
+                movers: Arc::clone(&encounter.movers),
                 mode: encounter.mode,
                 tick,
                 mode_variables,
-            }),
-            result_action: &mut encounter.result_action,
-            screens_complete: &mut encounter.screens_complete,
-            team: encounter.team,
-            difficulty: encounter.difficulty,
+            }
         });
-        encounter.script.advance_frame(frame, &mut world)?;
+        self.with_encounter_script_world(
+            Arc::clone(&encounter.graphs),
+            encounter.mode,
+            gate.clone(),
+            Arc::clone(anchors),
+            gate_variables,
+            encounter.team,
+            encounter.difficulty,
+            spawner,
+            &mut encounter.result_action,
+            &mut encounter.screens_complete,
+            |world| encounter.script.advance_frame(frame, world),
+        )?;
         // E10: publish mode variables, boss pause, match winner, and derived ECS projections.
         let mode = encounter.script.snapshot().ok_or(InitFault::Halted)?;
         let newly_ended_winner = (!was_ended && encounter.result_action.is_some()).then(|| {
@@ -1145,7 +1159,7 @@ impl RoomSimulation {
                 .unwrap_or(1)
         });
         if let Some(winner) = newly_ended_winner {
-            self.pending_match_winner = Some(winner);
+            self.services_mut().pending_match_winner = Some(winner);
         }
         self.set_mode_variables(Arc::new(mode.variables.clone()));
         let boss_pause = mode.boss_pause_active();
@@ -1197,7 +1211,10 @@ impl RoomSimulation {
         message: u64,
         parameters: Variables,
     ) -> Result<(), InitFault> {
-        let handle = self.gate_handle.expect("registered Junkenstein gate");
+        let handle = self
+            .actors_index()
+            .gate_handle
+            .expect("registered Junkenstein gate");
         let mode_variables = self
             .encounter_snapshot()
             .expect("live encounter")
@@ -1213,20 +1230,19 @@ impl RoomSimulation {
                 gate.runtime.take().expect("live gate runtime"),
             )
         };
-        let result = {
-            let mut world = super::RoomScriptWorld::gate(GateWorld {
-                graphs: &runtime.graphs,
-                mode: runtime.mode,
-                entity: handle.wire,
-                state: &mut runtime.state,
-                bodies: self,
-                mode_variables: &mode_variables,
-            });
-            runtime
-                .script
-                .queue_entity_frame_message(frame, message, parameters)
-                .and_then(|_| runtime.script.advance_frame(frame, &mut world))
-        };
+        let result = self.with_gate_script_world(
+            Arc::clone(&runtime.graphs),
+            runtime.mode,
+            handle.wire,
+            &mut runtime.state,
+            Arc::new(mode_variables),
+            |world| {
+                runtime
+                    .script
+                    .queue_entity_frame_message(frame, message, parameters)
+                    .and_then(|_| runtime.script.advance_frame(frame, world))
+            },
+        );
         if result.is_ok() {
             if let Some(snapshot) = runtime.script.snapshot() {
                 runtime.health =
@@ -1248,7 +1264,10 @@ impl RoomSimulation {
         message: u64,
         parameters: Variables,
     ) -> Result<usize, InitFault> {
-        let entity = self.encounter_entity.expect("registered encounter");
+        let entity = self
+            .actors_index()
+            .encounter_entity
+            .expect("registered encounter");
         let mut encounter = self
             .world
             .get_mut::<EncounterComponent>(entity)
@@ -1264,7 +1283,10 @@ impl RoomSimulation {
         message: u64,
         parameters: Variables,
     ) -> Result<usize, InitFault> {
-        let entity = self.encounter_entity.expect("registered encounter");
+        let entity = self
+            .actors_index()
+            .encounter_entity
+            .expect("registered encounter");
         let mut encounter = self
             .world
             .get_mut::<EncounterComponent>(entity)
@@ -1281,7 +1303,10 @@ impl RoomSimulation {
         key: script_init::SpawnSearchKey,
         positions: Vec<[f64; 3]>,
     ) -> Result<(), InitFault> {
-        let entity = self.encounter_entity.expect("registered encounter");
+        let entity = self
+            .actors_index()
+            .encounter_entity
+            .expect("registered encounter");
         let mut encounter = self
             .world
             .get_mut::<EncounterComponent>(entity)
@@ -1301,7 +1326,7 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn invalidate_gate_component(&mut self) -> bool {
-        let Some(handle) = self.gate_handle else {
+        let Some(handle) = self.actors_index().gate_handle else {
             return false;
         };
         let Ok(mut entity) = self.world.get_entity_mut(handle.entity) else {
@@ -1312,7 +1337,7 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn corrupt_gate_identity(&mut self, wire: u32) -> bool {
-        let Some(handle) = self.gate_handle else {
+        let Some(handle) = self.actors_index().gate_handle else {
             return false;
         };
         let Some(mut gate) = self.world.get_mut::<GateComponent>(handle.entity) else {
@@ -1324,7 +1349,7 @@ impl RoomSimulation {
 
     #[cfg(test)]
     pub fn invalidate_encounter_component(&mut self) -> bool {
-        let Some(entity) = self.encounter_entity else {
+        let Some(entity) = self.actors_index().encounter_entity else {
             return false;
         };
         let Ok(mut entity_mut) = self.world.get_entity_mut(entity) else {

@@ -18,9 +18,9 @@ use crate::{
 use super::eye_height;
 
 #[derive(Component)]
-pub(super) struct BotState {
-    pub(super) bot: Bot,
-    pub(super) vitals: Vitals,
+pub(crate) struct BotState {
+    pub(crate) bot: Bot,
+    pub(crate) vitals: Vitals,
     pub(super) history: TargetHistory,
     pub(super) respawn_at: Option<Duration>,
     /// Pending Mercy Resurrect revival `(death_position, yaw, healer_wire)`.

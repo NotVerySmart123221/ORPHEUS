@@ -185,25 +185,27 @@ impl RoomHealthEvents {
 
 impl RoomSimulation {
     pub fn enable_host_health_events(&mut self) {
-        self.health_events.enabled = true;
+        self.services_mut().health_events.enabled = true;
     }
 
     pub fn enable_authored_hit_feedback(&mut self, variant: f32) {
-        self.health_events.authored_hit_variant = Some(variant);
+        self.services_mut().health_events.authored_hit_variant = Some(variant);
         self.enable_host_health_events();
     }
 
     pub fn enable_authored_elimination_feedback(&mut self) {
-        self.health_events.authored_elimination_feedback = true;
+        self.services_mut()
+            .health_events
+            .authored_elimination_feedback = true;
     }
 
     pub(super) fn authored_elimination_target(&self, wire: u32) -> Option<HealthTargetFacts> {
-        if !self.health_events.authored_elimination_feedback {
+        if !self.services().health_events.authored_elimination_feedback {
             return None;
         }
         let target = self.sample_health_body(wire)?;
         let mut facts = target.health_target_facts(&self.world)?;
-        let status = target.room_status(&self.world, self.free_for_all)?;
+        let status = target.room_status(&self.world, self.config().free_for_all)?;
         if status.alive {
             return None;
         }
@@ -219,6 +221,7 @@ impl RoomSimulation {
         killed: bool,
         damage: Option<HealthDamageEvidence<'_>>,
     ) {
+        let enabled = self.services().health_events.enabled;
         #[cfg(feature = "inspector")]
         if delta.is_finite() && delta < 0.0 && crate::owner_trace::playtest_enabled() {
             let frame = damage.as_ref().and_then(|evidence| evidence.frame);
@@ -229,11 +232,10 @@ impl RoomSimulation {
             let critical = impact.map(|impact| impact.critical);
             let geometry = impact.and_then(|impact| impact.geometry);
             crate::owner_trace::playtest(format_args!(
-                "combat settled frame={frame:?} source={source:08X} target={target:08X} delta={delta} critical={critical:?} killed={killed} health_events={} geometry={geometry:?}",
-                self.health_events.enabled,
+                "combat settled frame={frame:?} source={source:08X} target={target:08X} delta={delta} critical={critical:?} killed={killed} health_events={enabled} geometry={geometry:?}",
             ));
         }
-        if !self.health_events.enabled {
+        if !enabled {
             return;
         }
         let Some(target) = self.sample_health_body(target) else {
@@ -243,30 +245,32 @@ impl RoomSimulation {
         let has_impact = damage
             .as_ref()
             .is_some_and(|damage| damage.impact.is_some());
-        let context = HealthEventContext {
-            world: &self.world,
-            damage,
-        };
         let room_status = if has_impact || source.is_some_and(|source| source != target) {
             self.sample_health_target_room_status(target)
         } else {
             None
         };
-        self.health_events
-            .stage(source, target, delta, killed, context, room_status);
+        self.world.resource_scope(
+            |world, mut services: bevy_ecs::world::Mut<'_, super::RoomServicesResource>| {
+                let context = HealthEventContext { world, damage };
+                services
+                    .health_events
+                    .stage(source, target, delta, killed, context, room_status);
+            },
+        );
     }
 
     pub(super) fn sample_health_target_room_status(
         &self,
         target: SampledBody,
     ) -> Option<RoomEntityStatus> {
-        let queries = self.spatial_queries.as_ref()?;
+        let queries = self.spatial().spatial_queries.as_ref()?;
         target.room_status(&self.world, queries.free_for_all)
     }
 
     /// Queue each event for the recipients' next VM frames, in settlement order.
     pub(super) fn flush_health_events(&mut self) {
-        while let Some(mut change) = self.health_events.pending.pop_front() {
+        while let Some(mut change) = self.services_mut().health_events.pending.pop_front() {
             // Coalesce multi-pellet weapon impacts sharing the same `(source, target, damage_frame)`
             // so shotguns deliver one consolidated `HostEvent::HealthApplied` + hit cue per volley.
             if change.delta < 0.0
@@ -274,8 +278,9 @@ impl RoomSimulation {
                 && change.damage_frame.is_some()
                 && change.source.is_some_and(|s| s != change.target)
             {
-                let mut rest = VecDeque::with_capacity(self.health_events.pending.len());
-                while let Some(next) = self.health_events.pending.pop_front() {
+                let mut pending = std::mem::take(&mut self.services_mut().health_events.pending);
+                let mut rest = VecDeque::with_capacity(pending.len());
+                while let Some(next) = pending.pop_front() {
                     if next.source == change.source
                         && next.target == change.target
                         && next.delta < 0.0
@@ -312,7 +317,7 @@ impl RoomSimulation {
                         rest.push_back(next);
                     }
                 }
-                self.health_events.pending = rest;
+                self.services_mut().health_events.pending = rest;
             }
             if let Some((event, receivers)) = change.resolve(self) {
                 let HostEvent::HealthApplied { source, .. } = event;
@@ -335,53 +340,65 @@ impl RoomSimulation {
     }
 
     pub(super) fn sample_health_body(&self, wire: u32) -> Option<SampledBody> {
-        SampledBody::lookup(wire, &self.by_wire, &self.players_by_wire)
+        let index = self.actors_index();
+        SampledBody::lookup(wire, &index.by_wire, &index.players_by_wire)
     }
 
     /// Collect already applied VM-local mutations before processing retirement.
     pub(super) fn collect_local_health_events(&mut self) {
-        if !self.health_events.enabled {
+        if !self.services().health_events.enabled {
             return;
         }
-        for (&wire, &entity) in &self.by_wire {
-            let Some(mut state) = self.world.get_mut::<BotState>(entity) else {
-                continue;
+        let bots: Vec<(u32, Entity)> = self
+            .actors_index()
+            .by_wire
+            .iter()
+            .map(|(&wire, &entity)| (wire, entity))
+            .collect();
+        for (wire, entity) in bots {
+            let changes = {
+                let Some(mut state) = self.world.get_mut::<BotState>(entity) else {
+                    continue;
+                };
+                let Some(enemy) = state.enemy.as_mut() else {
+                    continue;
+                };
+                enemy.scripts.take_local_health_changes()
             };
-            let Some(enemy) = state.enemy.as_mut() else {
-                continue;
-            };
-            let changes = enemy.scripts.take_local_health_changes();
             let target = SampledBody { wire, entity };
             for change in changes {
-                let source =
-                    SampledBody::lookup(change.source, &self.by_wire, &self.players_by_wire);
+                let source = self.sample_health_body(change.source);
                 // The VM has finished its local mutation. Read the committed body.
                 let room_status = source
                     .filter(|&source| source != target)
                     .and_then(|_| self.sample_health_target_room_status(target));
-                self.health_events.stage(
-                    source,
-                    target,
-                    change.delta,
-                    change.killed,
-                    HealthEventContext {
-                        world: &self.world,
-                        damage: change
-                            .named_pool_losses
-                            .as_deref()
-                            .map(|named_pool_losses| HealthDamageEvidence {
-                                impact: None,
-                                named_pool_losses,
-                                frame: None,
-                            }),
+                self.world.resource_scope(
+                    |world, mut services: bevy_ecs::world::Mut<'_, super::RoomServicesResource>| {
+                        services.health_events.stage(
+                            source,
+                            target,
+                            change.delta,
+                            change.killed,
+                            HealthEventContext {
+                                world,
+                                damage: change.named_pool_losses.as_deref().map(
+                                    |named_pool_losses| HealthDamageEvidence {
+                                        impact: None,
+                                        named_pool_losses,
+                                        frame: None,
+                                    },
+                                ),
+                            },
+                            room_status,
+                        );
                     },
-                    room_status,
                 );
             }
         }
     }
 
     fn queue_health_event(&mut self, entity: Entity, event: HostEvent, context: HostHealthContext) {
+        let authored_hit_variant = self.services().health_events.authored_hit_variant;
         // A full or halted VM only drops its own notification.
         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(entity) {
             if state.alive() {
@@ -397,7 +414,7 @@ impl RoomSimulation {
                     _ => true,
                 };
                 if let Some(runtime) = &mut state.runtime {
-                    if let Some(variant) = self.health_events.authored_hit_variant.filter(|_| {
+                    if let Some(variant) = authored_hit_variant.filter(|_| {
                         allow_hit_feedback
                             && context.critical_hit.is_some()
                             && context
@@ -456,7 +473,7 @@ mod tests {
         };
         room.settle_health(target, HealthEffect::Damage(1.0), dealer, now)
             .unwrap();
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
         room.enable_host_health_events();
 
         for (effect, expected) in [
@@ -468,15 +485,20 @@ mod tests {
             (HealthEffect::Heal(1.0), None),
         ] {
             assert!(room.settle_health(target, effect, dealer, now).unwrap());
-            let actual = room.health_events.pending.pop_front().map(|entry| {
-                assert_eq!(entry.source.map(|body| body.wire), Some(source));
-                assert_eq!(entry.target.wire, target);
-                assert_eq!(entry.hit_tags, None);
-                assert!(entry.target_facts.is_some());
-                (entry.delta, entry.killed)
-            });
+            let actual = room
+                .services_mut()
+                .health_events
+                .pending
+                .pop_front()
+                .map(|entry| {
+                    assert_eq!(entry.source.map(|body| body.wire), Some(source));
+                    assert_eq!(entry.target.wire, target);
+                    assert_eq!(entry.hit_tags, None);
+                    assert!(entry.target_facts.is_some());
+                    (entry.delta, entry.killed)
+                });
             assert_eq!(actual, expected);
-            assert!(room.health_events.pending.is_empty());
+            assert!(room.services().health_events.pending.is_empty());
         }
     }
 
@@ -625,7 +647,12 @@ mod tests {
         assert_eq!(state.vitals.total(), committed_health);
 
         room.collect_local_health_events();
-        let change = room.health_events.pending.pop_front().unwrap();
+        let change = room
+            .services_mut()
+            .health_events
+            .pending
+            .pop_front()
+            .unwrap();
         let (event, _) = change.resolve(&room).unwrap();
         assert_eq!(
             event,
@@ -647,7 +674,7 @@ mod tests {
             Some(Value::Float(committed_health))
         );
         room.collect_local_health_events();
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
     }
 
     #[test]
@@ -787,7 +814,12 @@ mod tests {
             Some(Operation::Update(vec![ally_health.clone()]))
         );
         for (wire, delta) in targets.into_iter().zip(deltas) {
-            let event = room.health_events.pending.pop_front().unwrap();
+            let event = room
+                .services_mut()
+                .health_events
+                .pending
+                .pop_front()
+                .unwrap();
             assert_eq!(event.source.map(|body| body.wire), Some(owner.entity));
             assert_eq!(
                 (event.target.wire, event.delta, event.killed),
@@ -808,7 +840,7 @@ mod tests {
                 Some(1 | crate::match_scene::team_bit(1).unwrap())
             );
         }
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
 
         // This body returned to full health with a separate pending update.
         let ally_state = room.player_body_mut(ally).unwrap();
@@ -831,7 +863,7 @@ mod tests {
         room.heal_allies(&queries, 1, Some(owner.entity), Some(owner), &pulses)
             .unwrap();
         assert!(room.take_scripted_health().is_empty());
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
         assert_eq!(
             room.player_body_mut(ally).unwrap().take_health_update(),
             Some(ally_health)
@@ -849,7 +881,7 @@ mod tests {
             );
         room.heal_allies(&queries, 1, Some(owner.entity), Some(owner), &pulses)
             .unwrap();
-        let before_replacement = room.scripted_health.last().unwrap().clone();
+        let before_replacement = room.events().scripted_health.last().unwrap().clone();
         assert_eq!(before_replacement.entity, ally.entity);
         room.record_observer_player_health(ally_spawn.controller, before_replacement);
         room.spawn_player_body(ally_body(BodyId {
@@ -859,7 +891,12 @@ mod tests {
         .unwrap();
         assert!(room.take_scripted_health().is_empty());
         assert!(room.take_observer_player_health().is_empty());
-        let original_ally_event = room.health_events.pending.pop_front().unwrap();
+        let original_ally_event = room
+            .services_mut()
+            .health_events
+            .pending
+            .pop_front()
+            .unwrap();
         assert!(original_ally_event.resolve(&room).is_none());
 
         room.spawn_player_body(owner_body(BodyId {
@@ -874,11 +911,16 @@ mod tests {
         wound_bot(&mut room);
         room.heal_allies(&queries, 1, Some(owner.entity), Some(owner), &pulses)
             .unwrap();
-        let event = room.health_events.pending.pop_front().unwrap();
+        let event = room
+            .services_mut()
+            .health_events
+            .pending
+            .pop_front()
+            .unwrap();
         assert!(event.source.is_none());
         assert!(event.target_facts.is_none());
         assert_eq!((event.target.wire, event.delta), (targets[0], deltas[0]));
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
     }
 
     #[test]
@@ -899,20 +941,37 @@ mod tests {
             room.record_health_applied(source, target, delta, killed, None);
         }
         room.record_health_applied(source, 0, -1.0, false, None);
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
 
         room.record_health_applied(source, source, -1.0, false, None);
-        let self_damage = room.health_events.pending.pop_front().unwrap();
+        let self_damage = room
+            .services_mut()
+            .health_events
+            .pending
+            .pop_front()
+            .unwrap();
         let (_, receivers) = self_damage.resolve(&room).unwrap();
         assert_eq!(receivers.into_iter().flatten().count(), 1);
 
         for amount in 1..=MAX_ROOM_HEALTH_EVENTS + 1 {
             room.record_health_applied(source, target, -(amount as f64), false, None);
         }
-        assert_eq!(room.health_events.pending.len(), MAX_ROOM_HEALTH_EVENTS);
-        let retired = room.by_wire.shift_remove(&target).unwrap();
+        assert_eq!(
+            room.services().health_events.pending.len(),
+            MAX_ROOM_HEALTH_EVENTS
+        );
+        let retired = room
+            .actors_index_mut()
+            .by_wire
+            .shift_remove(&target)
+            .unwrap();
         assert!(room.world.despawn(retired));
-        let first = room.health_events.pending.pop_front().unwrap();
+        let first = room
+            .services_mut()
+            .health_events
+            .pending
+            .pop_front()
+            .unwrap();
         let (event, receivers) = first.resolve(&room).unwrap();
         assert_eq!(
             event,
@@ -931,11 +990,16 @@ mod tests {
 
         let replacement = room.world.spawn_empty().id();
         assert_ne!(retired, replacement);
-        room.by_wire.insert(target, replacement);
-        let last = room.health_events.pending.pop_back().unwrap();
+        room.actors_index_mut().by_wire.insert(target, replacement);
+        let last = room
+            .services_mut()
+            .health_events
+            .pending
+            .pop_back()
+            .unwrap();
         assert_eq!(last.delta, -(MAX_ROOM_HEALTH_EVENTS as f64));
         assert!(last.resolve(&room).is_none());
         room.flush_health_events();
-        assert!(room.health_events.pending.is_empty());
+        assert!(room.services().health_events.pending.is_empty());
     }
 }

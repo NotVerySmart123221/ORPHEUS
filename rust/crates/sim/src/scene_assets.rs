@@ -24,7 +24,7 @@ use crate::{
     contact_world::ContactWorld,
     game_bots::{Bot, BotCatalog, BotWalk},
     game_combat::{
-        ENCOUNTER_INSTANCE, EncounterRegistration, EncounterWorld, GateState, GateWorld,
+        ENCOUNTER_INSTANCE, EncounterRegistration, GateState,
         RoomSimulation,
     },
     game_content::{
@@ -480,23 +480,27 @@ impl SceneAssets {
         }
         let (ready_message, ready_parameter) = junkenstein_ready_binding(&self.graphs)?;
         let mut gate_state = GateState::default();
-        let gate_script = script_init::Component::start(
-            Arc::clone(&self.graphs),
-            gate.entity,
-            Variables::new(),
-            vec![Root::new(1, gate.graph)],
-            0,
-            &mut crate::game_combat::RoomScriptWorld::gate(GateWorld {
-                graphs: &self.graphs,
-                mode: card.mode,
-                entity: gate.entity,
-                state: &mut gate_state,
-                bodies: scene.simulation(),
-                mode_variables: &variables,
-            }),
-            script_init::MAX_INIT_WORK,
-        )
-        .map_err(invalid)?;
+        let gate_script = scene
+            .simulation_mut()
+            .with_gate_script_world(
+                Arc::clone(&self.graphs),
+                card.mode,
+                gate.entity,
+                &mut gate_state,
+                Arc::new(variables.clone()),
+                |world| {
+                    script_init::Component::start(
+                        Arc::clone(&self.graphs),
+                        gate.entity,
+                        Variables::new(),
+                        vec![Root::new(1, gate.graph)],
+                        0,
+                        world,
+                        script_init::MAX_INIT_WORK,
+                    )
+                },
+            )
+            .map_err(invalid)?;
         let gate_variables = gate_script
             .snapshot()
             .expect("started gate script")
@@ -509,34 +513,35 @@ impl SceneAssets {
         }
         let mut result_action = None;
         let mut screens_complete = false;
-        let encounter = {
-            let mut startup = crate::game_combat::RoomScriptWorld::encounter(EncounterWorld {
-                graphs: &self.graphs,
-                mode: card.mode,
-                gate: &gate,
-                anchors: &anchors,
-                gate_variables: &gate_variables,
-                bodies: scene.simulation_mut(),
-                creator: None,
-                result_action: &mut result_action,
-                screens_complete: &mut screens_complete,
-                team: admitted_team,
-                difficulty: card.difficulty,
-            });
-            script_init::Component::start(
+        let encounter = scene
+            .simulation_mut()
+            .with_encounter_script_world(
                 Arc::clone(&self.graphs),
-                crate::world::GAME_MODE_ENTITY,
-                variables,
-                vec![
-                    Root::new(1, shared),
-                    Root::new(ENCOUNTER_INSTANCE, encounter),
-                ],
-                0,
-                &mut startup,
-                script_init::MAX_INIT_WORK,
+                card.mode,
+                gate.clone(),
+                Arc::clone(&anchors),
+                gate_variables,
+                admitted_team,
+                card.difficulty,
+                None,
+                &mut result_action,
+                &mut screens_complete,
+                |startup| {
+                    script_init::Component::start(
+                        Arc::clone(&self.graphs),
+                        crate::world::GAME_MODE_ENTITY,
+                        variables,
+                        vec![
+                            Root::new(1, shared),
+                            Root::new(ENCOUNTER_INSTANCE, encounter),
+                        ],
+                        0,
+                        startup,
+                        script_init::MAX_INIT_WORK,
+                    )
+                },
             )
-            .map_err(invalid)?
-        };
+            .map_err(invalid)?;
         let snapshot = encounter.snapshot().expect("newly started encounter");
         scene.mode_ui = junkenstein_presentation(&self.graphs, snapshot)?;
         if snapshot.variables.get(&6751) != Some(&Value::Asset(card.difficulty))

@@ -1,8 +1,11 @@
-//! Generic room-authoritative pets (`STUStatescriptStatePet`) and projectile
+﻿//! Generic room-authoritative pets (`STUStatescriptStatePet`) and projectile
 //! impact deployables (`ImpactSpawn` / `m_49CBA3BC`) driven directly by retail
 //! 1.74 entity definitions and StateScript graphs.
 
-pub(super) use super::{BotState, DuplicateState, PlayerBodyState, SelfDestructBomb, SoulAnchor};
+pub(super) use super::{
+    BotState, DuplicateStateComponent, PlayerBodyState, SelfDestructBombComponent,
+    SoulAnchorComponent,
+};
 
 use std::{
     sync::{
@@ -115,12 +118,11 @@ pub(super) struct RoomPet {
     pub(super) solid_wall: bool,
     /// Optional parent pet wire ID for multi-pillar structures (e.g. Mei Ice Wall flanks).
     pub(super) parent_pet: Option<u32>,
-    /// Autonomous combat turret / companion (Torbjörn Turret / Ashe B.O.B.) fire cooldown in ticks.
+    /// Autonomous combat turret / companion (Torbj枚rn Turret / Ashe B.O.B.) fire cooldown in ticks.
     pub(super) ai_fire_cooldown: u16,
     /// Opening charge ticks remaining for high-HP autonomous companions (B.O.B.).
     pub(super) charge_ticks: u16,
     pub(super) component: Option<Component>,
-    pub(super) world: Option<DeployableWorld>,
 }
 
 fn resolve_entity_vitals(
@@ -150,69 +152,95 @@ fn resolve_entity_vitals(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_entity_vm(
-    graphs: Arc<GraphStore>,
-    mode: u64,
-    entity: u32,
-    owner: u32,
-    team: u8,
-    definition: u64,
-    position: Vec3,
-    tick: u32,
-    spatial_frame: Option<Arc<RoomSpatialFrame>>,
-    extra_graph: Option<u64>,
-) -> (Option<Component>, Option<DeployableWorld>) {
-    let mut graph_ids = Vec::new();
-    if let Some(body) = graphs
-        .entity_body(definition)
-        .or_else(|| graphs.bodies().get(&definition))
-    {
-        for binding in &body.graphs {
-            if let Some(gid) = binding.graph {
-                if graphs.graph(gid).is_some() && !graph_ids.contains(&gid) {
-                    graph_ids.push(gid);
+impl RoomSimulation {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_entity_vm_ecs(
+        &mut self,
+        ecs_entity: Entity,
+        graphs: Arc<GraphStore>,
+        mode: u64,
+        entity: u32,
+        owner: u32,
+        team: u8,
+        definition: u64,
+        position: Vec3,
+        tick: u32,
+        spatial_frame: Option<Arc<RoomSpatialFrame>>,
+        extra_graph: Option<u64>,
+    ) -> Option<Component> {
+        let mut graph_ids = Vec::new();
+        if let Some(body) = graphs
+            .entity_body(definition)
+            .or_else(|| graphs.bodies().get(&definition))
+        {
+            for binding in &body.graphs {
+                if let Some(gid) = binding.graph {
+                    if graphs.graph(gid).is_some() && !graph_ids.contains(&gid) {
+                        graph_ids.push(gid);
+                    }
                 }
             }
         }
-    }
-    if let Some(extra) = extra_graph.and_then(graph_asset_index) {
-        if graphs.graph(extra).is_some() && !graph_ids.contains(&extra) {
-            graph_ids.push(extra);
+        if let Some(extra) = extra_graph.and_then(graph_asset_index) {
+            if graphs.graph(extra).is_some() && !graph_ids.contains(&extra) {
+                graph_ids.push(extra);
+            }
         }
-    }
-    if graph_ids.is_empty() {
-        return (None, None);
-    }
-    let roots: Vec<Root> = graph_ids
-        .into_iter()
-        .enumerate()
-        .map(|(idx, gid)| Root::new((idx + 1) as u16, gid))
-        .collect();
-    let mut world = DeployableWorld {
-        graphs: Arc::clone(&graphs),
-        mode,
-        entity,
-        owner,
-        team,
-        definition,
-        position,
-        tick,
-        spatial_frame,
-        script_requests: RoomScriptRequests::default(),
-    };
-    let started = Component::start_with_public_schema(
-        graphs,
-        entity,
-        Variables::new(),
-        roots,
-        tick,
-        &mut super::RoomScriptWorld::deployable(&mut world),
-        MAX_INIT_WORK,
-    );
-    match started {
-        Ok(started) => (Some(started), Some(world)),
-        Err(_) => (None, None),
+        if graph_ids.is_empty() {
+            return None;
+        }
+        let roots: Vec<Root> = graph_ids
+            .into_iter()
+            .enumerate()
+            .map(|(idx, gid)| Root::new((idx + 1) as u16, gid))
+            .collect();
+        let mut env = crate::room_script_world::components::ScriptEnvResource::new(
+            Arc::clone(&graphs),
+            mode,
+        );
+        env.spatial_frame = spatial_frame;
+        env.frame = tick;
+        env.free_for_all = self.config().free_for_all;
+        self.world.insert_resource(env);
+        self.world.entity_mut(ecs_entity).insert((
+            crate::room_script_world::components::ScriptSubjectComponent {
+                entity,
+                controller: 0,
+                owner,
+                hero: 0,
+                body_definition: definition,
+                team: Some(team),
+                body_filter: 0,
+                pool_types_known: false,
+                dead: false,
+                placement_graphs: Vec::new(),
+                admits_velocity_ops: false,
+                admits_generic_runtime: true,
+                admits_generic_beam: true,
+                admits_dynamic_rigid_bodies_query: false,
+                admits_local_command_query: false,
+                in_transfer_startup: false,
+                controller_on_fire: false,
+                voice_variant_counter: 0,
+                voice_cooldowns: std::collections::BTreeMap::new(),
+            },
+            crate::room_script_world::components::ScriptPoseComponent {
+                position,
+                ..Default::default()
+            },
+            crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
+        ));
+        let mut host = crate::room_script_world::EcsScriptWorld::new(&mut self.world, ecs_entity);
+        Component::start_with_public_schema(
+            graphs,
+            entity,
+            Variables::new(),
+            roots,
+            tick,
+            &mut host,
+            MAX_INIT_WORK,
+        )
+        .ok()
     }
 }
 
@@ -307,7 +335,7 @@ fn entity_create_update_ext(
             .unwrap_or([0.0; 3]);
         // Attached pets (e.g. Reinhardt/Brigitte barriers) use local transforms
         // relative to `movement_parent`: setting world `yaw` here double-rotates
-        // the shield (180° backwards when facing South).
+        // the shield (180掳 backwards when facing South).
         create.position = offset.map(|v| v as f32);
         create.rotation = [0.0, 0.0, 0.0, 1.0];
         create.movement = Some(Movement {
@@ -349,497 +377,6 @@ fn take_entity_health(wire: u32, vitals: &mut Vitals, wire_vitals: bool) -> Opti
     })
 }
 
-pub struct DeployableWorld {
-    graphs: Arc<GraphStore>,
-    mode: u64,
-    entity: u32,
-    owner: u32,
-    team: u8,
-    definition: u64,
-    position: Vec3,
-    tick: u32,
-    spatial_frame: Option<Arc<RoomSpatialFrame>>,
-    script_requests: RoomScriptRequests,
-}
-
-impl DeployableWorld {
-    pub fn graphs_ref(&self) -> &GraphStore {
-        &self.graphs
-    }
-
-    pub fn mode_guid(&self) -> u64 {
-        self.mode
-    }
-
-    pub fn spatial_frame_ref(&self) -> Option<&RoomSpatialFrame> {
-        self.spatial_frame.as_deref()
-    }
-
-    pub fn admits_generic_player_runtime(&self, site: Site) -> bool {
-        site.entity == self.entity
-    }
-
-    pub fn accepts_client_self_message(&self, site: Site, topic: u64) -> bool {
-        site.entity == self.entity && !self.graphs.has_server_message_receiver(topic)
-    }
-
-    pub fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
-        if entity == GAME_MODE_ENTITY {
-            return self
-                .graphs
-                .mode_variables(self.mode)
-                .map(|variables| variables.get(&id).copied().map_or(Value::Null, Value::from));
-        }
-        None
-    }
-
-    pub fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
-        (entity == self.entity).then_some(self.position)
-    }
-
-    pub fn position(&self, entity: u32) -> Option<[f64; 3]> {
-        if entity == self.entity {
-            return Some(self.position);
-        }
-        self.spatial_frame
-            .as_deref()?
-            .actor_pose(entity)
-            .map(|(pos, _)| pos)
-    }
-
-    pub fn body_bone_point(&self, entity: u32, bone: u64, local: Vec3) -> Option<Vec3> {
-        if let Some(frame) = self.spatial_frame.as_ref() {
-            if frame.is_retired(entity) {
-                return None;
-            }
-            if frame.actor_alive(entity) {
-                return frame.actor_bone_point(&self.graphs, entity, bone, local);
-            }
-        }
-        if entity != self.entity {
-            return None;
-        }
-        let point = if bone == 0 {
-            local
-        } else {
-            self.graphs
-                .bone_reference_point(self.definition, 0, bone, local)?
-        };
-        // Before its first room frame only the spawn position is observable.
-        crate::script_expr::body_space_point(self.position, None, point)
-    }
-
-    pub fn entity_exists(&self, entity: u32) -> Option<bool> {
-        if entity == self.entity {
-            return Some(true);
-        }
-        if entity == GAME_MODE_ENTITY {
-            return Some(self.graphs.mode_variables(self.mode).is_some());
-        }
-        if valid_entity(entity)
-            && self
-                .spatial_frame
-                .as_deref()
-                .is_some_and(|frame| frame.candidates().iter().any(|c| c.entity == entity))
-        {
-            return Some(true);
-        }
-        None
-    }
-
-    pub fn entity_alive(&self, site: Site, entity: u32) -> bool {
-        if site.entity != self.entity {
-            return false;
-        }
-        entity == self.entity
-            || self
-                .spatial_frame
-                .as_deref()
-                .is_some_and(|frame| frame.candidates().iter().any(|c| c.entity == entity))
-    }
-
-    pub fn entity_team(&self, site: Site, entity: u32) -> Option<i8> {
-        if site.entity != self.entity {
-            return None;
-        }
-        if entity == self.entity {
-            return i8::try_from(self.team).ok();
-        }
-        self.spatial_frame
-            .as_deref()?
-            .candidates()
-            .iter()
-            .find(|c| c.entity == entity)
-            .and_then(|c| c.team)
-            .and_then(|team| i8::try_from(team).ok())
-    }
-
-    pub fn entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
-        (site.entity == self.entity && entity == self.entity).then_some(self.definition)
-    }
-
-    pub fn related_entity(&self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
-        if site.entity != self.entity || entity != self.entity {
-            return None;
-        }
-        match relation {
-            EntityRelation::CreatorBody | EntityRelation::OwningController => Some(self.owner),
-            _ => None,
-        }
-    }
-
-    pub fn scene_filter_policy(
-        &self,
-        site: Site,
-        filter: &Json,
-    ) -> Option<crate::script_expr::SceneFilterPolicy> {
-        if site.entity != self.entity || self.spatial_frame.is_none() {
-            return None;
-        }
-        crate::entity_script_host::EntityScriptHost::decode_scene_filter_policy(filter, true)
-    }
-
-    pub fn tracked_targets(
-        &self,
-        site: Site,
-        origin: u32,
-        offset: [f64; 3],
-        radius: f64,
-        filter: &Json,
-    ) -> Option<Vec<u32>> {
-        if site.entity != self.entity || !radius.is_finite() || radius < 0.0 {
-            return None;
-        }
-        let frame = self.spatial_frame.as_deref()?;
-        let base = if origin == 0 {
-            [0.0; 3]
-        } else if origin == self.entity {
-            self.position
-        } else {
-            frame
-                .actor_pose(origin)
-                .map(|(p, _)| p)
-                .unwrap_or(self.position)
-        };
-        let center = [
-            base[0] + offset[0],
-            base[1] + offset[1],
-            base[2] + offset[2],
-        ];
-        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
-        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
-        let relation = match (team_mode, hostile_flag) {
-            (1, 0) => 1u64,
-            (2, _) | (_, 1) => 2u64,
-            _ => 0u64,
-        };
-        let mut hits = Vec::new();
-        for candidate in frame.candidates() {
-            let team_ok = match relation {
-                1 => candidate.team == Some(self.team),
-                2 => candidate.team != Some(self.team),
-                _ => true,
-            };
-            if !team_ok {
-                continue;
-            }
-            let cap_r = 0.45;
-            let cap_a = [
-                candidate.position[0],
-                candidate.position[1] + cap_r,
-                candidate.position[2],
-            ];
-            let cap_b = [
-                candidate.position[0],
-                candidate.position[1] + 1.45,
-                candidate.position[2],
-            ];
-            if crate::static_ray::segment_distance(center, cap_a, cap_b) <= radius + cap_r {
-                hits.push(candidate.entity);
-            }
-        }
-        Some(hits)
-    }
-
-    pub fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
-        self.queue_modify_health(site, target, delta, None)
-    }
-
-    pub fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
-        if site.entity != self.entity {
-            return false;
-        }
-        let mut any = false;
-        for &(target, delta) in changes {
-            any |= self.queue_modify_health(site, target, delta, None);
-        }
-        any
-    }
-
-    pub fn queue_modify_health(
-        &mut self,
-        site: Site,
-        target: u32,
-        delta: f64,
-        impulse: Option<[f64; 3]>,
-    ) -> bool {
-        self.queue_modify_health_with_meta(
-            site,
-            target,
-            delta,
-            impulse,
-            None,
-            crate::script_init::HitTags::EMPTY,
-        )
-    }
-
-    pub fn queue_modify_health_with_meta(
-        &mut self,
-        site: Site,
-        target: u32,
-        delta: f64,
-        impulse: Option<[f64; 3]>,
-        loadout: Option<u64>,
-        tags: crate::script_init::HitTags,
-    ) -> bool {
-        if site.entity != self.entity || !delta.is_finite() {
-            return false;
-        }
-        let Some(frame) = self.spatial_frame.as_deref() else {
-            return false;
-        };
-        if delta < 0.0 || (delta == 0.0 && impulse.is_some()) {
-            self.script_requests.queue_contact_damage_with_meta(
-                frame,
-                self.tick,
-                (-delta).max(0.0),
-                loadout,
-                tags,
-                &[(target, impulse)],
-            )
-        } else if delta > 0.0 {
-            self.script_requests.queue_health(frame, target, delta)
-        } else {
-            false
-        }
-    }
-
-    pub fn queue_room_message(&mut self, site: Site, target: u32, message: RoomMessage) -> bool {
-        site.entity == self.entity
-            && self
-                .spatial_frame
-                .as_deref()
-                .is_some_and(|frame| self.script_requests.queue_message(frame, target, message))
-    }
-
-    pub fn play_script(&mut self, site: Site, target: u32, request: PlayScript) -> bool {
-        if site.entity != self.entity {
-            return false;
-        }
-        if target != self.entity && valid_entity(target) {
-            if let Some(ticks) = extract_play_script_stun_ticks(&self.graphs, &request) {
-                if let Some(frame) = self.spatial_frame.as_deref() {
-                    let _ = self.script_requests.queue_stun(frame, target, ticks);
-                }
-            }
-        }
-        self.graphs.is_client_only_graph(request.graph)
-            || self.graphs.graph(request.graph).is_some()
-    }
-
-    pub fn forward(&self, entity: u32) -> Option<[f64; 3]> {
-        if entity == self.entity {
-            if let Some(frame) = self.spatial_frame.as_deref() {
-                if let Some(target) = frame.candidates().iter().find(|c| {
-                    c.entity != self.entity && c.entity != self.owner && c.team != Some(self.team)
-                }) {
-                    let dx = target.position[0] - self.position[0];
-                    let dy = (target.position[1] + 1.0) - (self.position[1] + 0.8);
-                    let dz = target.position[2] - self.position[2];
-                    let len = dx.hypot(dy).hypot(dz);
-                    if len > 1e-4 {
-                        return Some([dx / len, dy / len, dz / len]);
-                    }
-                }
-            }
-            return Some([0.0, 0.0, 1.0]);
-        }
-        let (_, [yaw, _]) = self.spatial_frame.as_deref()?.actor_pose(entity)?;
-        Some(crate::entity_script_host::EntityScriptHost::packed_yaw_forward(yaw))
-    }
-
-    pub fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
-        if entity == self.entity {
-            return Some([self.position[0], self.position[1] + 0.8, self.position[2]]);
-        }
-        self.spatial_frame.as_deref()?.actor_eye_position(entity)
-    }
-
-    pub fn body_health(
-        &self,
-        site: Site,
-        pool: Option<crate::vitals::PoolKind>,
-        maximum: bool,
-    ) -> Option<f64> {
-        self.spatial_frame
-            .as_deref()?
-            .actor_health(site.entity, pool, maximum)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn cone_targets(
-        &self,
-        site: Site,
-        origin_entity: u32,
-        offset: [f64; 3],
-        range: f64,
-        half_angle_deg: f64,
-        visible: bool,
-        filter: &Json,
-    ) -> Option<Vec<u32>> {
-        if site.entity != self.entity || !range.is_finite() || range <= 0.0 {
-            return None;
-        }
-        let frame = self.spatial_frame.as_deref()?;
-        let base = if origin_entity == 0 {
-            [0.0; 3]
-        } else if origin_entity == self.entity {
-            self.position
-        } else {
-            frame
-                .actor_pose(origin_entity)
-                .map(|(p, _)| p)
-                .unwrap_or(self.position)
-        };
-        let origin = [
-            base[0] + offset[0],
-            base[1] + offset[1],
-            base[2] + offset[2],
-        ];
-        let direction = self.forward(self.entity).unwrap_or([0.0, 0.0, 1.0]);
-        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
-        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
-        let min_dot = half_angle_deg.clamp(0.0, 180.0).to_radians().cos();
-        let mut hits = Vec::new();
-        for c in frame.candidates() {
-            if c.entity == self.entity {
-                continue;
-            }
-            let team_ok = match (team_mode, hostile_flag) {
-                (1, 0) => c.team == Some(self.team),
-                (2, _) | (_, 1) => c.team != Some(self.team),
-                _ => true,
-            };
-            if !team_ok {
-                continue;
-            }
-            let dx = c.position[0] - origin[0];
-            let dy = (c.position[1] + 1.0) - origin[1];
-            let dz = c.position[2] - origin[2];
-            let dist = dx.hypot(dy).hypot(dz);
-            if dist <= range && dist > 1e-5 {
-                let dir = [dx / dist, dy / dist, dz / dist];
-                let dot = dir[0] * direction[0] + dir[1] * direction[1] + dir[2] * direction[2];
-                if dot >= min_dot {
-                    if visible {
-                        if let Some(Some(hit)) = frame.ray_cast(site, self.tick, origin, dir, dist)
-                        {
-                            if hit.distance + 0.35 < dist {
-                                continue;
-                            }
-                        }
-                    }
-                    hits.push((dist, c.entity));
-                }
-            }
-        }
-        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-        Some(hits.into_iter().map(|(_, e)| e).collect())
-    }
-
-    pub fn generic_beam_contact(
-        &self,
-        site: Site,
-        origin: Option<[f64; 3]>,
-        direction: Option<[f64; 3]>,
-        length: Option<f64>,
-        radius: f64,
-        filter: &Json,
-    ) -> Option<crate::script_init::GenericBeamContact> {
-        if site.entity != self.entity {
-            return None;
-        }
-        let Some(frame) = self.spatial_frame.as_deref() else {
-            return Some(crate::script_init::GenericBeamContact::default());
-        };
-        let origin = origin.unwrap_or([self.position[0], self.position[1] + 0.8, self.position[2]]);
-        let direction = direction
-            .or_else(|| self.forward(self.entity))
-            .unwrap_or([0.0, 0.0, 1.0]);
-        let reach = length.filter(|l| l.is_finite() && *l > 0.0).unwrap_or(15.0);
-        let radius = if radius.is_finite() && radius > 0.0 {
-            radius
-        } else {
-            0.0
-        };
-        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
-        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
-        let candidates: Vec<u32> = frame
-            .candidates()
-            .iter()
-            .filter(|c| c.entity != self.entity && c.entity != self.owner)
-            .filter(|c| match (team_mode, hostile_flag) {
-                (1, 0) => c.team == Some(self.team),
-                (2, _) | (_, 1) => c.team != Some(self.team),
-                _ => c.team != Some(self.team),
-            })
-            .map(|c| c.entity)
-            .collect();
-        let actor_hit = frame
-            .actor_beam_cast(
-                site,
-                self.tick,
-                origin,
-                direction,
-                reach,
-                radius,
-                &candidates,
-            )
-            .flatten();
-        if let Some(hit) = actor_hit {
-            let point = [
-                origin[0] + direction[0] * hit.distance,
-                origin[1] + direction[1] * hit.distance,
-                origin[2] + direction[2] * hit.distance,
-            ];
-            Some(crate::script_init::GenericBeamContact {
-                entity: Some(hit.entity),
-                hit: true,
-                point: Some(point),
-                normal: Some(hit.normal),
-                distance: Some(hit.distance),
-            })
-        } else {
-            Some(crate::script_init::GenericBeamContact::default())
-        }
-    }
-
-    pub fn native(&self, site: Site, config: &Json) -> Option<Value> {
-        if site.entity != self.entity {
-            return None;
-        }
-        match config.get("$")?.as_str()? {
-            "STU_1FF67CA6" => Some(Value::Entity(self.entity)),
-            "STU_37F20D24" => Some(Value::Asset(self.mode)),
-            "STU_A3DEF368" if self.graphs.mode_variables(self.mode).is_some() => {
-                Some(Value::Entity(GAME_MODE_ENTITY))
-            }
-            "STU_4A101787" | "STU_A77AC2AC" | "STU_D3EB8D87" => Some(Value::Bool(false)),
-            _ => None,
-        }
-    }
-}
-
 #[derive(bevy_ecs::component::Component)]
 pub(super) struct RoomDeployable {
     pub(super) owner: u32,
@@ -858,7 +395,6 @@ pub(super) struct RoomDeployable {
     armed_effects: Option<crate::script_snapshot_wire::ArmingEffects>,
     observer_baseline: Option<crate::script_snapshot_wire::StaticSceneBaseline>,
     pub(super) component: Option<Component>,
-    pub(super) world: Option<DeployableWorld>,
 }
 
 impl RoomDeployable {
@@ -894,18 +430,32 @@ mod tests;
 
 fn queue_deployable_volley_hits(
     component: &Component,
-    world: &mut DeployableWorld,
+    host: &mut crate::room_script_world::EcsScriptWorld<'_>,
     shots: &[ReportedShot],
     tick: u32,
 ) {
-    let Some(frame) = world.spatial_frame.clone() else {
+    let Some(frame) = host
+        .world
+        .get_resource::<crate::room_script_world::components::ScriptEnvResource>()
+        .and_then(|env| env.spatial_frame.clone())
+    else {
         return;
     };
-    let origin = [
-        world.position[0],
-        world.position[1] + 0.85,
-        world.position[2],
-    ];
+    let Some((wire_entity, owner, team)) = host
+        .world
+        .get::<crate::room_script_world::components::ScriptSubjectComponent>(host.subject)
+        .map(|s| (s.entity, s.owner, s.team))
+    else {
+        return;
+    };
+    let Some(position) = host
+        .world
+        .get::<crate::room_script_world::components::ScriptPoseComponent>(host.subject)
+        .map(|p| p.position)
+    else {
+        return;
+    };
+    let origin = [position[0], position[1] + 0.85, position[2]];
     for report in shots {
         let shot = report.event;
         let Some(node) = component.shot_node(&shot) else {
@@ -916,15 +466,7 @@ fn queue_deployable_volley_hits(
             .and_then(|v| v.get("m_modifyHealth"))
             .and_then(|v| v.get("m_amount"))
             .or_else(|| node.field("m_modifyHealth").and_then(|v| v.get("m_amount")))
-            .and_then(|expr| {
-                component
-                    .evaluate_shot_config(
-                        &shot,
-                        expr,
-                        &mut super::RoomScriptWorld::deployable(world),
-                    )
-                    .ok()
-            })
+            .and_then(|expr| component.evaluate_shot_config(&shot, expr, host).ok())
             .and_then(|v| match v {
                 Value::Float(n) if n.is_finite() => Some(n),
                 Value::Integer(n) => Some(n as f64),
@@ -937,15 +479,7 @@ fn queue_deployable_volley_hits(
         let max_range = node
             .field("m_range")
             .or_else(|| node.field("m_244723D6"))
-            .and_then(|expr| {
-                component
-                    .evaluate_shot_config(
-                        &shot,
-                        expr,
-                        &mut super::RoomScriptWorld::deployable(world),
-                    )
-                    .ok()
-            })
+            .and_then(|expr| component.evaluate_shot_config(&shot, expr, host).ok())
             .and_then(|v| match v {
                 Value::Float(n) if n.is_finite() && n > 0.0 => Some(n),
                 Value::Integer(n) if n > 0 => Some(n as f64),
@@ -962,21 +496,21 @@ fn queue_deployable_volley_hits(
             .and_then(Json::as_u64)
             .unwrap_or(0);
         let site = Site {
-            entity: world.entity,
+            entity: wire_entity,
             instance: shot.instance,
             graph: shot.graph,
             node: Some(shot.raw_state),
         };
         let mut best: Option<(f64, u32)> = None;
         for candidate in frame.candidates() {
-            if candidate.entity == world.entity || candidate.entity == world.owner {
+            if candidate.entity == wire_entity || candidate.entity == owner {
                 continue;
             }
             let team_ok = match (team_mode, hostile_flag) {
-                (1, 0) => candidate.team == Some(world.team),
-                (2, _) | (_, 1) => candidate.team != Some(world.team),
-                _ if amount > 0.0 => candidate.team == Some(world.team),
-                _ => candidate.team != Some(world.team),
+                (1, 0) => candidate.team == team,
+                (2, _) | (_, 1) => candidate.team != team,
+                _ if amount > 0.0 => candidate.team == team,
+                _ => candidate.team != team,
             };
             if !team_ok {
                 continue;
@@ -1005,15 +539,22 @@ fn queue_deployable_volley_hits(
             best = Some((dist, candidate.entity));
         }
         if let Some((_, target)) = best {
-            if amount < 0.0 {
-                let _ = world.script_requests.queue_contact_damage(
-                    &frame,
-                    tick,
-                    -amount,
-                    &[(target, None)],
-                );
-            } else {
-                let _ = world.script_requests.queue_health(&frame, target, amount);
+            if let Some(mut outbox) = host
+                .world
+                .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+                    host.subject,
+                )
+            {
+                if amount < 0.0 {
+                    let _ = outbox.script_requests.queue_contact_damage(
+                        &frame,
+                        tick,
+                        -amount,
+                        &[(target, None)],
+                    );
+                } else {
+                    let _ = outbox.script_requests.queue_health(&frame, target, amount);
+                }
             }
         }
     }

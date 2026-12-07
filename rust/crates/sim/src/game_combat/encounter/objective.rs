@@ -8,13 +8,10 @@ use std::sync::Arc;
 use bevy_ecs::{component::Component, entity::Entity};
 
 use crate::{
-    game_combat::RoomSimulation,
     scene_assets::{JunkensteinGate, SpawnAnchors},
     script_codecs::CodecTable,
     script_graph::GraphStore,
-    script_init::{self, Site},
-    script_wire::{Value, Variables},
-    world::GAME_MODE_ENTITY,
+    script_init,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,89 +202,4 @@ pub struct GateComponent {
 pub struct GateHandle {
     pub(crate) entity: Entity,
     pub(crate) wire: u32,
-}
-
-pub struct GateWorld<'a> {
-    pub(crate) graphs: &'a GraphStore,
-    pub(crate) mode: u64,
-    pub(crate) entity: u32,
-    pub(crate) state: &'a mut GateState,
-    pub(crate) bodies: &'a RoomSimulation,
-    pub(crate) mode_variables: &'a Variables,
-}
-
-impl GateWorld<'_> {
-    pub fn native(&self, _site: Site, config: &serde_json::Value) -> Option<Value> {
-        crate::entity_script_host::EntityScriptHost::resolve_mode_entity_native(
-            config,
-            GAME_MODE_ENTITY,
-        )
-    }
-
-    pub fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
-        crate::entity_script_host::EntityScriptHost::resolve_mode_entity_variable(
-            entity,
-            GAME_MODE_ENTITY,
-            self.mode_variables,
-            id,
-        )
-    }
-
-    pub fn send_message(
-        &mut self,
-        _site: Site,
-        target: u32,
-        message: u64,
-        parameters: &Variables,
-    ) -> bool {
-        if target != GAME_MODE_ENTITY {
-            return false;
-        }
-        self.state.messages.push(crate::script_enemy::SceneMessage {
-            target,
-            message,
-            parameters: parameters.clone(),
-        });
-        true
-    }
-
-    pub fn assign_team(&mut self, site: Site, entity: u32, team: i8) -> bool {
-        if site.entity != self.entity || entity != self.entity {
-            return false;
-        }
-        self.state.team = Some(team);
-        true
-    }
-
-    pub fn gate_voice_cue(&self, node: &crate::script_graph::Node) -> Option<u64> {
-        crate::pve_encounter::voice::gate_cue(node)
-    }
-
-    pub fn play_gate_voice(
-        &mut self,
-        site: Site,
-        stimulus: u64,
-        attacker: Option<u32>,
-    ) -> Option<u64> {
-        use crate::pve_encounter::voice::{VoiceRequest, gate_lines, select_line};
-
-        if site.entity != self.entity
-            || self.state.voice_requests.len() >= script_init::MAX_INIT_WORK
-        {
-            return None;
-        }
-        let attacker_hero = attacker.and_then(|entity| self.bodies.encounter_enemy_hero(entity));
-        let (line, duration_ms) = select_line(
-            gate_lines(stimulus, attacker_hero),
-            self.entity,
-            &mut self.state.voice_variation,
-        )?;
-        self.state.voice_requests.push(VoiceRequest {
-            anchor: self.entity,
-            speaker: GAME_MODE_ENTITY,
-            stimulus,
-            line,
-        });
-        Some(duration_ms)
-    }
 }
