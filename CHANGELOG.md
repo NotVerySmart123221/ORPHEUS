@@ -11,6 +11,9 @@ This log records tested changes and their acceptance status. Entries are grouped
   against duplicate installations with a per-PID mutex. Verified via MinGW-w64
   `-Wall -Wextra -Werror` build; Windows MSVC compilation and runtime remain
   unverified.
+- Document MinGW-w64 `relay/owwfd_relay.cpp` build steps, updated Proton
+  verification scope and residual risks in `docs/PROTON_HELPER.md`, and link
+  the manual Proton guide from `README.md`.
 - Emit `CUSTOM_GAMES:23301` (`21286B49:23301`) selectable custom-game map lists
   from `extracted_maps.json` and populate unlock store `+0x16` lootbox category
   IDs from `LootBoxType` (`Base`..`Anniversary`/`Internal`, `-1` for non-lootbox
