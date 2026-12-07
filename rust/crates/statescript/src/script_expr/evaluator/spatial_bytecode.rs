@@ -118,8 +118,18 @@ impl Evaluator {
         }
 
         let limits = [
-            self.config(child(config, "m_5023B9B0"), context, depth)?,
-            self.config(child(config, "m_E26E5E09"), context, depth)?,
+            self.scalar_config(
+                child(config, "m_5023B9B0"),
+                context,
+                depth,
+                Value::Float(0.0),
+            )?,
+            self.scalar_config(
+                child(config, "m_E26E5E09"),
+                context,
+                depth,
+                Value::Float(0.0),
+            )?,
         ];
         let [mut direction, reference] = angles;
         for ((angle, center), limit) in direction.iter_mut().zip(reference).zip(limits) {
@@ -744,6 +754,14 @@ impl Evaluator {
                     } else {
                         0.0
                     })
+                }
+                42 | 43 => {
+                    let radians = rounded(to_float(&pop(&mut stack, pc)?));
+                    Value::Float(rounded(if opcode == 42 {
+                        radians.sin()
+                    } else {
+                        radians.cos()
+                    }))
                 }
                 46..=48 => {
                     // The degree operators round the result after applying trig.

@@ -38,6 +38,7 @@ pub(crate) enum CompiledOp {
     Compare(u8),
     Equality { equal: bool },
     Sqrt,
+    TrigRad(u8),
     TrigDeg(u8),
     Atan2Deg,
     MagnitudeOrAbs,
@@ -164,6 +165,7 @@ impl CompiledExpr {
                     equal: opcode == 37,
                 },
                 39 => CompiledOp::Sqrt,
+                42 | 43 => CompiledOp::TrigRad(opcode),
                 46..=48 => CompiledOp::TrigDeg(opcode),
                 49 => CompiledOp::Atan2Deg,
                 50 | 51 => CompiledOp::MagnitudeOrAbs,
@@ -353,6 +355,14 @@ impl Evaluator {
                     } else {
                         0.0
                     })
+                }
+                CompiledOp::TrigRad(opcode) => {
+                    let radians = rounded(to_float(&pop(&mut stack, pc)?));
+                    Value::Float(rounded(if opcode == 42 {
+                        radians.sin()
+                    } else {
+                        radians.cos()
+                    }))
                 }
                 CompiledOp::TrigDeg(opcode) => {
                     let degrees = to_float(&pop(&mut stack, pc)?);

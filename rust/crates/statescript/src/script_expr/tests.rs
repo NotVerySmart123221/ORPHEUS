@@ -9,6 +9,7 @@ mod body_points;
 mod degree_trigonometry;
 mod direction_limits;
 mod entity_ray_cast;
+mod radian_trigonometry;
 
 #[test]
 fn charge_cone_atan2_uses_y_then_x_and_returns_degrees() {
