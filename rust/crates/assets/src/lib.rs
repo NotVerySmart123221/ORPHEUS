@@ -26,6 +26,7 @@ pub mod model;
 pub mod movers;
 pub mod navigation;
 pub mod npc_profiles;
+mod possession;
 pub mod progress;
 pub mod prop_shapes;
 pub mod pve_voice;

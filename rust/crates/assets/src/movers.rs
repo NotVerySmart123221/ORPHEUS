@@ -202,41 +202,15 @@ fn extract_mover(install: &Install, body_guid: u64) -> Result<Option<Map<String,
 }
 
 fn possessable_entities(bundle: &Json) -> BTreeSet<String> {
-    let bodies = bundle.get("bodies").and_then(Json::as_object);
-    let mut result = BTreeSet::new();
-    for graph in bundle
-        .get("graphs")
-        .and_then(Json::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(nodes) = graph.get("nodes").and_then(Json::as_array) else {
-            continue;
-        };
-        if !nodes
-            .iter()
-            .any(|node| node.get("class").and_then(Json::as_str) == Some("STU_CA861E44"))
-        {
-            continue;
-        }
-        for node in nodes {
-            if node.get("class").and_then(Json::as_str) != Some("STU_B6E3C77D") {
-                continue;
-            }
-            let Some(guid) = node
-                .get("fields")
-                .and_then(|f| f.get("m_entityDefinition"))
-                .and_then(|e| e.get("m_entityDef"))
-                .and_then(Json::as_str)
-            else {
-                continue;
-            };
-            if guid.starts_with("0x0400") && bodies.is_none_or(|b| !b.contains_key(guid)) {
-                result.insert(guid.to_owned());
-            }
-        }
-    }
-    result
+    crate::possession::possessable_entities(
+        bundle
+            .get("graphs")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten(),
+        bundle.get("bodies").and_then(Json::as_object),
+        &BTreeSet::new(),
+    )
 }
 
 fn short_f32(v: f32) -> f64 {

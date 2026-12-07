@@ -581,35 +581,9 @@ pub(super) fn import_graph_dependencies(
 pub(super) fn possessable_entities_in_graphs<'a>(
     graph_iter: impl Iterator<Item = &'a Json>,
     bodies: &Map<String, Json>,
+    processed: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut result = BTreeSet::new();
-    for graph in graph_iter {
-        let Some(nodes) = graph.get("nodes").and_then(Json::as_array) else {
-            continue;
-        };
-        if !nodes
-            .iter()
-            .any(|n| n.get("class").and_then(Json::as_str) == Some("STU_CA861E44"))
-        {
-            continue;
-        }
-        for node in nodes {
-            if node.get("class").and_then(Json::as_str) != Some("STU_B6E3C77D") {
-                continue;
-            }
-            if let Some(guid) = node
-                .get("fields")
-                .and_then(|f| f.get("m_entityDefinition"))
-                .and_then(|e| e.get("m_entityDef"))
-                .and_then(Json::as_str)
-            {
-                if guid.starts_with("0x0400") && !bodies.contains_key(guid) {
-                    result.insert(guid.to_owned());
-                }
-            }
-        }
-    }
-    result
+    crate::possession::possessable_entities(graph_iter, Some(bodies), processed)
 }
 
 pub(super) fn record_roots(record: &Map<String, Json>) -> BTreeSet<u64> {
@@ -650,8 +624,8 @@ pub(super) fn import_possessable_entities(
     missing: &mut BTreeSet<u64>,
     edges: &mut BTreeMap<String, Vec<u64>>,
 ) -> Result<()> {
-    let mut pending_entities = possessable_entities_in_graphs(graphs.values(), bodies);
     let mut processed = BTreeSet::new();
+    let mut pending_entities = possessable_entities_in_graphs(graphs.values(), bodies, &processed);
     while let Some(guid) = pending_entities.pop_first() {
         processed.insert(guid.clone());
         let index = parse_hex_guid(&guid)? & INDEX;
@@ -697,7 +671,8 @@ pub(super) fn import_possessable_entities(
                 missing.remove(&g_idx);
             }
         }
-        for next in possessable_entities_in_graphs(added_graphs.iter(), bodies) {
+        let known = processed.union(&pending_entities).cloned().collect();
+        for next in possessable_entities_in_graphs(added_graphs.iter(), bodies, &known) {
             if !processed.contains(&next) {
                 pending_entities.insert(next);
             }
