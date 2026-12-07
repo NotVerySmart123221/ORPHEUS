@@ -313,6 +313,28 @@ impl Component {
             .queue_room_entries_from(&self.graphs, sender, message, due_ms)
     }
 
+    pub fn queue_authored_entity_message_from(
+        &mut self,
+        sender: u32,
+        message: RoomMessage,
+    ) -> Result<usize, InitFault> {
+        if self.halted {
+            return Err(InitFault::Halted);
+        }
+        if self.machine.owner_dead
+            || !script_expr::valid_entity(sender)
+            || sender == self.machine.snapshot.entity
+            || !message.is_valid()
+        {
+            return Ok(0);
+        }
+        let Some(due_ms) = self.next_vm_frame_ms() else {
+            return Ok(0);
+        };
+        self.machine
+            .queue_authored_entity_entries_from(&self.graphs, sender, message, due_ms)
+    }
+
     /// Notify explicitly subscribed server graphs at the next receiver VM frame.
     pub fn queue_host_event(&mut self, event: HostEvent) -> Result<usize, InitFault> {
         self.queue_host_event_with_context(event, HostHealthContext::default())

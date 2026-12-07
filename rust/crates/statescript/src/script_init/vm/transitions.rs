@@ -403,6 +403,20 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     {
                         self.sample_target_children(key)?;
                     }
+                    Some(StateKind::PersistentMessageSend) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("persistent sender");
+                        self.refresh_persistent_sender(key, node)?;
+                    }
+                    Some(StateKind::PersistentReceive { .. }) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("persistent receiver");
+                        self.refresh_persistent_receiver(key, node, false, 0)?;
+                    }
                     Some(StateKind::LivingBodyArray) => self.refresh_living_body_array(key)?,
                     Some(StateKind::AiFacing(Some(record))) => {
                         let node = self
@@ -1039,6 +1053,29 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     }
 
     pub(in crate::script_init) fn changed(&mut self, key: StateKey) -> Result<(), InitFault> {
+        if let Some(kind) = self
+            .state(key)
+            .filter(|state| state.active)
+            .map(|state| state.kind)
+        {
+            if matches!(
+                kind,
+                StateKind::PersistentMessageSend | StateKind::PersistentReceive { .. }
+            ) {
+                self.state_mut(key)
+                    .expect("active message State")
+                    .pending_change = false;
+                let node = self
+                    .graph(key.instance)
+                    .state(usize::from(key.raw))
+                    .expect("message State");
+                return if kind == StateKind::PersistentMessageSend {
+                    self.refresh_persistent_sender(key, node)
+                } else {
+                    self.refresh_persistent_receiver(key, node, false, 0)
+                };
+            }
+        }
         if let Some(state) = self.state_mut(key) {
             state.pending_change = false;
             if state.active && matches!(state.kind, StateKind::Switch { .. }) {

@@ -608,6 +608,8 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::SendMessage => ("SendMessage", None),
         StateKind::ProjectedSelfSend => ("ProjectedSelfSend", None),
         StateKind::PersistentSend(_) => ("PersistentSend", None),
+        StateKind::PersistentReceive { .. } => ("PersistentReceive", None),
+        StateKind::PersistentMessageSend => ("PersistentMessageSend", None),
         StateKind::CosmeticEntity => ("CosmeticEntity", None),
         StateKind::SprayPlacement(_) => ("SprayPlacement", None),
         StateKind::ChaseVar => ("ChaseVar", None),

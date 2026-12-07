@@ -42,6 +42,7 @@ use super::{
 mod contact_combat;
 mod effects;
 mod eval_routing;
+mod message_state;
 mod messaging;
 mod nodes;
 mod retail_catalog;
