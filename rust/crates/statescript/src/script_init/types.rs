@@ -746,6 +746,18 @@ impl Snapshot {
             })
     }
 
+    /// Values read by another body at the boundary of a room frame. Local
+    /// instance bindings stay private, and an entity stack shadows its base.
+    pub fn effective_entity_variables(&self) -> Variables {
+        let mut values = self.variables.clone();
+        for (&(instance, variable), value) in &self.resolved_bindings {
+            if instance == 0 {
+                values.insert(variable, value.clone());
+            }
+        }
+        values
+    }
+
     /// Dispatch-target evidence, when compiled with node observations enabled.
     pub fn node_observations(&self) -> Option<&NodeObservations> {
         #[cfg(feature = "node-observations")]

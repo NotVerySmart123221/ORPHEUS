@@ -115,6 +115,7 @@ pub trait World {
         _targets: &[u32],
         _effect: u64,
         _param: Option<f64>,
+        _parameters: &Variables,
         _elapsed_ms: u64,
     ) -> bool {
         false
