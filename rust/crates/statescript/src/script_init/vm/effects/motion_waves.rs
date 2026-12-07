@@ -1172,7 +1172,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     }
 
     #[inline(never)]
-    pub(in crate::script_init) fn tick_wall_climb(
+    pub(in crate::script_init) fn tick_wall_ride_legacy(
         &mut self,
         key: StateKey,
         node: &Node,

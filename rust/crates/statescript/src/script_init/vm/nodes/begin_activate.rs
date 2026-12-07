@@ -93,7 +93,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.register_tick(key, self.machine.now_ms);
             }
             StateKind::WallClimb => {
-                self.tick_wall_climb(key, node, 16)?;
+                if node.class == "STU_798B41F4"
+                    && configured(node, "m_BA4F8248")
+                    && configured(node, "m_24680BA9")
+                {
+                    self.tick_wall_ride_legacy(key, node, 16)?;
+                } else {
+                    self.tick_wall_climb(key, node)?;
+                }
                 self.register_tick(key, self.machine.now_ms);
             }
             StateKind::Grapple => self.begin_grapple(key, node)?,

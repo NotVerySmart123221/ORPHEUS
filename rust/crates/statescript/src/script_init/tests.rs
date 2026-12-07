@@ -51,6 +51,8 @@ mod target_subscript;
 mod timed_health;
 mod vertical_velocity_impulse;
 mod view_targets;
+mod wall_climb_budget;
+mod wall_climb_feedback;
 
 pub(super) use std::path::PathBuf;
 

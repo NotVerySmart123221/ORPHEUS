@@ -343,6 +343,16 @@ pub fn component_random_at(entity: u32, frame: u32, draw: u64) -> u64 {
     next_sample(component_seed(entity, frame).wrapping_add(draw.wrapping_mul(SPLITMIX_STEP)))
 }
 
+/// State activation/replacement alone cannot restore an airborne budget.
+#[derive(Clone, Copy, Default)]
+pub(super) struct WallClimbBudget {
+    pub(super) started_ms: Option<u64>,
+    pub(super) duration: f32,
+    pub(super) spent: bool,
+    pub(super) life_generation: u64,
+    pub(super) sample_site: Option<super::world::Site>,
+}
+
 pub(super) struct Machine {
     pub(super) public_schemas: bool,
     /// The reference component policy (runtime.py `Component.strict`).
@@ -395,6 +405,7 @@ pub(super) struct Machine {
     pub(super) control_blocked: bool,
     pub(super) disabled_start_entries: HashSet<(u16, u16)>,
     pub(super) cooldown_scale: f64,
+    pub(super) wall_climb: WallClimbBudget,
 }
 
 impl Clone for Machine {
@@ -447,6 +458,7 @@ impl Clone for Machine {
             control_blocked: self.control_blocked,
             disabled_start_entries: self.disabled_start_entries.clone(),
             cooldown_scale: self.cooldown_scale,
+            wall_climb: self.wall_climb,
         }
     }
 }
@@ -546,6 +558,7 @@ impl Machine {
             control_blocked: false,
             disabled_start_entries: HashSet::new(),
             cooldown_scale: 1.0,
+            wall_climb: WallClimbBudget::default(),
             public_schemas: false,
             strict: true,
         })
