@@ -66,5 +66,5 @@ For prepared 104319 runtime tests (`--ignored`) and CI lanes, see [CONTRIBUTING.
 ## Documentation & License
 
 - **Branches:** [`rust`](https://github.com/leafall903/ORPHEUS/tree/rust) (default active branch) · [`python`](https://github.com/leafall903/ORPHEUS/tree/python) (archived reference). [Branch guide](docs/BRANCH_TRANSITION.md)
-- **Docs:** [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Behavior Contracts](docs/BEHAVIOR_CONTRACTS.md) · [State & Parity](docs/STATE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+- **Docs:** [Architecture](docs/NATIVE_SERVER_ARCHITECTURE.md) · [Behavior Contracts](docs/BEHAVIOR_CONTRACTS.md) · [Proton Guide](docs/PROTON_HELPER.md) · [State & Parity](docs/STATE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 - **License:** [MIT](LICENSE). Upstream research attributions are in [CREDITS.md](CREDITS.md). ORPHEUS is an independent preservation project unaffiliated with Blizzard Entertainment. Never commit game binaries, commercial assets, keys, credentials, or raw captures.
