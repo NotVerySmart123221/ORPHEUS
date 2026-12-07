@@ -869,3 +869,133 @@ fn zero_hero_ability_rules_or_static_hero_bypasses() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn zero_placement_tuples_or_hardcoded_pvp_hud_graphs() {
+    let root = repo_root();
+
+    // 1. PvP presentation profiles must not hardcode any 0x0580... graph GUIDs.
+    for rel_json in [
+        "rust/crates/sim/src/pvp_mode/payload_presentation.json",
+        "rust/crates/sim/src/pvp_mode/control_presentation.json",
+    ] {
+        let content = fs::read_to_string(root.join(rel_json))
+            .unwrap_or_else(|err| panic!("failed to read {rel_json}: {err}"));
+        assert!(
+            !content.to_ascii_lowercase().contains("0x0580"),
+            "{rel_json} must not hardcode 0x0580 graph GUIDs"
+        );
+    }
+
+    // 2. Assets derivation must not re-introduce eichenwalde_room_sign or hardcoded 0x0224 platform GUID.
+    for (rel_path, forbidden) in [
+        (
+            "rust/crates/assets/src/maps/objectives.rs",
+            "eichenwalde_room_sign",
+        ),
+        (
+            "rust/crates/assets/src/maps/builders.rs",
+            "eichenwalde_room_sign",
+        ),
+        (
+            "rust/crates/assets/src/enriched/details.rs",
+            "0x0580_0000_0000_0224",
+        ),
+    ] {
+        let content = fs::read_to_string(root.join(rel_path))
+            .unwrap_or_else(|err| panic!("failed to read {rel_path}: {err}"));
+        assert!(
+            !content.contains(forbidden),
+            "{rel_path} must not contain `{forbidden}`"
+        );
+    }
+
+    // 3. Runtime/sim/statescript non-test code must not contain placement tuples,
+    //    hardcoded graph-ID lookup calls, or specific 0x0580 graph GUID literals.
+    let scan_roots = [
+        root.join("rust/crates/statescript/src"),
+        root.join("rust/crates/sim/src"),
+        root.join("rust/src"),
+    ];
+    let mut files = Vec::new();
+    for dir in &scan_roots {
+        collect_files_with_ext(dir, "rs", &mut files);
+    }
+
+    let forbidden_tokens = [
+        "let placement = (",
+        "(graph.index, node.pos)",
+        ".index, node.pos)",
+        "graphs.contains_key(&0x",
+        "graphs.graph(0x",
+        "self.graph(1, 0x",
+        "attach_status_script(0x",
+        "instance.graph == 0x",
+        "instance.graph != 0x",
+        "body.graph == 0x",
+    ];
+    let mut violations = Vec::new();
+    for path in files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]")
+                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
+            {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let code = line.split("//").next().unwrap_or("");
+            for token in forbidden_tokens {
+                if code.contains(token) {
+                    violations.push(format!(
+                        "{rel}:{}: forbidden `{token}` -> {trimmed}",
+                        idx + 1
+                    ));
+                }
+            }
+            if code.contains("const ") && code.contains("GRAPH") && code.contains(": u32 = 0x") {
+                violations.push(format!(
+                    "{rel}:{}: forbidden hardcoded graph-ID constant -> {trimmed}",
+                    idx + 1
+                ));
+            }
+            let lower = code.to_ascii_lowercase();
+            let mut rest = lower.as_str();
+            while let Some(pos) = rest.find("0x0580") {
+                let tail = &rest[pos + 6..];
+                let hex_tail: String = tail
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit() || *c == '_')
+                    .collect();
+                let digits: String = hex_tail.chars().filter(|c| *c != '_').collect();
+                if !digits.is_empty() && digits.chars().any(|c| c != '0') {
+                    violations.push(format!(
+                        "{rel}:{}: forbidden specific 0x0580 graph GUID literal -> {trimmed}",
+                        idx + 1
+                    ));
+                    break;
+                }
+                rest = &rest[pos + 6..];
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Placement tuples and hardcoded graph IDs are forbidden in runtime code:\n{}",
+        violations.join("\n")
+    );
+}
