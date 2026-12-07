@@ -4651,3 +4651,35 @@ fn play_script_single_element_array_vectors_work_in_arithmetic_and_negation() {
         Ok(Value::Vector([-0.0, -0.0, 1.0]))
     );
 }
+
+#[test]
+fn script_reference_entity_selects_the_native_reference_without_a_caller_override() {
+    struct Host {
+        reference: Option<u32>,
+    }
+    impl Context for Host {
+        fn related_entity(&mut self, relation: EntityRelation, _: u32) -> Option<u32> {
+            assert_eq!(relation, EntityRelation::ScriptReferenceEntity);
+            self.reference
+        }
+        fn native(&mut self, config: &Json) -> Option<Value> {
+            (config["$"] == "Subject").then_some(Value::Entity(config["id"].as_u64()? as u32))
+        }
+    }
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/statescript-reference-entity-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let mut host = Host {
+            reference: case["reference"].as_u64().map(|v| v as u32),
+        };
+        let config = json!({
+            "$": "STU_2B2E2F6D",
+            "m_7BDB02D1": 1,
+            "m_81A364DE": {"$": "Subject", "id": case["entity"]},
+        });
+        let expected = case["expected"].as_u64().map(|v| Value::Entity(v as u32));
+        assert_eq!(evaluate(&config, &mut host).ok(), expected);
+    }
+}

@@ -1603,3 +1603,182 @@ fn authored_boss_facing_polls_and_retires_with_its_state() {
     assert_eq!(world.updates[4], (current, false));
     assert!(component.snapshot().unwrap().initialization_complete());
 }
+
+#[test]
+fn play_script_preserves_scalar_parameter_types_and_flattens_arrays() {
+    #[derive(Default)]
+    struct Pair(Vec<(Site, u32, PlayScript)>);
+    impl World for Pair {
+        fn entity_variable(&mut self, _: u32, _: u32) -> Option<Value> {
+            None
+        }
+
+        fn position(&mut self, _: u32) -> Option<[f64; 3]> {
+            None
+        }
+
+        fn admits_generic_player_runtime(&self, _: Site) -> bool {
+            true
+        }
+
+        fn play_script(&mut self, site: Site, target: u32, request: PlayScript) -> bool {
+            self.0.push((site, target, request));
+            true
+        }
+    }
+
+    let fixture: Json = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/script-play-parameter-types-v1.json"
+    )))
+    .unwrap();
+    let input = &fixture["input"];
+    let caller_entity = input["caller"].as_u64().unwrap() as u32;
+    let recipient_entity = input["recipient"].as_u64().unwrap() as u32;
+    let instigator = input["instigator"].as_u64().unwrap() as u32;
+    let amount = Value::Float(input["amount"].as_f64().unwrap());
+    let duration = Value::Float(input["duration"].as_f64().unwrap());
+    let numbers: Vec<_> = input["array_numbers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| Value::Float(n.as_f64().unwrap()))
+        .collect();
+    let nested = Value::Array(vec![
+        Value::Entity(instigator),
+        Value::Array(numbers.clone()),
+        Value::Null,
+    ]);
+    let flattened = Value::Array(
+        std::iter::once(Value::Entity(instigator))
+            .chain(numbers)
+            .chain(std::iter::once(Value::Null))
+            .collect(),
+    );
+    let parameters = [
+        "0x0A400000000000F2",
+        "0x0A4000000000002B",
+        "0x0A400000000004A2",
+        "0x0A4000000000005D",
+    ];
+    let caller = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug": plug(&[(1, "m_inPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STUStatescriptActionPlayScript",
+                None,
+                json!({
+                    "m_script": {"$": "STU_105E1BCC", "m_graph": "0x058000000000002B"},
+                    "m_69F4B52C": {"$": "STU_9DB46B98", "m_6525E98B": null},
+                    "m_targets": var(50, false),
+                    "m_7ABA409C": 3,
+                    "m_params": parameters.iter().enumerate().map(|(index, parameter)| {
+                        json!({"m_B5051BCE": parameter, "m_value": var(37 + index as u32, false)})
+                    }).collect::<Vec<_>>(),
+                }),
+            ),
+        ],
+        json!([]),
+        json!([0]),
+    );
+    let callee = graph(
+        43,
+        vec![
+            node(
+                0,
+                "STU_BB4AC733",
+                None,
+                json!({
+                    "m_B60ABDA4": var(28, false),
+                    "m_params": parameters.iter().enumerate().map(|(index, parameter)| {
+                        json!({"m_B5051BCE": parameter, "m_out_Var": var(101 + index as u32, false)})
+                    }).collect::<Vec<_>>(),
+                    "m_outPlug": plug(&[(1, "m_beginPlug")], &[]),
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptStateWait",
+                Some(0),
+                json!({"m_timeout": 1.0}),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let receiver = graph(44, Vec::new(), json!([]), json!([]));
+    let graphs = Arc::new(store(vec![caller, callee, receiver]));
+    let mut root = Root::new(1, 42);
+    root.variables.extend([
+        (37, amount.clone()),
+        (38, duration.clone()),
+        (39, Value::Entity(instigator)),
+        (40, nested),
+        (50, Value::Entity(recipient_entity)),
+    ]);
+    let mut world = Pair::default();
+    let caller = Component::start(
+        Arc::clone(&graphs),
+        caller_entity,
+        Variables::new(),
+        vec![root],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(caller.snapshot().unwrap().initialization_complete());
+    assert_eq!(world.0.len(), 1);
+    let (site, target, request) = world.0.pop().unwrap();
+    assert_eq!(target, recipient_entity);
+    assert_eq!(
+        request
+            .parameters
+            .iter()
+            .map(|p| p.1.clone())
+            .collect::<Vec<_>>(),
+        [
+            amount.clone(),
+            duration.clone(),
+            Value::Entity(instigator),
+            flattened.clone(),
+        ]
+    );
+    let mut recipient = Component::start(
+        graphs,
+        recipient_entity,
+        Variables::new(),
+        vec![Root::listener(1, 44, None)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    recipient
+        .receive_room_play_script(site, &request, &mut world)
+        .unwrap();
+    let snapshot = recipient.snapshot().unwrap();
+    assert!(
+        snapshot.initialization_complete(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+    let variables = &snapshot
+        .instances
+        .values()
+        .find(|instance| instance.graph == 43)
+        .unwrap()
+        .variables;
+    assert_eq!(variables.get(&101), Some(&amount));
+    assert_eq!(variables.get(&102), Some(&duration));
+    assert_eq!(variables.get(&103), Some(&Value::Entity(instigator)));
+    assert_eq!(variables.get(&104), Some(&flattened));
+    assert_eq!(variables.get(&28), Some(&Value::Entity(caller_entity)));
+}
