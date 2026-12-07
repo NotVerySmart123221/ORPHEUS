@@ -929,3 +929,163 @@ impl BodyWorld {
         self.spatial_frame.is_some().then_some(false)
     }
 }
+
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_ref_mut)]
+impl BodyWorld {
+    pub(crate) fn execute_recall(&mut self, site: Site, frame: u32) -> Option<[f64; 3]> {
+        if !self.is_player_site(site) || self.vitals.death().is_some() {
+            return None;
+        }
+        let (_, target_pos, target_hp) = self.recall_history.front().copied().unwrap_or((
+            frame,
+            self.position,
+            self.vitals.total(),
+        ));
+        self.recall_history.clear();
+        if let Some(reloc) = crate::script_init::Relocation::new(target_pos) {
+            self.scripted_motion = Some((frame, ScriptedMotion::Teleport(reloc)));
+        }
+        let current_hp = self.vitals.total();
+        if target_hp > current_hp {
+            self.vitals.heal(target_hp - current_hp);
+        }
+        Some(target_pos)
+    }
+
+    pub(crate) fn set_ball_roll_state(&mut self, site: Site, active: bool, max_speed: f64) -> bool {
+        if !self.is_player_site(site) {
+            return false;
+        }
+        self.ball_roll_speed = active.then(|| {
+            if max_speed.is_finite() && max_speed > 0.0 {
+                max_speed
+            } else {
+                10.0
+            }
+        });
+        true
+    }
+
+    pub(crate) fn play_script(
+        &mut self,
+        site: Site,
+        target: u32,
+        request: crate::script_init::PlayScript,
+    ) -> bool {
+        self.world_play_script(site, target, request)
+    }
+
+    pub(crate) fn admits_generic_player_runtime(&self, site: Site) -> bool {
+        self.is_player_site(site)
+    }
+
+    pub(crate) fn entity_knockback_scale(&self, _site: Site, entity: u32) -> f64 {
+        if entity == self.entity && crate::game_heroes::hero_slug(self.hero) == Some("reinhardt") {
+            0.7
+        } else {
+            1.0
+        }
+    }
+
+    pub(crate) fn accepts_client_self_message(&self, site: Site, topic: u64) -> bool {
+        self.is_player_site(site) && !self.graphs.has_server_message_receiver(topic)
+    }
+
+    pub(crate) fn witch_staff_targets(&self, site: Site, radius: f64) -> Option<Vec<u32>> {
+        self.world_witch_staff_targets(site, radius)
+    }
+
+    pub(crate) fn set_witch_staff_effect(
+        &mut self,
+        site: Site,
+        _effect: Option<(u32, f64)>,
+    ) -> bool {
+        self.is_player_site(site)
+    }
+
+    pub(crate) fn set_target_tag_effect(
+        &mut self,
+        site: Site,
+        effect: TargetTagEffect,
+        active: bool,
+    ) -> bool {
+        if !self.is_player_site(site) || effect.entity != self.entity {
+            return false;
+        }
+        self.target_tag_effects.apply(effect, active)
+    }
+
+    pub(crate) fn entity_filter_flags(&self, site: Site, entity: u32) -> Option<u64> {
+        self.world_entity_filter_flags(site, entity)
+    }
+
+    pub(crate) fn scene_filter_policy(
+        &self,
+        site: Site,
+        filter: &Json,
+    ) -> Option<crate::script_expr::SceneFilterPolicy> {
+        self.world_scene_filter_policy(site, filter)
+    }
+
+    pub(crate) fn settled_scene_filter_policy(
+        &self,
+        site: Site,
+        filter: &Json,
+        _target: &HealthTargetFacts,
+    ) -> Option<crate::script_expr::SceneFilterPolicy> {
+        use crate::script_expr::{FilterPredicate, FilterRelation, SceneFilterPolicy};
+        (self.is_player_site(site)
+            && filter["m_66747E7D"] == 2
+            && filter
+                .get("m_89831602")
+                .is_none_or(|v| v.is_null() || v == 0)
+            && filter.get("m_condition").is_none_or(Json::is_null))
+        .then_some(SceneFilterPolicy {
+            relation: FilterRelation::Hostile,
+            predicate: FilterPredicate::None,
+        })
+    }
+
+    pub(crate) fn entities_hostile(
+        &self,
+        site: Site,
+        source: u32,
+        target: u32,
+        _option: bool,
+    ) -> Option<bool> {
+        self.world_entities_hostile(site, source, target, _option)
+    }
+
+    pub(crate) fn settled_entities_hostile(
+        &self,
+        site: Site,
+        source: u32,
+        target: &HealthTargetFacts,
+        option: bool,
+    ) -> Option<bool> {
+        if !self.is_player_site(site) || source != self.entity || option {
+            return None;
+        }
+        let left = self.own_filter_flags();
+        let right = target.filter_flags?;
+        crate::pve_encounter::host::ordinary_hostility(left, right)
+    }
+
+    pub(crate) fn body_on_fire(&mut self, site: Site, entity: u32) -> Option<OnFire> {
+        self.related_entity(site, EntityRelation::CurrentPossessor, entity)
+            .map(|_| OnFire::Active(self.controller_on_fire))
+    }
+
+    pub(crate) fn related_entity(
+        &mut self,
+        site: Site,
+        relation: EntityRelation,
+        entity: u32,
+    ) -> Option<u32> {
+        self.world_related_entity(site, relation, entity)
+    }
+
+    pub(crate) fn native(&mut self, site: Site, config: &Json) -> Option<Value> {
+        self.world_native(site, config)
+    }
+}

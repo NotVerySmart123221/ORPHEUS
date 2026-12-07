@@ -36,18 +36,11 @@ pub(crate) struct EnemyCreator<'a> {
 }
 
 impl EncounterWorld<'_> {
-    pub(in crate::game_combat) fn is_victory_voice(
-        &self,
-        node: &crate::script_graph::Node,
-    ) -> bool {
+    pub(crate) fn is_victory_voice(&self, node: &crate::script_graph::Node) -> bool {
         crate::pve_encounter::voice::victory_cue(node)
     }
 
-    pub(in crate::game_combat) fn play_victory_voice(
-        &mut self,
-        site: Site,
-        actor: &Value,
-    ) -> Option<u64> {
+    pub(crate) fn play_victory_voice(&mut self, site: Site, actor: &Value) -> Option<u64> {
         use crate::pve_encounter::voice::{VICTORY_CUE, VoiceRequest, victory_line};
 
         if site.entity != GAME_MODE_ENTITY {
@@ -68,7 +61,7 @@ impl EncounterWorld<'_> {
         Some(duration)
     }
 
-    pub(in crate::game_combat) fn queue_mode_action(&mut self, site: Site) -> bool {
+    pub(crate) fn queue_mode_action(&mut self, site: Site) -> bool {
         if (site.entity, site.instance) != (GAME_MODE_ENTITY, ENCOUNTER_INSTANCE) {
             return false;
         }
@@ -76,7 +69,7 @@ impl EncounterWorld<'_> {
         true
     }
 
-    pub(in crate::game_combat) fn send_message(
+    pub(crate) fn send_message(
         &mut self,
         _site: Site,
         target: u32,
@@ -95,7 +88,7 @@ impl EncounterWorld<'_> {
         true
     }
 
-    pub(in crate::game_combat) fn route_game_message(
+    pub(crate) fn route_game_message(
         &mut self,
         site: Site,
         message: u64,
@@ -161,7 +154,7 @@ impl EncounterWorld<'_> {
                 .is_some_and(|message| self.bodies.queue_defender_message(message))
     }
 
-    pub(in crate::game_combat) fn related_entity(
+    pub(crate) fn related_entity(
         &self,
         site: Site,
         relation: EntityRelation,
@@ -173,7 +166,7 @@ impl EncounterWorld<'_> {
         self.bodies.encounter_possessor(entity)
     }
 
-    pub(in crate::game_combat) fn play_script(
+    pub(crate) fn play_script(
         &mut self,
         site: Site,
         target: u32,
@@ -182,7 +175,7 @@ impl EncounterWorld<'_> {
         self.bodies.queue_encounter_wave(site, target, request)
     }
 
-    pub(in crate::game_combat) fn create_entity(
+    pub(crate) fn create_entity(
         &mut self,
         site: Site,
         request: &script_init::EntityCreation,
@@ -227,11 +220,11 @@ impl EncounterWorld<'_> {
             .map(Some)
     }
 
-    pub(in crate::game_combat) fn creation_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn creation_position(&self, entity: u32) -> Option<[f64; 3]> {
         self.anchors.position(entity)
     }
 
-    pub(in crate::game_combat) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
+    pub(crate) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
         crate::entity_script_host::EntityScriptHost::resolve_mode_entity_variable(
             entity,
             self.gate.entity,
@@ -240,42 +233,37 @@ impl EncounterWorld<'_> {
         )
     }
 
-    pub(in crate::game_combat) fn static_target(&self, tag: u64) -> Option<u32> {
+    pub(crate) fn static_target(&self, tag: u64) -> Option<u32> {
         match self.anchors.targets(tag)? {
             &[entity] => Some(entity),
             _ => None,
         }
     }
 
-    pub(in crate::game_combat) fn position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn position(&self, entity: u32) -> Option<[f64; 3]> {
         self.anchors.position(entity)
     }
 
-    pub(in crate::game_combat) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
         self.anchors.forward(entity)
     }
 
-    pub(in crate::game_combat) fn team_members(&self, team: u8) -> Option<u32> {
+    pub(crate) fn team_members(&self, team: u8) -> Option<u32> {
         (team < 5).then_some(u32::from(team == self.team))
     }
 
-    pub(in crate::game_combat) fn encounter_body_alive(&self, entity: u32) -> Option<bool> {
+    pub(crate) fn encounter_body_alive(&self, entity: u32) -> Option<bool> {
         Some(self.bodies.encounter_body_alive(entity))
     }
 
-    pub(in crate::game_combat) fn has_target_tag(
-        &self,
-        site: Site,
-        entity: u32,
-        tag: u64,
-    ) -> Option<bool> {
+    pub(crate) fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
         if site.entity != GAME_MODE_ENTITY {
             return None;
         }
         self.bodies.encounter_body_has_target_tag(entity, tag)
     }
 
-    pub(in crate::game_combat) fn participant_targets(
+    pub(crate) fn participant_targets(
         &self,
         site: Site,
         filter: &serde_json::Value,
@@ -341,11 +329,7 @@ impl EncounterWorld<'_> {
         })
     }
 
-    pub(in crate::game_combat) fn native(
-        &self,
-        site: Site,
-        config: &serde_json::Value,
-    ) -> Option<Value> {
+    pub(crate) fn native(&self, site: Site, config: &serde_json::Value) -> Option<Value> {
         if native_shape(config, "STU_A3DEF368", None) {
             return Some(Value::Entity(GAME_MODE_ENTITY));
         }

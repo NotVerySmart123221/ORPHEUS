@@ -725,7 +725,7 @@ fn build_registration(
         Variables::new(),
         vec![Root::new(1, gate.graph)],
         0,
-        &mut super::SceneScriptWorld::gate(GateWorld {
+        &mut super::RoomScriptWorld::gate(GateWorld {
             graphs: &graphs,
             mode: FIXTURE_MODE,
             entity: gate.entity,
@@ -745,7 +745,7 @@ fn build_registration(
     let mut result_action = None;
     let mut screens_complete = false;
     let script = {
-        let mut startup = super::SceneScriptWorld::encounter(EncounterWorld {
+        let mut startup = super::RoomScriptWorld::encounter(EncounterWorld {
             graphs: &graphs,
             mode: FIXTURE_MODE,
             gate: &gate,
@@ -835,7 +835,7 @@ fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
     };
     for (mode, expected) in [(0xa1, false), (0xa4, true)] {
         let mut gate_state = GateState::default();
-        let gate_world = super::SceneScriptWorld::gate(GateWorld {
+        let gate_world = super::RoomScriptWorld::gate(GateWorld {
             graphs: &graphs,
             mode,
             entity: gate.entity,
@@ -848,7 +848,7 @@ fn gate_and_encounter_hosts_read_the_selected_mode_engine_table() {
 
         let mut result_action = None;
         let mut screens_complete = false;
-        let encounter = super::SceneScriptWorld::encounter(EncounterWorld {
+        let encounter = super::RoomScriptWorld::encounter(EncounterWorld {
             graphs: &graphs,
             mode,
             gate: &gate,

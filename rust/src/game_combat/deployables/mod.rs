@@ -88,7 +88,7 @@ pub(crate) fn extract_play_script_stun_ticks(
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::game_combat) struct BarrierProbeEntry {
+pub(crate) struct BarrierProbeEntry {
     pub(super) wire: u32,
     pub(super) is_pet: bool,
     pub(super) team: u8,
@@ -210,7 +210,7 @@ fn start_entity_vm(
         Variables::new(),
         roots,
         tick,
-        &mut super::SceneScriptWorld::deployable(&mut world),
+        &mut super::RoomScriptWorld::deployable(&mut world),
         MAX_INIT_WORK,
     );
     match started {
@@ -366,31 +366,27 @@ pub(crate) struct DeployableWorld {
 }
 
 impl DeployableWorld {
-    pub(in crate::game_combat) fn graphs_ref(&self) -> &GraphStore {
+    pub(crate) fn graphs_ref(&self) -> &GraphStore {
         &self.graphs
     }
 
-    pub(in crate::game_combat) fn mode_guid(&self) -> u64 {
+    pub(crate) fn mode_guid(&self) -> u64 {
         self.mode
     }
 
-    pub(in crate::game_combat) fn spatial_frame_ref(&self) -> Option<&RoomSpatialFrame> {
+    pub(crate) fn spatial_frame_ref(&self) -> Option<&RoomSpatialFrame> {
         self.spatial_frame.as_deref()
     }
 
-    pub(in crate::game_combat) fn admits_generic_player_runtime(&self, site: Site) -> bool {
+    pub(crate) fn admits_generic_player_runtime(&self, site: Site) -> bool {
         site.entity == self.entity
     }
 
-    pub(in crate::game_combat) fn accepts_client_self_message(
-        &self,
-        site: Site,
-        topic: u64,
-    ) -> bool {
+    pub(crate) fn accepts_client_self_message(&self, site: Site, topic: u64) -> bool {
         site.entity == self.entity && !self.graphs.has_server_message_receiver(topic)
     }
 
-    pub(in crate::game_combat) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
+    pub(crate) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
         if entity == GAME_MODE_ENTITY {
             return self
                 .graphs
@@ -400,11 +396,11 @@ impl DeployableWorld {
         None
     }
 
-    pub(in crate::game_combat) fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
         (entity == self.entity).then_some(self.position)
     }
 
-    pub(in crate::game_combat) fn position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some(self.position);
         }
@@ -414,12 +410,7 @@ impl DeployableWorld {
             .map(|(pos, _)| pos)
     }
 
-    pub(in crate::game_combat) fn body_bone_point(
-        &self,
-        entity: u32,
-        bone: u64,
-        local: Vec3,
-    ) -> Option<Vec3> {
+    pub(crate) fn body_bone_point(&self, entity: u32, bone: u64, local: Vec3) -> Option<Vec3> {
         if let Some(frame) = self.spatial_frame.as_ref() {
             if frame.is_retired(entity) {
                 return None;
@@ -441,7 +432,7 @@ impl DeployableWorld {
         crate::script_expr::body_space_point(self.position, None, point)
     }
 
-    pub(in crate::game_combat) fn entity_exists(&self, entity: u32) -> Option<bool> {
+    pub(crate) fn entity_exists(&self, entity: u32) -> Option<bool> {
         if entity == self.entity {
             return Some(true);
         }
@@ -459,7 +450,7 @@ impl DeployableWorld {
         None
     }
 
-    pub(in crate::game_combat) fn entity_alive(&self, site: Site, entity: u32) -> bool {
+    pub(crate) fn entity_alive(&self, site: Site, entity: u32) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -470,7 +461,7 @@ impl DeployableWorld {
                 .is_some_and(|frame| frame.candidates().iter().any(|c| c.entity == entity))
     }
 
-    pub(in crate::game_combat) fn entity_team(&self, site: Site, entity: u32) -> Option<i8> {
+    pub(crate) fn entity_team(&self, site: Site, entity: u32) -> Option<i8> {
         if site.entity != self.entity {
             return None;
         }
@@ -486,11 +477,11 @@ impl DeployableWorld {
             .and_then(|team| i8::try_from(team).ok())
     }
 
-    pub(in crate::game_combat) fn entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
+    pub(crate) fn entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
         (site.entity == self.entity && entity == self.entity).then_some(self.definition)
     }
 
-    pub(in crate::game_combat) fn related_entity(
+    pub(crate) fn related_entity(
         &self,
         site: Site,
         relation: EntityRelation,
@@ -505,7 +496,7 @@ impl DeployableWorld {
         }
     }
 
-    pub(in crate::game_combat) fn scene_filter_policy(
+    pub(crate) fn scene_filter_policy(
         &self,
         site: Site,
         filter: &Json,
@@ -516,7 +507,7 @@ impl DeployableWorld {
         crate::entity_script_host::EntityScriptHost::decode_scene_filter_policy(filter, true)
     }
 
-    pub(in crate::game_combat) fn tracked_targets(
+    pub(crate) fn tracked_targets(
         &self,
         site: Site,
         origin: u32,
@@ -578,20 +569,11 @@ impl DeployableWorld {
         Some(hits)
     }
 
-    pub(in crate::game_combat) fn queue_health_change(
-        &mut self,
-        site: Site,
-        target: u32,
-        delta: f64,
-    ) -> bool {
+    pub(crate) fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
         self.queue_modify_health(site, target, delta, None)
     }
 
-    pub(in crate::game_combat) fn queue_health_changes(
-        &mut self,
-        site: Site,
-        changes: &[(u32, f64)],
-    ) -> bool {
+    pub(crate) fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -602,7 +584,7 @@ impl DeployableWorld {
         any
     }
 
-    pub(in crate::game_combat) fn queue_modify_health(
+    pub(crate) fn queue_modify_health(
         &mut self,
         site: Site,
         target: u32,
@@ -619,7 +601,7 @@ impl DeployableWorld {
         )
     }
 
-    pub(in crate::game_combat) fn queue_modify_health_with_meta(
+    pub(crate) fn queue_modify_health_with_meta(
         &mut self,
         site: Site,
         target: u32,
@@ -650,7 +632,7 @@ impl DeployableWorld {
         }
     }
 
-    pub(in crate::game_combat) fn queue_room_message(
+    pub(crate) fn queue_room_message(
         &mut self,
         site: Site,
         target: u32,
@@ -663,12 +645,7 @@ impl DeployableWorld {
                 .is_some_and(|frame| self.script_requests.queue_message(frame, target, message))
     }
 
-    pub(in crate::game_combat) fn play_script(
-        &mut self,
-        site: Site,
-        target: u32,
-        request: PlayScript,
-    ) -> bool {
+    pub(crate) fn play_script(&mut self, site: Site, target: u32, request: PlayScript) -> bool {
         if site.entity != self.entity {
             return false;
         }
@@ -683,7 +660,7 @@ impl DeployableWorld {
             || self.graphs.graph(request.graph).is_some()
     }
 
-    pub(in crate::game_combat) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             if let Some(frame) = self.spatial_frame.as_deref() {
                 if let Some(target) = frame.candidates().iter().find(|c| {
@@ -704,14 +681,14 @@ impl DeployableWorld {
         Some(crate::entity_script_host::EntityScriptHost::packed_yaw_forward(yaw))
     }
 
-    pub(in crate::game_combat) fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.entity {
             return Some([self.position[0], self.position[1] + 0.8, self.position[2]]);
         }
         self.spatial_frame.as_deref()?.actor_eye_position(entity)
     }
 
-    pub(in crate::game_combat) fn body_health(
+    pub(crate) fn body_health(
         &self,
         site: Site,
         pool: Option<crate::vitals::PoolKind>,
@@ -723,7 +700,7 @@ impl DeployableWorld {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::game_combat) fn cone_targets(
+    pub(crate) fn cone_targets(
         &self,
         site: Site,
         origin_entity: u32,
@@ -793,7 +770,7 @@ impl DeployableWorld {
         Some(hits.into_iter().map(|(_, e)| e).collect())
     }
 
-    pub(in crate::game_combat) fn generic_beam_contact(
+    pub(crate) fn generic_beam_contact(
         &self,
         site: Site,
         origin: Option<[f64; 3]>,
@@ -860,7 +837,7 @@ impl DeployableWorld {
         }
     }
 
-    pub(in crate::game_combat) fn native(&self, site: Site, config: &Json) -> Option<Value> {
+    pub(crate) fn native(&self, site: Site, config: &Json) -> Option<Value> {
         if site.entity != self.entity {
             return None;
         }
@@ -957,7 +934,7 @@ fn queue_deployable_volley_hits(
                     .evaluate_shot_config(
                         &shot,
                         expr,
-                        &mut super::SceneScriptWorld::deployable(world),
+                        &mut super::RoomScriptWorld::deployable(world),
                     )
                     .ok()
             })
@@ -978,7 +955,7 @@ fn queue_deployable_volley_hits(
                     .evaluate_shot_config(
                         &shot,
                         expr,
-                        &mut super::SceneScriptWorld::deployable(world),
+                        &mut super::RoomScriptWorld::deployable(world),
                     )
                     .ok()
             })

@@ -196,10 +196,16 @@ impl PlayerBodyRuntime {
             // The room admits charging. The graph owns the passive wait,
             // amount, multipliers, damage gates and cap.
             self.component
-                .set_entity_variable(binding.admission, enabled, &mut self.world)
+                .set_entity_variable(
+                    binding.admission,
+                    enabled,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                )
                 .map_err(unsupported)?;
             self.component
-                .run_now(&mut self.world)
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut self.world,
+                ))
                 .map_err(unsupported)?;
         }
         Ok(())
@@ -280,7 +286,11 @@ impl PlayerBodyRuntime {
                 Arc::new(damage.target_facts),
             )
             .map_err(unsupported)?;
-        self.component.run_now(&mut self.world).map_err(unsupported)
+        self.component
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
+            .map_err(unsupported)
     }
 
     pub(super) fn credit_applied_heal(
@@ -323,7 +333,9 @@ impl PlayerBodyRuntime {
             .map_err(unsupported)?;
         if queued > 0 {
             self.component
-                .run_now(&mut self.world)
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut self.world,
+                ))
                 .map_err(unsupported)?;
         }
         Ok(())
@@ -383,12 +395,20 @@ impl PlayerBodyRuntime {
             .unwrap_or(0.0);
         let next = (cur + points).clamp(0.0, cap);
         self.component
-            .set_entity_variable(COMMON_ULT_CHARGE_VAR, Value::Float(next), &mut self.world)
+            .set_entity_variable(
+                COMMON_ULT_CHARGE_VAR,
+                Value::Float(next),
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+            )
             .map_err(unsupported)?;
         let _ = self
             .component
             .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
-        self.component.run_now(&mut self.world).map_err(unsupported)
+        self.component
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
+            .map_err(unsupported)
     }
 
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
@@ -411,13 +431,17 @@ impl PlayerBodyRuntime {
             .set_entity_variable(
                 COMMON_ULT_CHARGE_VAR,
                 Value::Float(cap * frac),
-                &mut self.world,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
             )
             .map_err(unsupported)?;
         let _ = self
             .component
             .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
-        self.component.run_now(&mut self.world).map_err(unsupported)
+        self.component
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
+            .map_err(unsupported)
     }
 }
 
@@ -438,9 +462,9 @@ mod tests {
 
         let (factory, spawn) = fixture_body_factory();
         let mut runtime = factory.start(spawn).unwrap();
-        let world = &mut runtime.world;
-        world.mode = PRACTICE_RANGE_MODE;
-        world.body_filter = 1 << 23;
+        runtime.world.mode = PRACTICE_RANGE_MODE;
+        runtime.world.body_filter = 1 << 23;
+        let world = &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world);
         let site = Site {
             entity: spawn.entity,
             instance: 2,

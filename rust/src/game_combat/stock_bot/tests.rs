@@ -193,7 +193,7 @@ fn stock_bot_room_messages_run_in_the_next_frame_and_expire_on_death() {
                 .set_entity_variable(
                     id,
                     value,
-                    &mut super::super::SceneScriptWorld::stock_bot(&mut script.world),
+                    &mut super::super::RoomScriptWorld::stock_bot(&mut script.world),
                 )
                 .unwrap();
         }

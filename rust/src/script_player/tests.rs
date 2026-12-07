@@ -170,7 +170,11 @@ fn legacy_engine_table_is_available_only_in_encounter_modes() {
         node: Some(0),
     };
     assert_eq!(
-        runtime.world.engine_setting(site, 0xe1c1_e402),
+        crate::script_init::World::engine_setting(
+            &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            site,
+            0xe1c1_e402
+        ),
         EngineSetting::Unavailable
     );
     for mode in [
@@ -179,17 +183,29 @@ fn legacy_engine_table_is_available_only_in_encounter_modes() {
     ] {
         runtime.world.mode = mode;
         assert_eq!(
-            runtime.world.engine_setting(site, 0xe1c1_e402),
+            crate::script_init::World::engine_setting(
+                &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                site,
+                0xe1c1_e402
+            ),
             EngineSetting::Present(Value::Integer(128))
         );
         assert_eq!(
-            runtime.world.engine_setting(site, 0),
+            crate::script_init::World::engine_setting(
+                &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                site,
+                0
+            ),
             EngineSetting::Missing
         );
     }
     runtime.world.mode = TUTORIAL_MODE;
     assert_eq!(
-        runtime.world.engine_setting(site, 0xe1c1_e402),
+        crate::script_init::World::engine_setting(
+            &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            site,
+            0xe1c1_e402
+        ),
         EngineSetting::Unavailable
     );
 }
@@ -218,16 +234,28 @@ fn owner_engine_settings_follow_the_authored_mode_table() {
     for hero in [SOLDIER, CASSIDY] {
         runtime.world.hero = hero;
         assert_eq!(
-            runtime.world.engine_setting(site, 101),
+            crate::script_init::World::engine_setting(
+                &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                site,
+                101
+            ),
             EngineSetting::Present(Value::Bool(false))
         );
         assert_eq!(
-            runtime.world.engine_setting(site, 104),
+            crate::script_init::World::engine_setting(
+                &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                site,
+                104
+            ),
             EngineSetting::Present(Value::Null)
         );
     }
     assert_eq!(
-        runtime.world.engine_setting(site, 105),
+        crate::script_init::World::engine_setting(
+            &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            site,
+            105
+        ),
         EngineSetting::Missing
     );
 
@@ -237,7 +265,14 @@ fn owner_engine_settings_follow_the_authored_mode_table() {
         (0xa4, EngineSetting::Present(Value::Bool(true))),
     ] {
         runtime.world.mode = mode;
-        assert_eq!(runtime.world.engine_setting(site, 101), expected);
+        assert_eq!(
+            crate::script_init::World::engine_setting(
+                &crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                site,
+                101
+            ),
+            expected
+        );
     }
 }
 
@@ -449,7 +484,11 @@ fn declared_compatibility_charge_uses_its_mode_root_and_room_activity() {
     assert_eq!(marker(&runtime), opened);
     runtime
         .component
-        .debug_end_state(1, 0, &mut runtime.world)
+        .debug_end_state(
+            1,
+            0,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+        )
         .unwrap();
     assert!(child_binding(&runtime).is_none());
     let mut after_remount = damage;
@@ -461,7 +500,11 @@ fn declared_compatibility_charge_uses_its_mode_root_and_room_activity() {
 
     runtime
         .component
-        .begin_state(1, 0, &mut runtime.world)
+        .begin_state(
+            1,
+            0,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+        )
         .unwrap();
     assert_ne!(child_binding(&runtime).unwrap(), original_child);
     runtime.receive_applied_damage(after_remount).unwrap();
@@ -791,7 +834,10 @@ fn declared_charge_root_uses_settled_health_events_without_legacy_credit() {
     );
     authored
         .component
-        .advance_frame(spawn.frame + 1, &mut authored.world)
+        .advance_frame(
+            spawn.frame + 1,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut authored.world),
+        )
         .unwrap();
     let snapshot = authored.snapshot().unwrap();
     assert!(
@@ -1007,12 +1053,21 @@ fn swept_displacement_requests_belong_to_the_live_player_body() {
         ..site
     };
     assert_eq!(
-        body.world
-            .queue_swept_displacement(foreign, 31, displacement),
+        crate::script_init::World::queue_swept_displacement(
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut body.world),
+            foreign,
+            31,
+            displacement,
+        ),
         None
     );
     assert_eq!(
-        body.world.queue_swept_displacement(site, 31, displacement),
+        crate::script_init::World::queue_swept_displacement(
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut body.world),
+            site,
+            31,
+            displacement
+        ),
         Some(true)
     );
     assert_eq!(
@@ -1055,8 +1110,12 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     let spawn = fixture_body_factory().1;
     let mut runtime = fixture_hitscan_factory(20.0).start(spawn).unwrap();
     let evaluate = |body: &mut PlayerBodyRuntime, config: &Json| {
-        body.component
-            .evaluate_state_config(1, 0, config, &mut body.world)
+        body.component.evaluate_state_config(
+            1,
+            0,
+            config,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut body.world),
+        )
     };
     let owner = json!({"$":"STU_B5A0CAF0","m_EE729DCB":0});
     let size = json!({"$":"STU_FDBB0B67","m_entity":owner});
@@ -1070,7 +1129,11 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     ] {
         runtime
             .component
-            .set_entity_variable(31_210, value, &mut runtime.world)
+            .set_entity_variable(
+                31_210,
+                value,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            )
             .unwrap();
         assert_eq!(
             evaluate(&mut runtime, &size),
@@ -1086,7 +1149,11 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     for (entity, supported) in [(spawn.entity, true), (spawn.entity + 1, false), (0, false)] {
         runtime
             .component
-            .set_entity_variable(400, Value::Entity(entity), &mut runtime.world)
+            .set_entity_variable(
+                400,
+                Value::Entity(entity),
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            )
             .unwrap();
         assert_eq!(
             evaluate(&mut runtime, &dynamic_size).ok(),
@@ -1402,8 +1469,12 @@ fn health_queries_read_the_authoritative_vitals() {
     let spawn = fixture_body_factory().1;
     let mut runtime = fixture_hitscan_factory(20.0).start(spawn).unwrap();
     let evaluate = |body: &mut PlayerBodyRuntime, config: &Json| {
-        body.component
-            .evaluate_state_config(1, 0, config, &mut body.world)
+        body.component.evaluate_state_config(
+            1,
+            0,
+            config,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut body.world),
+        )
     };
     let owner = json!({"$": "STU_B5A0CAF0"});
     let current = json!({"$": "STU_32E6E4D8", "m_entity": owner});
@@ -1440,7 +1511,11 @@ fn health_queries_read_the_authoritative_vitals() {
     ] {
         runtime
             .component
-            .set_entity_variable(400, Value::Entity(entity), &mut runtime.world)
+            .set_entity_variable(
+                400,
+                Value::Entity(entity),
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            )
             .unwrap();
         assert_eq!(evaluate(&mut runtime, &current), expected);
     }
@@ -1523,8 +1598,12 @@ fn typed_health_queries_read_the_live_distribution_after_damage() {
         shields: 25.0,
     };
     let evaluate = |body: &mut PlayerBodyRuntime, config: &Json| {
-        body.component
-            .evaluate_state_config(1, 0, config, &mut body.world)
+        body.component.evaluate_state_config(
+            1,
+            0,
+            config,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut body.world),
+        )
     };
     let query = |class, kind| {
         json!({
@@ -1624,11 +1703,18 @@ fn entity_relations_resolve_only_the_active_player_pair() {
     let evaluate = |runtime: &mut PlayerBodyRuntime, config: &Json, target: Value| {
         runtime
             .component
-            .set_entity_variable(400, target, &mut runtime.world)
+            .set_entity_variable(
+                400,
+                target,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            )
             .unwrap();
-        runtime
-            .component
-            .evaluate_state_config(1, 0, config, &mut runtime.world)
+        runtime.component.evaluate_state_config(
+            1,
+            0,
+            config,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+        )
     };
     let unsupported_owner = || Err(EvalError::UnsupportedConfig("STU_F76C486C".into()));
     let unsupported_body = || Err(EvalError::UnsupportedConfig("STU_0AC15F78".into()));
@@ -3004,8 +3090,12 @@ fn owner_mode_entity_query_reads_the_active_mode_at_any_script_site() {
         .unwrap(),
     );
     let evaluate = |body: &mut PlayerBodyRuntime, config: &Json| {
-        body.component
-            .evaluate_state_config(1, 0, config, &mut body.world)
+        body.component.evaluate_state_config(
+            1,
+            0,
+            config,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut body.world),
+        )
     };
     let mode = json!({"$":"STU_A3DEF368","m_EE729DCB":0});
     let exists = json!({"$":"STU_E72F6348","m_entity":mode.clone()});
@@ -3032,7 +3122,7 @@ fn owner_mode_entity_query_reads_the_active_mode_at_any_script_site() {
         .set_entity_variable(
             variable,
             Value::Entity(GAME_MODE_ENTITY),
-            &mut runtime.world,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
         )
         .unwrap();
     assert_eq!(evaluate(&mut runtime, &stored), present);
@@ -3307,7 +3397,12 @@ fn authored_flashbang_duration_follows_both_mode_branches() {
         );
         let duration = runtime
             .component
-            .evaluate_state_config(1, 1, config, &mut runtime.world)
+            .evaluate_state_config(
+                1,
+                1,
+                config,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+            )
             .unwrap();
         assert_eq!(
             Stun::from_seconds(to_float(&duration)).unwrap().ticks,
@@ -3745,11 +3840,16 @@ fn prepared_soldier_component(graphs: Arc<GraphStore>, tagged: bool) -> (Compone
         variables,
         roots,
         FIRST_TICK,
-        &mut world,
+        &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
         MAX_INIT_WORK,
     )
     .unwrap();
-    component.advance_frame(FIRST_TICK, &mut world).unwrap();
+    component
+        .advance_frame(
+            FIRST_TICK,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+        )
+        .unwrap();
     (component, world)
 }
 
@@ -3869,7 +3969,11 @@ fn prepared_shared_combat_graph_projects_hit_and_elimination_effects() {
             )
         };
         assert_eq!(queued.unwrap(), 1);
-        component.run_now(&mut world).unwrap();
+        component
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut world,
+            ))
+            .unwrap();
         assert!(expect_effect(
             component.snapshot().unwrap(),
             before,
@@ -3894,7 +3998,11 @@ fn prepared_shared_combat_graph_projects_hit_and_elimination_effects() {
                     .unwrap(),
                 1,
             );
-            component.run_now(&mut world).unwrap();
+            component
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut world,
+                ))
+                .unwrap();
             assert!(!expect_effect(
                 component.snapshot().unwrap(),
                 before,
@@ -4078,7 +4186,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                     .unwrap(),
                 2
             );
-            runtime.component.run_now(&mut runtime.world).unwrap();
+            runtime
+                .component
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut runtime.world,
+                ))
+                .unwrap();
         }
         let snapshot = runtime.component.snapshot().unwrap();
         if graphs.has_asset_category_data() {
@@ -4177,7 +4290,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                     .unwrap(),
                 2
             );
-            runtime.component.run_now(&mut runtime.world).unwrap();
+            runtime
+                .component
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut runtime.world,
+                ))
+                .unwrap();
             assert!(
                 !runtime
                     .component
@@ -4193,7 +4311,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             );
             runtime
                 .component
-                .advance_frame(FIRST_TICK + 2, &mut runtime.world)
+                .advance_frame(
+                    FIRST_TICK + 2,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                )
                 .unwrap();
             let snapshot = runtime.component.snapshot().unwrap();
             let (&spray_instance, spray_wheel) = snapshot
@@ -4325,7 +4446,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             );
             runtime
                 .component
-                .advance_frame(FIRST_TICK + 3, &mut runtime.world)
+                .advance_frame(
+                    FIRST_TICK + 3,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                )
                 .unwrap();
             let during_cooldown = &runtime.component.snapshot().unwrap().instances[&spray_instance];
             assert_eq!(during_cooldown.variables.get(&61), Some(&Value::Bool(true)));
@@ -4346,7 +4470,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             for frame in FIRST_TICK + 4..=next_selection {
                 runtime
                     .component
-                    .advance_frame(frame, &mut runtime.world)
+                    .advance_frame(
+                        frame,
+                        &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                    )
                     .unwrap();
             }
             let after_cooldown = runtime.component.snapshot().unwrap();
@@ -4362,7 +4489,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             );
             runtime
                 .component
-                .advance_frame(next_selection + 1, &mut runtime.world)
+                .advance_frame(
+                    next_selection + 1,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                )
                 .unwrap();
             assert!(
                 runtime
@@ -4385,7 +4515,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             assert_eq!(sent_spray, Some((start, report.unlock)));
             runtime
                 .component
-                .set_instance_variable(spray_instance, 8022, Value::Asset(0), &mut runtime.world)
+                .set_instance_variable(
+                    spray_instance,
+                    8022,
+                    Value::Asset(0),
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                )
                 .unwrap();
             assert_eq!(
                 runtime
@@ -4404,7 +4539,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 for frame in next_selection + 2..=selection_frame {
                     runtime
                         .component
-                        .advance_frame(frame, &mut runtime.world)
+                        .advance_frame(
+                            frame,
+                            &mut crate::room_script_world::RoomScriptWorld::player(
+                                &mut runtime.world,
+                            ),
+                        )
                         .unwrap();
                 }
                 runtime.frame = selection_frame;
@@ -4448,7 +4588,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 for frame in next_frame..=emote_frame {
                     runtime
                         .component
-                        .advance_frame(frame, &mut runtime.world)
+                        .advance_frame(
+                            frame,
+                            &mut crate::room_script_world::RoomScriptWorld::player(
+                                &mut runtime.world,
+                            ),
+                        )
                         .unwrap();
                 }
                 runtime.frame = emote_frame;
@@ -4520,7 +4665,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 for frame in emote_frame + 1..=playback_frame {
                     runtime
                         .component
-                        .advance_frame(frame, &mut runtime.world)
+                        .advance_frame(
+                            frame,
+                            &mut crate::room_script_world::RoomScriptWorld::player(
+                                &mut runtime.world,
+                            ),
+                        )
                         .unwrap();
                 }
                 let playing = runtime.component.snapshot().unwrap();
@@ -4571,7 +4721,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 );
                 runtime
                     .component
-                    .advance_frame(playback_frame + 1, &mut runtime.world)
+                    .advance_frame(
+                        playback_frame + 1,
+                        &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                    )
                     .unwrap();
                 let stopped = runtime.component.snapshot().unwrap();
                 assert!(
@@ -4590,7 +4743,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 for frame in playback_frame + 2..replay_frame {
                     runtime
                         .component
-                        .advance_frame(frame, &mut runtime.world)
+                        .advance_frame(
+                            frame,
+                            &mut crate::room_script_world::RoomScriptWorld::player(
+                                &mut runtime.world,
+                            ),
+                        )
                         .unwrap();
                 }
                 assert_eq!(
@@ -4601,7 +4759,10 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 );
                 runtime
                     .component
-                    .advance_frame(replay_frame, &mut runtime.world)
+                    .advance_frame(
+                        replay_frame,
+                        &mut crate::room_script_world::RoomScriptWorld::player(&mut runtime.world),
+                    )
                     .unwrap();
                 let replayed = runtime.component.snapshot().unwrap();
                 assert!(
@@ -4637,7 +4798,12 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
                 for frame in start + 1..=start + frames {
                     runtime
                         .component
-                        .advance_frame(frame, &mut runtime.world)
+                        .advance_frame(
+                            frame,
+                            &mut crate::room_script_world::RoomScriptWorld::player(
+                                &mut runtime.world,
+                            ),
+                        )
                         .unwrap();
                     runtime.frame = frame;
                 }
@@ -4938,7 +5104,12 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
     for (flags, passes) in [(mask, true), (mask | 2, false)] {
         world.body_filter = flags;
         assert_eq!(
-            component.evaluate_state_config(2, 13, &filter, &mut world),
+            component.evaluate_state_config(
+                2,
+                13,
+                &filter,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+            ),
             Ok(Value::Bool(passes))
         );
     }
@@ -4947,7 +5118,12 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
     for value in [false, true] {
         world.controller_on_fire = value;
         assert_eq!(
-            component.evaluate_state_config(13, 17, &on_fire, &mut world),
+            component.evaluate_state_config(
+                13,
+                17,
+                &on_fire,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+            ),
             Ok(Value::Bool(value))
         );
     }
@@ -4958,7 +5134,12 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
     message["m_configVars"] = serde_json::json!([entries["m_configVars"][0]["m_key"].clone()]);
     message["m_expression"]["m_opcodes"] = serde_json::json!([8, 0, 14, 0, 17, 0]);
     assert_eq!(
-        component.evaluate_state_config(25, 0, &message, &mut world),
+        component.evaluate_state_config(
+            25,
+            0,
+            &message,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+        ),
         Ok(Value::Asset(0x0240_0000_0000_05ad))
     );
     if let Some(original_tags) = world.target_tags.clone() {
@@ -4971,11 +5152,21 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
                 world.target_tags.as_mut().unwrap().insert(required);
             }
             assert_eq!(
-                component.evaluate_state_config(2, 14, &filter, &mut world),
+                component.evaluate_state_config(
+                    2,
+                    14,
+                    &filter,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+                ),
                 Ok(Value::Bool(!present))
             );
             assert_eq!(
-                component.evaluate_state_config(3, 0, &tag_query, &mut world),
+                component.evaluate_state_config(
+                    3,
+                    0,
+                    &tag_query,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+                ),
                 Ok(Value::Bool(present))
             );
         }
@@ -4986,33 +5177,63 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
     // health-ratio branches in 01CF st7/st9.
     let full_health = authored_field(0x01c7, 145, "m_condition");
     assert_eq!(
-        component.evaluate_state_config(13, 21, &watch_possessor, &mut world),
+        component.evaluate_state_config(
+            13,
+            21,
+            &watch_possessor,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+        ),
         Ok(Value::Entity(world.controller))
     );
     assert_eq!(
-        component.evaluate_state_config(1, 27, &shield_refill, &mut world),
+        component.evaluate_state_config(
+            1,
+            27,
+            &shield_refill,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+        ),
         Ok(Value::Bool(false))
     );
     assert_eq!(
-        component.evaluate_state_config(12, 48, &health_present, &mut world),
+        component.evaluate_state_config(
+            12,
+            48,
+            &health_present,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+        ),
         Ok(Value::Bool(true))
     );
     assert_eq!(
-        component.evaluate_state_config(12, 48, &full_health, &mut world),
+        component.evaluate_state_config(
+            12,
+            48,
+            &full_health,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+        ),
         Ok(Value::Bool(true))
     );
     // 0255 st2 follows the throttle comparison for a human player.
     for (forward, enabled) in [(63, false), (64, true)] {
         world.throttles = [0, forward];
         assert_eq!(
-            component.evaluate_state_config(5, 2, &sprint_condition, &mut world),
+            component.evaluate_state_config(
+                5,
+                2,
+                &sprint_condition,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+            ),
             Ok(Value::Bool(enabled))
         );
     }
     // Both 0254 rifle branches have the same parameterless human condition.
     for condition in rifle_conditions {
         assert_eq!(
-            component.evaluate_state_config(11, 10, &condition, &mut world),
+            component.evaluate_state_config(
+                11,
+                10,
+                &condition,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+            ),
             Ok(Value::Bool(false))
         );
     }
@@ -5024,14 +5245,24 @@ fn prepared_soldier_starts_the_tagged_body_and_weapon_tree() {
             killer: world.entity + 1,
         },
     );
-    component.advance_frame(FIRST_TICK + 1, &mut world).unwrap();
+    component
+        .advance_frame(
+            FIRST_TICK + 1,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+        )
+        .unwrap();
     let damaged = component.snapshot().unwrap();
     assert_eq!(damaged.variables[&253], Value::Float(125.0));
     assert_eq!(damaged.variables[&1732], Value::Float(125.0));
     assert_eq!(damaged.variables[&1737], Value::Float(200.0));
     assert_eq!(damaged.instances[&1].variables[&520], Value::Float(125.0));
     assert_eq!(
-        component.evaluate_state_config(12, 48, &full_health, &mut world),
+        component.evaluate_state_config(
+            12,
+            48,
+            &full_health,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world)
+        ),
         Ok(Value::Bool(false))
     );
 }
@@ -5113,7 +5344,7 @@ fn authored_armour_and_shield_roots_reproduce_the_reference_body_pools() {
             crate::script_init::player_entity_variables(body, health, health),
             roots,
             FIRST_TICK,
-            &mut world,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
             MAX_INIT_WORK,
         )
         .unwrap();
@@ -5363,12 +5594,21 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
         Variables::default(),
         vec![crate::script_init::Root::new(1, 0x0999)],
         FIRST_TICK,
-        &mut world,
+        &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
         MAX_INIT_WORK,
     )
     .unwrap();
-    component.advance_frame(FIRST_TICK + 1, &mut world).unwrap();
-    component.poll_voice(&mut world).unwrap();
+    component
+        .advance_frame(
+            FIRST_TICK + 1,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+        )
+        .unwrap();
+    component
+        .poll_voice(&mut crate::room_script_world::RoomScriptWorld::player(
+            &mut world,
+        ))
+        .unwrap();
     let requests = world.script_requests.take();
     room.settle_test_script_requests(owner.entity, requests, FIRST_TICK + 1)
         .map_err(|e: CombatError| e)
@@ -5393,7 +5633,6 @@ fn voice_stimulus_state_and_array_criteria_emit_room_cues() {
     );
     // The control graph can name a different speaker and a separate subject.
     // A target-specific line is only eligible for that speaker's own VoiceSet.
-    use crate::script_init::World as _;
     let site = crate::script_init::Site {
         entity: owner.entity,
         instance: 1,

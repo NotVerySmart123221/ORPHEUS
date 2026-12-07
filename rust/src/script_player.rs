@@ -14,7 +14,7 @@ use std::{collections::BTreeSet, io, sync::Arc};
 use serde_json::Value as Json;
 
 pub(crate) use self::lifecycle::PlayerBodyRuntime;
-use self::world::BodyWorld;
+pub(crate) use self::world::BodyWorld;
 pub(crate) use self::world::{DeadeyeScene, DeadeyeTarget, ViewSubject};
 #[cfg(test)]
 use crate::game_content::PRACTICE_RANGE_MODE;
@@ -38,7 +38,6 @@ use crate::{
 use crate::{
     game_heroes::SOLDIER,
     game_replication::OwnerBodyRuntime,
-    script_init::World,
     script_runtime::FRAME_MS,
     script_snapshot_wire::{SnapshotError, View},
 };
@@ -532,17 +531,22 @@ impl PlayerBodyFactory {
             self.variables.clone(),
             self.roots.clone(),
             spawn.frame,
-            &mut world,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
             (MAX_INIT_WORK, self.strict),
         )
         .map_err(OwnerBodyStartupError::VmInitialize)?;
         component
-            .advance_frame(spawn.frame, &mut world)
+            .advance_frame(
+                spawn.frame,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+            )
             .map_err(OwnerBodyStartupError::FirstFrame)?;
         world.in_transfer_startup = false;
         world.vitals.clear_changed();
         let modifiers = component
-            .movement_modifiers(&mut world)
+            .movement_modifiers(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut world,
+            ))
             .map_err(OwnerBodyStartupError::MovementModifiers)?;
         let leases = ProjectileLeases::from_authored(
             &self.graphs,
@@ -550,7 +554,12 @@ impl PlayerBodyFactory {
             spawn.slot,
             spawn.frame,
             |instance, raw, config| {
-                component.evaluate_state_config(instance, raw, config, &mut world)
+                component.evaluate_state_config(
+                    instance,
+                    raw,
+                    config,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+                )
             },
         )
         .map_err(OwnerBodyStartupError::ProjectileLeases)?;

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{policy::body_has_target_tag, *};
+use super::{weapons::body_has_target_tag, *};
 use crate::{
     game_hitscan::direction_for_angles, script_expr::RoomEntityFacts, script_init::MovementSample,
 };
@@ -41,18 +41,19 @@ impl EnemyWorld<'_> {
     }
 }
 
-impl World for EnemyWorld<'_> {
-    fn local_command_present(&self, site: Site) -> Option<bool> {
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_ref_mut)]
+impl EnemyWorld<'_> {
+    pub(crate) fn local_command_present(&self, site: Site) -> Option<bool> {
         (site.entity == self.binding.body && is_junkenstein_mode(self.binding.mode))
             .then_some(false)
     }
 
-    fn has_dynamic_map_rigid_bodies(&self, site: Site) -> Option<bool> {
+    pub(crate) fn has_dynamic_map_rigid_bodies(&self, site: Site) -> Option<bool> {
         (site.entity == self.binding.body && crate::script_expr::valid_entity(site.entity))
             .then_some(false)
     }
 
-    fn cap_horizontal_velocity(&mut self, site: Site, frame: u32, cap: f64) -> bool {
+    pub(crate) fn cap_horizontal_velocity(&mut self, site: Site, frame: u32, cap: f64) -> bool {
         if site.entity != self.binding.body
             || !is_junkenstein_mode(self.binding.mode)
             || self.vitals.death().is_some()
@@ -70,13 +71,13 @@ impl World for EnemyWorld<'_> {
         true
     }
 
-    fn admits_velocity_ops(&self, site: Site) -> bool {
+    pub(crate) fn admits_velocity_ops(&self, site: Site) -> bool {
         site.entity == self.binding.body
             && is_junkenstein_mode(self.binding.mode)
             && self.vitals.death().is_none()
     }
 
-    fn apply_velocity_ops(
+    pub(crate) fn apply_velocity_ops(
         &mut self,
         site: Site,
         frame: u32,
@@ -85,7 +86,7 @@ impl World for EnemyWorld<'_> {
         self.world_apply_velocity_ops(site, frame, ops)
     }
 
-    fn queue_scripted_motion(
+    pub(crate) fn queue_scripted_motion(
         &mut self,
         site: Site,
         frame: u32,
@@ -101,11 +102,7 @@ impl World for EnemyWorld<'_> {
         Some(true)
     }
 
-    fn engine_setting(&self, _site: Site, key: u32) -> crate::script_expr::EngineSetting {
-        crate::body_ruleset::engine_setting(self.graphs, self.binding.mode, key)
-    }
-
-    fn summoner_beam_contact(&self, site: Site) -> Option<BeamContact> {
+    pub(crate) fn summoner_beam_contact(&self, site: Site) -> Option<BeamContact> {
         if site.entity != self.binding.body {
             return None;
         }
@@ -118,7 +115,7 @@ impl World for EnemyWorld<'_> {
         Some(self.control_records.summoner_rays[usize::from(wide)])
     }
 
-    fn summoner_beam_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
+    pub(crate) fn summoner_beam_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
         if site.entity != self.binding.body {
             return false;
         }
@@ -133,7 +130,7 @@ impl World for EnemyWorld<'_> {
         }
         true
     }
-    fn ruleset(&mut self, id: u32) -> Option<Value> {
+    pub(crate) fn ruleset(&mut self, id: u32) -> Option<Value> {
         crate::body_ruleset::get(
             self.graphs,
             self.binding.mode,
@@ -143,7 +140,7 @@ impl World for EnemyWorld<'_> {
         )
     }
 
-    fn objective_route_active(&self, site: Site) -> Option<bool> {
+    pub(crate) fn objective_route_active(&self, site: Site) -> Option<bool> {
         if site.entity == self.binding.controller {
             self.control_records.objective_route_active
         } else {
@@ -151,7 +148,12 @@ impl World for EnemyWorld<'_> {
         }
     }
 
-    fn request_corpse_retirement(&mut self, site: Site, entity: u32, phase_exit: bool) -> bool {
+    pub(crate) fn request_corpse_retirement(
+        &mut self,
+        site: Site,
+        entity: u32,
+        phase_exit: bool,
+    ) -> bool {
         if site.entity != self.binding.body
             || ![self.binding.body, self.binding.controller].contains(&entity)
             || (!phase_exit && self.vitals.death().is_none())
@@ -161,7 +163,7 @@ impl World for EnemyWorld<'_> {
         *self.retirement_requested = true;
         true
     }
-    fn body_angle(
+    pub(crate) fn body_angle(
         &self,
         entity: u32,
         axis: crate::script_expr::BodyAngle,
@@ -179,7 +181,7 @@ impl World for EnemyWorld<'_> {
         })
     }
 
-    fn entity_velocity(&self, entity: u32) -> crate::script_expr::VelocityQuery {
+    pub(crate) fn entity_velocity(&self, entity: u32) -> crate::script_expr::VelocityQuery {
         use crate::script_expr::VelocityQuery;
         if !is_junkenstein_mode(self.binding.mode) {
             return VelocityQuery::Unavailable;
@@ -198,7 +200,7 @@ impl World for EnemyWorld<'_> {
             .map_or(VelocityQuery::Unavailable, VelocityQuery::Present)
     }
 
-    fn entity_exists(&self, entity: u32) -> Option<bool> {
+    pub(crate) fn entity_exists(&self, entity: u32) -> Option<bool> {
         if self.binding.retired_entities.contains(&entity) {
             return Some(false);
         }
@@ -208,7 +210,7 @@ impl World for EnemyWorld<'_> {
         .then_some(true)
     }
 
-    fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn known_position(&self, entity: u32) -> Option<[f64; 3]> {
         if entity == self.binding.body {
             Some(self.binding.pose.position)
         } else if let Some(gate) = self.binding.gate.filter(|gate| gate.entity == entity) {
@@ -224,7 +226,7 @@ impl World for EnemyWorld<'_> {
             self.binding.spawn_anchors.as_ref()?.position(entity)
         }
     }
-    fn emit_contact_effect(
+    pub(crate) fn emit_contact_effect(
         &mut self,
         site: Site,
         source: u32,
@@ -237,7 +239,7 @@ impl World for EnemyWorld<'_> {
                 .iter()
                 .all(|target| self.known_position(*target).is_some())
     }
-    fn entity_team(&self, _site: Site, entity: u32) -> Option<i8> {
+    pub(crate) fn entity_team(&self, _site: Site, entity: u32) -> Option<i8> {
         if self.binding.retired_entities.contains(&entity) {
             Some(-1)
         } else if entity == self.binding.body {
@@ -251,7 +253,7 @@ impl World for EnemyWorld<'_> {
                 .and_then(|target| i8::try_from(target.team).ok())
         }
     }
-    fn team_members(&self, team: u8) -> Option<u32> {
+    pub(crate) fn team_members(&self, team: u8) -> Option<u32> {
         is_junkenstein_mode(self.binding.mode).then(|| {
             if team == 0 {
                 self.control_records.defenders.len() as u32
@@ -260,7 +262,7 @@ impl World for EnemyWorld<'_> {
             }
         })
     }
-    fn self_damage(&mut self, site: Site, amount: f64) -> bool {
+    pub(crate) fn self_damage(&mut self, site: Site, amount: f64) -> bool {
         if site.entity != self.binding.body {
             return false;
         }
@@ -280,14 +282,14 @@ impl World for EnemyWorld<'_> {
         );
         true
     }
-    fn recharge_shields(&mut self, site: Site, amount: f64) -> bool {
+    pub(crate) fn recharge_shields(&mut self, site: Site, amount: f64) -> bool {
         if !self.supports_static_model_protection(site) || !amount.is_finite() || amount < 0.0 {
             return false;
         }
         self.vitals.recharge_shields(amount);
         true
     }
-    fn explosion_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
+    pub(crate) fn explosion_damage(&mut self, site: Site, target: u32, amount: f64) -> bool {
         if site.entity != self.binding.body
             || !self.binding.roster.as_ref().is_some_and(|roster| {
                 roster
@@ -305,7 +307,7 @@ impl World for EnemyWorld<'_> {
         });
         true
     }
-    fn tracked_targets(
+    pub(crate) fn tracked_targets(
         &mut self,
         site: Site,
         origin: u32,
@@ -316,7 +318,7 @@ impl World for EnemyWorld<'_> {
         self.world_tracked_targets(site, origin, offset, radius, filter)
     }
 
-    fn witch_staff_targets(&self, site: Site, radius: f64) -> Option<Vec<u32>> {
+    pub(crate) fn witch_staff_targets(&self, site: Site, radius: f64) -> Option<Vec<u32>> {
         if site.entity != self.binding.body {
             return None;
         }
@@ -332,7 +334,11 @@ impl World for EnemyWorld<'_> {
                 .collect(),
         )
     }
-    fn set_witch_staff_effect(&mut self, site: Site, effect: Option<(u32, f64)>) -> bool {
+    pub(crate) fn set_witch_staff_effect(
+        &mut self,
+        site: Site,
+        effect: Option<(u32, f64)>,
+    ) -> bool {
         if site.entity != self.binding.body {
             return false;
         }
@@ -340,7 +346,7 @@ impl World for EnemyWorld<'_> {
         true
     }
 
-    fn heal_from_witch_staff(&mut self, site: Site, source: u32, amount: f64) -> bool {
+    pub(crate) fn heal_from_witch_staff(&mut self, site: Site, source: u32, amount: f64) -> bool {
         if site.entity != self.binding.body
             || site.entity == source
             || !is_junkenstein_mode(self.binding.mode)
@@ -353,11 +359,11 @@ impl World for EnemyWorld<'_> {
         }
         true
     }
-    fn combat_targets(&self, site: Site, config: &Json) -> Option<Vec<u32>> {
+    pub(crate) fn combat_targets(&self, site: Site, config: &Json) -> Option<Vec<u32>> {
         self.world_combat_targets(site, config)
     }
 
-    fn static_target(&self, tag: u64) -> Option<u32> {
+    pub(crate) fn static_target(&self, tag: u64) -> Option<u32> {
         if tag == crate::scene_assets::JunkensteinGate::TAG {
             return self.binding.gate.map(|gate| gate.entity);
         }
@@ -366,15 +372,20 @@ impl World for EnemyWorld<'_> {
         };
         Some(entity)
     }
-    fn for_code_transport(&self, _site: Site) -> Option<bool> {
+    pub(crate) fn for_code_transport(&self, _site: Site) -> Option<bool> {
         Some(false)
     }
 
-    fn route_game_message(&mut self, site: Site, message: u64, parameters: &Variables) -> bool {
+    pub(crate) fn route_game_message(
+        &mut self,
+        site: Site,
+        message: u64,
+        parameters: &Variables,
+    ) -> bool {
         self.world_route_game_message(site, message, parameters)
     }
 
-    fn send_message(
+    pub(crate) fn send_message(
         &mut self,
         site: Site,
         target: u32,
@@ -384,7 +395,7 @@ impl World for EnemyWorld<'_> {
         self.world_send_message(site, target, message, parameters)
     }
 
-    fn play_script(&mut self, caller: Site, target: u32, request: PlayScript) -> bool {
+    pub(crate) fn play_script(&mut self, caller: Site, target: u32, request: PlayScript) -> bool {
         if (caller.entity, target) != (self.binding.controller, self.binding.body)
             || !is_junkenstein_mode(self.binding.mode)
             || self.messages.len() >= MAX_INIT_WORK
@@ -397,7 +408,7 @@ impl World for EnemyWorld<'_> {
         });
         true
     }
-    fn ai_behavior_request(
+    pub(crate) fn ai_behavior_request(
         &mut self,
         site: Site,
         record: script_init::AiBehaviorRequest,
@@ -406,12 +417,12 @@ impl World for EnemyWorld<'_> {
         self.world_ai_behavior_request(site, record, active)
     }
 
-    fn entity_hero(&self, site: Site, target: u32) -> Option<u64> {
+    pub(crate) fn entity_hero(&self, site: Site, target: u32) -> Option<u64> {
         (target == self.binding.body
             && [self.binding.body, self.binding.controller].contains(&site.entity))
         .then_some(self.binding.hero)
     }
-    fn entity_definition(&self, site: Site, target: u32) -> Option<u64> {
+    pub(crate) fn entity_definition(&self, site: Site, target: u32) -> Option<u64> {
         if ![self.binding.body, self.binding.controller].contains(&site.entity) {
             return None;
         }
@@ -423,7 +434,7 @@ impl World for EnemyWorld<'_> {
             None
         }
     }
-    fn entity_health(
+    pub(crate) fn entity_health(
         &self,
         site: Site,
         target: u32,
@@ -433,7 +444,7 @@ impl World for EnemyWorld<'_> {
         self.world_entity_health(site, target, kind, maximum)
     }
 
-    fn body_display_name(&self, _site: Site, entity: u32) -> Option<String> {
+    pub(crate) fn body_display_name(&self, _site: Site, entity: u32) -> Option<String> {
         Some(
             self.control_records
                 .witch_staff_sources
@@ -442,10 +453,10 @@ impl World for EnemyWorld<'_> {
                 .clone(),
         )
     }
-    fn outline_context_available(&self, _site: Site) -> Option<bool> {
+    pub(crate) fn outline_context_available(&self, _site: Site) -> Option<bool> {
         Some(false)
     }
-    fn supports_static_model_protection(&self, site: Site) -> bool {
+    pub(crate) fn supports_static_model_protection(&self, site: Site) -> bool {
         site.entity == self.binding.body
             && is_junkenstein_mode(self.binding.mode)
             && self
@@ -454,7 +465,7 @@ impl World for EnemyWorld<'_> {
                 .is_some_and(|body| body.manager.is_some())
     }
 
-    fn set_encounter_model_enabled(&mut self, site: Site, enabled: bool) -> bool {
+    pub(crate) fn set_encounter_model_enabled(&mut self, site: Site, enabled: bool) -> bool {
         const MASK: u64 = (1 << 45) | (1 << 15);
         if !self.supports_static_model_protection(site) {
             return false;
@@ -466,7 +477,7 @@ impl World for EnemyWorld<'_> {
         }
         true
     }
-    fn set_captured_aim_lock(&mut self, site: Site, degrees: Option<[f64; 2]>) -> bool {
+    pub(crate) fn set_captured_aim_lock(&mut self, site: Site, degrees: Option<[f64; 2]>) -> bool {
         if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return false;
         }
@@ -483,7 +494,7 @@ impl World for EnemyWorld<'_> {
         true
     }
 
-    fn set_cinematic_aim_lock(&mut self, site: Site, active: bool) -> bool {
+    pub(crate) fn set_cinematic_aim_lock(&mut self, site: Site, active: bool) -> bool {
         if !self.supports_static_model_protection(site) {
             return false;
         }
@@ -497,7 +508,11 @@ impl World for EnemyWorld<'_> {
         }
         true
     }
-    fn set_same_team_contact_suppressed(&mut self, site: Site, suppressed: bool) -> bool {
+    pub(crate) fn set_same_team_contact_suppressed(
+        &mut self,
+        site: Site,
+        suppressed: bool,
+    ) -> bool {
         if !self.supports_static_model_protection(site) {
             return false;
         }
@@ -512,20 +527,24 @@ impl World for EnemyWorld<'_> {
         }
         true
     }
-    fn set_outgoing_damage_filter(&mut self, site: Site, adjustment: Option<f64>) -> bool {
+    pub(crate) fn set_outgoing_damage_filter(
+        &mut self,
+        site: Site,
+        adjustment: Option<f64>,
+    ) -> bool {
         self.world_set_outgoing_damage_filter(site, adjustment)
     }
 
-    fn voice_context(&mut self, site: Site) -> Option<bool> {
+    pub(crate) fn voice_context(&mut self, site: Site) -> Option<bool> {
         self.supports_static_model_protection(site).then_some(true)
     }
-    fn voice_manager(&mut self, site: Site) -> Option<bool> {
+    pub(crate) fn voice_manager(&mut self, site: Site) -> Option<bool> {
         self.voice_context(site)
     }
-    fn voice_clock(&mut self, site: Site, now_ms: u64) -> Option<f64> {
+    pub(crate) fn voice_clock(&mut self, site: Site, now_ms: u64) -> Option<f64> {
         self.voice_context(site).map(|_| now_ms as f64 / 1000.0)
     }
-    fn voice_stimulus(
+    pub(crate) fn voice_stimulus(
         &mut self,
         site: Site,
         guid: u64,
@@ -539,7 +558,11 @@ impl World for EnemyWorld<'_> {
             mode: kind.mode(),
         }))
     }
-    fn voice_allow(&mut self, site: Site, stimulus: crate::script_voice::Stimulus) -> Option<bool> {
+    pub(crate) fn voice_allow(
+        &mut self,
+        site: Site,
+        stimulus: crate::script_voice::Stimulus,
+    ) -> Option<bool> {
         self.voice_context(site)?;
         let kind = crate::pve_encounter::voice::boss_speech(
             self.binding.hero,
@@ -552,7 +575,11 @@ impl World for EnemyWorld<'_> {
             crate::pve_encounter::voice::body_voice_set(self.binding.hero, self.binding.skin),
         )
     }
-    fn voice_actor_required(&self, _site: Site, stimulus: crate::script_voice::Stimulus) -> bool {
+    pub(crate) fn voice_actor_required(
+        &self,
+        _site: Site,
+        stimulus: crate::script_voice::Stimulus,
+    ) -> bool {
         matches!(
             crate::pve_encounter::voice::boss_speech(
                 self.binding.hero,
@@ -562,7 +589,7 @@ impl World for EnemyWorld<'_> {
             Some(crate::pve_encounter::voice::BossSpeech::Defeat(_))
         )
     }
-    fn voice_submit(
+    pub(crate) fn voice_submit(
         &mut self,
         site: Site,
         stimulus: crate::script_voice::Stimulus,
@@ -572,23 +599,29 @@ impl World for EnemyWorld<'_> {
         self.world_voice_submit(site, stimulus, targets, actor)
     }
 
-    fn voice_duration(&mut self, site: Site, handle: u32, guid: u64, mode: bool) -> Option<f64> {
+    pub(crate) fn voice_duration(
+        &mut self,
+        site: Site,
+        handle: u32,
+        guid: u64,
+        mode: bool,
+    ) -> Option<f64> {
         self.voice_context(site)?;
         crate::pve_encounter::voice::boss_duration(handle, guid, mode)
     }
-    fn voice_part(&mut self, site: Site, _number: u16) -> Option<f64> {
+    pub(crate) fn voice_part(&mut self, site: Site, _number: u16) -> Option<f64> {
         self.voice_context(site).map(|_| 0.0)
     }
 
-    fn boss_intro_cue(&self, node: &crate::script_graph::Node) -> Option<IntroCue> {
+    pub(crate) fn boss_intro_cue(&self, node: &crate::script_graph::Node) -> Option<IntroCue> {
         crate::pve_encounter::voice::intro_cue(node)
     }
 
-    fn play_boss_intro_voice(&mut self, site: Site, cue: IntroCue) -> Option<u64> {
+    pub(crate) fn play_boss_intro_voice(&mut self, site: Site, cue: IntroCue) -> Option<u64> {
         self.world_play_boss_intro_voice(site, cue)
     }
 
-    fn set_ai_control_setting(&mut self, site: Site, scalar: f32, flag: bool) -> bool {
+    pub(crate) fn set_ai_control_setting(&mut self, site: Site, scalar: f32, flag: bool) -> bool {
         if site.entity != self.binding.body || !is_junkenstein_mode(self.binding.mode) {
             return false;
         }
@@ -596,16 +629,16 @@ impl World for EnemyWorld<'_> {
         true
     }
 
-    fn player_stats_service_available(&self, site: Site) -> Option<bool> {
+    pub(crate) fn player_stats_service_available(&self, site: Site) -> Option<bool> {
         // The bound NPC body has no StateScript player stats service.
         (site.entity == self.binding.body && crate::script_expr::valid_entity(site.entity))
             .then_some(false)
     }
 
-    fn local_combat_context_available(&self, _site: Site) -> Option<bool> {
+    pub(crate) fn local_combat_context_available(&self, _site: Site) -> Option<bool> {
         Some(false)
     }
-    fn ai_control_override(
+    pub(crate) fn ai_control_override(
         &mut self,
         site: Site,
         record: script_init::AiControlOverride,
@@ -614,7 +647,7 @@ impl World for EnemyWorld<'_> {
         self.world_ai_control_override(site, record, active)
     }
 
-    fn set_facing_claim(
+    pub(crate) fn set_facing_claim(
         &mut self,
         site: Site,
         record: script_init::AiFacing,
@@ -623,7 +656,7 @@ impl World for EnemyWorld<'_> {
         self.world_set_facing_claim(site, record, active)
     }
 
-    fn ai_facing(
+    pub(crate) fn ai_facing(
         &mut self,
         site: Site,
         record: script_init::AiFacing,
@@ -632,7 +665,7 @@ impl World for EnemyWorld<'_> {
         self.world_ai_facing(site, record, active)
     }
 
-    fn ai_weapon_override(
+    pub(crate) fn ai_weapon_override(
         &mut self,
         site: Site,
         record: AiWeaponOverride,
@@ -641,11 +674,11 @@ impl World for EnemyWorld<'_> {
         self.world_ai_weapon_override(site, record, active)
     }
 
-    fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
+    pub(crate) fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
         self.world_entity_variable(entity, id)
     }
 
-    fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
+    pub(crate) fn queue_health_change(&mut self, site: Site, target: u32, delta: f64) -> bool {
         if site.entity != self.binding.body {
             return false;
         }
@@ -656,7 +689,7 @@ impl World for EnemyWorld<'_> {
         })
     }
 
-    fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
+    pub(crate) fn queue_health_changes(&mut self, site: Site, changes: &[(u32, f64)]) -> bool {
         if site.entity != self.binding.body {
             return false;
         }
@@ -667,11 +700,16 @@ impl World for EnemyWorld<'_> {
         })
     }
 
-    fn room_body_generation(&self, wire: u32) -> Option<u64> {
+    pub(crate) fn room_body_generation(&self, wire: u32) -> Option<u64> {
         self.binding.spatial_frame.as_deref()?.body_generation(wire)
     }
 
-    fn queue_room_message(&mut self, site: Site, target: u32, message: RoomMessage) -> bool {
+    pub(crate) fn queue_room_message(
+        &mut self,
+        site: Site,
+        target: u32,
+        message: RoomMessage,
+    ) -> bool {
         if site.entity != self.binding.body {
             return false;
         }
@@ -682,7 +720,7 @@ impl World for EnemyWorld<'_> {
         })
     }
 
-    fn write_foreign_entity_variable(
+    pub(crate) fn write_foreign_entity_variable(
         &mut self,
         site: Site,
         target: u32,
@@ -699,7 +737,7 @@ impl World for EnemyWorld<'_> {
         })
     }
 
-    fn queue_room_cue(
+    pub(crate) fn queue_room_cue(
         &mut self,
         site: Site,
         targets: &[u32],
@@ -713,29 +751,29 @@ impl World for EnemyWorld<'_> {
             })
     }
 
-    fn spatial_candidates(&self) -> Option<&[crate::script_expr::SpatialCandidate]> {
+    pub(crate) fn spatial_candidates(&self) -> Option<&[crate::script_expr::SpatialCandidate]> {
         Some(self.binding.spatial_frame.as_deref()?.candidates())
     }
 
-    fn room_entities(&self) -> Option<&BTreeMap<u32, RoomEntityFacts>> {
+    pub(crate) fn room_entities(&self) -> Option<&BTreeMap<u32, RoomEntityFacts>> {
         self.binding.spatial_frame.as_deref()?.entity_facts()
     }
 
-    fn room_actor_identity(&self, entity: u32) -> Option<u64> {
+    pub(crate) fn room_actor_identity(&self, entity: u32) -> Option<u64> {
         self.binding
             .spatial_frame
             .as_deref()?
             .actor_identity(entity)
     }
 
-    fn spatial_line_clear(&self, origin: [f64; 3], target: [f64; 3]) -> Option<bool> {
+    pub(crate) fn spatial_line_clear(&self, origin: [f64; 3], target: [f64; 3]) -> Option<bool> {
         self.binding
             .spatial_frame
             .as_deref()?
             .line_clear(origin, target)
     }
 
-    fn spatial_ray_cast(
+    pub(crate) fn spatial_ray_cast(
         &self,
         site: Site,
         vm_frame: u32,
@@ -752,7 +790,7 @@ impl World for EnemyWorld<'_> {
         )
     }
 
-    fn spatial_actor_ray_cast(
+    pub(crate) fn spatial_actor_ray_cast(
         &self,
         site: Site,
         vm_frame: u32,
@@ -771,25 +809,30 @@ impl World for EnemyWorld<'_> {
         )
     }
 
-    fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.known_position(entity)
     }
-    fn forward(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn forward(&self, entity: u32) -> Option<[f64; 3]> {
         self.binding.spawn_anchors.as_ref()?.forward(entity)
     }
-    fn authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.world_authored_position(entity)
     }
 
-    fn authored_forward(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn authored_forward(&self, entity: u32) -> Option<[f64; 3]> {
         self.world_authored_forward(entity)
     }
 
-    fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
+    pub(crate) fn body_bone_point(
+        &mut self,
+        entity: u32,
+        bone: u64,
+        local: [f64; 3],
+    ) -> Option<[f64; 3]> {
         self.world_body_bone_point(entity, bone, local)
     }
 
-    fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
+    pub(crate) fn body_eye_position(&self, entity: u32) -> Option<[f64; 3]> {
         self.binding
             .spatial_frame
             .as_deref()
@@ -802,17 +845,17 @@ impl World for EnemyWorld<'_> {
             })
     }
 
-    fn targets_with_tag(&self, site: Site, tag: u64, excluded: u64) -> Option<Vec<u32>> {
+    pub(crate) fn targets_with_tag(&self, site: Site, tag: u64, excluded: u64) -> Option<Vec<u32>> {
         self.world_targets_with_tag(site, tag, excluded)
     }
 
-    fn tagged_placements(&self, site: Site, tag: u64) -> Option<&[u32]> {
+    pub(crate) fn tagged_placements(&self, site: Site, tag: u64) -> Option<&[u32]> {
         if site.entity != self.binding.controller {
             return None;
         }
         self.binding.spawn_anchors.as_ref()?.targets(tag)
     }
-    fn movement_sample(&self, site: Site) -> Option<MovementSample> {
+    pub(crate) fn movement_sample(&self, site: Site) -> Option<MovementSample> {
         if site.entity != self.binding.body {
             return None;
         }
@@ -823,18 +866,23 @@ impl World for EnemyWorld<'_> {
             pose_frame: pose.frame,
         })
     }
-    fn total_health(&self, site: Site, entity: u32) -> crate::script_expr::HealthQuery {
+    pub(crate) fn total_health(&self, site: Site, entity: u32) -> crate::script_expr::HealthQuery {
         self.world_total_health(site, entity)
     }
 
-    fn body_health(&self, site: Site, kind: Option<PoolKind>, maximum: bool) -> Option<f64> {
+    pub(crate) fn body_health(
+        &self,
+        site: Site,
+        kind: Option<PoolKind>,
+        maximum: bool,
+    ) -> Option<f64> {
         (site.entity == self.binding.body).then(|| match kind {
             None if maximum => self.vitals.maximum(),
             None => self.vitals.total(),
             Some(_) => self.vitals.amount(kind, maximum),
         })
     }
-    fn add_health_pool(
+    pub(crate) fn add_health_pool(
         &mut self,
         site: Site,
         kind: PoolKind,
@@ -845,7 +893,7 @@ impl World for EnemyWorld<'_> {
             .then(|| self.vitals.add_pool(kind, maximum, current))
             .flatten()
     }
-    fn add_temporary_shield(
+    pub(crate) fn add_temporary_shield(
         &mut self,
         site: Site,
         identifier: u64,
@@ -859,26 +907,31 @@ impl World for EnemyWorld<'_> {
             .add_temporary_shield(identifier, amount, stacked)
     }
 
-    fn temporary_shield_current(&self, site: Site, identifier: u64) -> Option<f64> {
+    pub(crate) fn temporary_shield_current(&self, site: Site, identifier: u64) -> Option<f64> {
         (site.entity == self.binding.body).then(|| self.vitals.temporary_shield_current(identifier))
     }
 
-    fn drain_temporary_shield(&mut self, site: Site, identifier: u64, amount: f64) -> Option<f64> {
+    pub(crate) fn drain_temporary_shield(
+        &mut self,
+        site: Site,
+        identifier: u64,
+        amount: f64,
+    ) -> Option<f64> {
         (site.entity == self.binding.body)
             .then(|| self.vitals.drain_temporary_shield(identifier, amount))
     }
 
-    fn health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
+    pub(crate) fn health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
         (site.entity == self.binding.body)
             .then(|| self.vitals.pool_current(pool))
             .flatten()
     }
-    fn remove_health_pool(&mut self, site: Site, pool: u32) -> Option<f64> {
+    pub(crate) fn remove_health_pool(&mut self, site: Site, pool: u32) -> Option<f64> {
         (site.entity == self.binding.body)
             .then(|| self.vitals.remove_pool(pool))
             .flatten()
     }
-    fn add_wave_health(&mut self, site: Site, amount: f64) -> Option<Option<u32>> {
+    pub(crate) fn add_wave_health(&mut self, site: Site, amount: f64) -> Option<Option<u32>> {
         if site.entity != self.binding.body {
             return None;
         }
@@ -887,35 +940,50 @@ impl World for EnemyWorld<'_> {
         }
         self.vitals.add_wave_health(amount).map(Some)
     }
-    fn body_scale(&mut self, site: Site, target: u32, overridden: &Value) -> Option<f64> {
+    pub(crate) fn body_scale(
+        &mut self,
+        site: Site,
+        target: u32,
+        overridden: &Value,
+    ) -> Option<f64> {
         self.world_body_scale(site, target, overridden)
     }
 
-    fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
+    pub(crate) fn has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
         self.world_has_target_tag(site, entity, tag)
     }
 
-    fn set_target_tag_effect(&mut self, site: Site, effect: TargetTagEffect, active: bool) -> bool {
+    pub(crate) fn set_target_tag_effect(
+        &mut self,
+        site: Site,
+        effect: TargetTagEffect,
+        active: bool,
+    ) -> bool {
         site.entity == self.binding.body
             && effect.entity == self.binding.body
             && self.target_tag_effects.apply(effect, active)
     }
-    fn body_on_fire(&mut self, site: Site, entity: u32) -> Option<OnFire> {
+    pub(crate) fn body_on_fire(&mut self, site: Site, entity: u32) -> Option<OnFire> {
         // The scene controller is linked, but has no GMP player stats.
         ((site.entity == self.binding.body || site.entity == self.binding.controller)
             && entity == self.binding.body)
             .then_some(OnFire::NoStats)
     }
 
-    fn entity_component92(&self, site: Site, entity: u32) -> Option<bool> {
+    pub(crate) fn entity_component92(&self, site: Site, entity: u32) -> Option<bool> {
         self.world_entity_component92(site, entity)
     }
 
-    fn related_entity(&mut self, site: Site, relation: EntityRelation, entity: u32) -> Option<u32> {
+    pub(crate) fn related_entity(
+        &mut self,
+        site: Site,
+        relation: EntityRelation,
+        entity: u32,
+    ) -> Option<u32> {
         self.world_related_entity(site, relation, entity)
     }
 
-    fn linked_entity(&mut self, _site: Site, entity: u32, slot: u32) -> Option<u32> {
+    pub(crate) fn linked_entity(&mut self, _site: Site, entity: u32, slot: u32) -> Option<u32> {
         if entity != self.binding.controller {
             return None;
         }
@@ -938,7 +1006,7 @@ impl World for EnemyWorld<'_> {
         }
     }
 
-    fn scene_filter_policy(
+    pub(crate) fn scene_filter_policy(
         &self,
         site: Site,
         filter: &Json,
@@ -946,11 +1014,11 @@ impl World for EnemyWorld<'_> {
         self.world_scene_filter_policy(site, filter)
     }
 
-    fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
+    pub(crate) fn entity_filter_flags(&self, _site: Site, entity: u32) -> Option<u64> {
         self.world_entity_filter_flags(_site, entity)
     }
 
-    fn native_uses_initial(&self, site: Site, config: &Json) -> bool {
+    pub(crate) fn native_uses_initial(&self, site: Site, config: &Json) -> bool {
         if site.entity == self.binding.body
             && crate::pve_encounter::navigation::is_contact_detonator(self.binding.hero)
             && is_junkenstein_mode(self.binding.mode)
@@ -968,14 +1036,20 @@ impl World for EnemyWorld<'_> {
                 .is_some_and(|owner| native_shape(owner, "STU_B5A0CAF0", None))
     }
 
-    fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
+    pub(crate) fn selects_ai_behavior(&mut self, site: Site) -> Option<bool> {
         // The encounter host drives its own behavior requests. These dormant
         // candidates have no selecting service in the reference scene.
         (site.entity == self.binding.controller && is_junkenstein_mode(self.binding.mode))
             .then_some(false)
     }
 
-    fn set_display_name(&mut self, site: Site, entity: u32, name: u64, active: bool) -> bool {
+    pub(crate) fn set_display_name(
+        &mut self,
+        site: Site,
+        entity: u32,
+        name: u64,
+        active: bool,
+    ) -> bool {
         if entity != self.binding.controller || self.entity_component92(site, entity) != Some(true)
         {
             return false;
@@ -988,7 +1062,7 @@ impl World for EnemyWorld<'_> {
         true
     }
 
-    fn native(&mut self, site: Site, config: &Json) -> Option<Value> {
+    pub(crate) fn native(&mut self, site: Site, config: &Json) -> Option<Value> {
         self.world_native(site, config)
     }
 }

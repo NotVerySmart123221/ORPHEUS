@@ -5354,7 +5354,7 @@ fn transfer_owner_syncs_embedded_world_for_pet_and_deployable() {
             instance,
             0,
             &creator_query,
-            &mut super::SceneScriptWorld::deployable(world),
+            &mut super::RoomScriptWorld::deployable(world),
         )
     };
     let eval_pet = |room: &mut RoomSimulation, id: u32| {

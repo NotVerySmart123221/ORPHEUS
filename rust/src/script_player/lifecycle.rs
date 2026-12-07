@@ -91,7 +91,9 @@ impl PlayerBodyRuntime {
 
     fn sync_body_health_logged(&mut self) {
         if self.component.snapshot().is_some() {
-            if let Err(error) = self.component.sync_body_health(&mut self.world) {
+            if let Err(error) = self.component.sync_body_health(
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+            ) {
                 eprintln!("Owner health synchronization failed: {error}");
             }
         }
@@ -177,8 +179,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     }
 
     fn set_entity_variable(&mut self, variable: u32, value: Value) -> Result<(), InitFault> {
-        self.component
-            .set_entity_variable(variable, value, &mut self.world)
+        self.component.set_entity_variable(
+            variable,
+            value,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+        )
     }
 
     fn set_wheel_cosmetics(&mut self, cosmetics: crate::match_scene::WheelCosmetics) {
@@ -211,7 +216,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             // A reliable selection can arrive on its own. Dispatch it at the
             // current VM time once its command frame has been simulated.
             if earliest <= self.frame {
-                self.component.run_now(&mut self.world)?;
+                self.component
+                    .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                        &mut self.world,
+                    ))?;
             }
         }
         Ok(queued)
@@ -243,7 +251,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .component
             .queue_local_instance_message(report.instance, report.into_local_message())?;
         if queued != 0 {
-            self.component.run_now(&mut self.world)?;
+            self.component
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut self.world,
+                ))?;
         }
         Ok(queued)
     }
@@ -278,7 +289,12 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .queue_entity_message_from(message.source.entity, SIGHTING, message.parameters)
             .map_err(unsupported)?;
         self.world.sighting_source = Some(message.source);
-        let result = self.component.run_now(&mut self.world).map_err(unsupported);
+        let result = self
+            .component
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
+            .map_err(unsupported);
         self.world.sighting_source = None;
         result
     }
@@ -292,7 +308,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .queue_entity_message_from(message.source, message.message, message.parameters)
             .map_err(unsupported)?;
         self.component
-            .run_now(&mut self.world)
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
             .map_err(unsupported)?;
         Ok(queued)
     }
@@ -422,7 +440,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn reset_all_cooldowns(&mut self) -> io::Result<usize> {
         self.component
-            .reset_all_cooldowns(&mut self.world)
+            .reset_all_cooldowns(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
             .map_err(unsupported)
     }
 
@@ -441,9 +461,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .snapshot()
                 .is_some_and(|s| s.variables.get(&34841) != Some(&Value::Bool(true)))
         {
-            let _ = self
-                .component
-                .set_entity_variable(34841, Value::Bool(true), &mut self.world);
+            let _ = self.component.set_entity_variable(
+                34841,
+                Value::Bool(true),
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+            );
         }
     }
 
@@ -494,7 +516,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .queue_authored_elimination_feedback(target, true);
         let result = match result {
             Ok(queued) if queued > 0 => {
-                self.component.run_now(&mut self.world)?;
+                self.component
+                    .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                        &mut self.world,
+                    ))?;
                 Ok(queued)
             }
             other => other,
@@ -558,7 +583,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .queue_entity_message_from(source.killer, DAMAGE_TAKEN_MESSAGE, params)
                 .is_ok_and(|queued| queued > 0)
             {
-                let _ = self.component.run_now(&mut self.world);
+                let _ =
+                    self.component
+                        .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                            &mut self.world,
+                        ));
             }
         }
         Self::sync_body_health_logged(self);
@@ -578,7 +607,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             return Ok(());
         }
         self.world.death_source = source;
-        let result = self.component.run_now(&mut self.world);
+        let result =
+            self.component
+                .run_now(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut self.world,
+                ));
         self.world.death_source = None;
         result
     }
@@ -589,7 +622,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     ) -> Result<Option<u16>, String> {
         let mut world = self.world.clone();
         let outcome = op
-            .run(&mut self.component, &mut world)
+            .run(
+                &mut self.component,
+                &mut crate::room_script_world::RoomScriptWorld::player(&mut world),
+            )
             .map_err(|error| error.to_string())?;
         self.world = world;
         Ok(outcome)
@@ -607,7 +643,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     #[cfg(test)]
     fn begin_state(&mut self, instance: u16, raw: u16) -> Result<(), InitFault> {
-        self.component.begin_state(instance, raw, &mut self.world)
+        self.component.begin_state(
+            instance,
+            raw,
+            &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+        )
     }
 
     #[cfg(test)]
@@ -671,7 +711,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             self.report_move(command.frame, mover)
                 .map_err(unsupported)?;
             self.component
-                .advance_command(command, &mut self.world)
+                .advance_command(
+                    command,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                )
                 .map_err(unsupported)?;
         } else {
             let boundary = step == BodyStep::UnposedBoundary;
@@ -679,16 +722,24 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 self.world.throttles = [0; 2];
             }
             self.component
-                .advance_unposed(command.frame, boundary, &mut self.world)
+                .advance_unposed(
+                    command.frame,
+                    boundary,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                )
                 .map_err(unsupported)?;
         }
         self.component
-            .poll_voice(&mut self.world)
+            .poll_voice(&mut crate::room_script_world::RoomScriptWorld::player(
+                &mut self.world,
+            ))
             .map_err(unsupported)?;
         if step != BodyStep::UnposedTimer {
             self.modifiers = self
                 .component
-                .movement_modifiers(&mut self.world)
+                .movement_modifiers(&mut crate::room_script_world::RoomScriptWorld::player(
+                    &mut self.world,
+                ))
                 .map_err(unsupported)?;
         }
         self.frame = command.frame;
@@ -852,8 +903,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 }
             });
             let mut evaluate = |config: &Json| {
-                self.component
-                    .evaluate_shot_config(&shot, config, &mut self.world)
+                self.component.evaluate_shot_config(
+                    &shot,
+                    config,
+                    &mut crate::room_script_world::RoomScriptWorld::player(&mut self.world),
+                )
             };
             let impact_spawn = ImpactSpawn::from_volley(node, &mut evaluate).ok().flatten();
             let mine = impact_spawn.and_then(|spawn| spawn.scripted_handoff(&graphs_ref));

@@ -33,7 +33,7 @@ fn junkenstein_participant_queries_use_live_room_bodies_and_reject_unknown_filte
     let gate_variables = Variables::new();
     let mut result_action = None;
     let mut screens_complete = false;
-    let world = crate::game_combat::SceneScriptWorld::encounter(EncounterWorld {
+    let world = crate::game_combat::RoomScriptWorld::encounter(EncounterWorld {
         graphs: &graphs,
         mode: crate::game_content::JUNKENSTEIN_REVENGE,
         gate: &gate,

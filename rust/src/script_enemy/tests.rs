@@ -1,6 +1,7 @@
-use super::{policy::*, *};
+use super::{weapons::*, *};
 use crate::pve_encounter::navigation::{JUNKRAT, REAPER, ROADHOG, SUMMONER, WITCH};
 use crate::script_control::LEGACY_PROJECTILE_CONTROL;
+use crate::script_init::World;
 
 #[test]
 fn npc_direct_projectile_uses_the_resolved_launch_lift_in_its_sweep() {
@@ -112,7 +113,7 @@ fn authored_pose_queries_read_live_npc_pose_with_static_fallback() {
     let mut behaviors = Default::default();
     let mut control = AiControlRecords::default();
     let empty = Variables::new();
-    let mut world = EnemyWorld {
+    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
         retirement_requested: &mut retirement_requested,
         messages: &mut messages,
         target_tag_effects: &mut tags,
@@ -123,7 +124,7 @@ fn authored_pose_queries_read_live_npc_pose_with_static_fallback() {
         vitals: &mut vitals,
         body_variables: &empty,
         controller_variables: &empty,
-    };
+    });
     assert_eq!(world.authored_position(binding.body), Some(pose.position));
     assert_eq!(world.forward(binding.body), None);
     let axis = std::f64::consts::FRAC_1_SQRT_2;
@@ -179,7 +180,7 @@ fn npc_bound_body_angles_follow_the_live_pose_outside_encounter_mode() {
     for (pose, angles) in poses.iter().zip(expected) {
         binding.pose.yaw = i32::try_from(pose["yaw"].as_i64().unwrap()).unwrap();
         binding.pose.pitch = i32::try_from(pose["pitch"].as_i64().unwrap()).unwrap();
-        let world = EnemyWorld {
+        let world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement_requested,
             messages: &mut messages,
             target_tag_effects: &mut tags,
@@ -190,7 +191,7 @@ fn npc_bound_body_angles_follow_the_live_pose_outside_encounter_mode() {
             vitals: &mut vitals,
             body_variables: &empty,
             controller_variables: &empty,
-        };
+        });
         for (axis, key) in [(BodyAngle::Yaw, "yaw"), (BodyAngle::Pitch, "pitch")] {
             assert_eq!(world.body_angle(0, axis), AngleQuery::Unbound);
             assert_eq!(
@@ -252,7 +253,7 @@ fn shared_captured_aim_lifecycle_contract() {
         node: Some(45),
     };
     control.cinematic_aim.insert(earlier, [8192, 0]);
-    let mut world = EnemyWorld {
+    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
         retirement_requested: &mut retirement_requested,
         messages: &mut messages,
         target_tag_effects: &mut tags,
@@ -263,7 +264,7 @@ fn shared_captured_aim_lifecycle_contract() {
         vitals: &mut vitals,
         body_variables: &empty,
         controller_variables: &empty,
-    };
+    });
     let mut roots = Vec::new();
     for (id, yaw, pitch) in [(1, 30.5, -22.5), (2, 90.0, 90.0)] {
         let mut root = script_init::Root::new(id, 0x224e);
@@ -297,8 +298,14 @@ fn shared_captured_aim_lifecycle_contract() {
         "{:?}",
         snapshot.diagnostics
     );
-    assert_eq!(world.control_records.cinematic_aim[&first], [5552, -4096]);
-    assert_eq!(world.control_records.cinematic_aim[&second], [16384, 16202]);
+    assert_eq!(
+        world.as_enemy_mut().control_records.cinematic_aim[&first],
+        [5552, -4096]
+    );
+    assert_eq!(
+        world.as_enemy_mut().control_records.cinematic_aim[&second],
+        [16384, 16202]
+    );
     assert!(matches!(
         snapshot.instances[&1].states[&0].kind,
         script_init::StateKind::Registered { next: Some((2, 0)) }
@@ -308,7 +315,7 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.advance_frame(1, &mut world).unwrap();
     assert_eq!(
-        world.control_records.cinematic_aim[&first],
+        world.as_enemy_mut().control_records.cinematic_aim[&first],
         [5552, -4096],
         "selector1 retains captured angles"
     );
@@ -316,9 +323,15 @@ fn shared_captured_aim_lifecycle_contract() {
         .queue_message(2, 0x0240000000000002, Variables::new())
         .unwrap();
     component.run_now(&mut world).unwrap();
-    assert!(!world.control_records.cinematic_aim.contains_key(&second));
+    assert!(
+        !world
+            .as_enemy_mut()
+            .control_records
+            .cinematic_aim
+            .contains_key(&second)
+    );
     assert_eq!(
-        world.control_records.cinematic_aim.last(),
+        world.as_enemy_mut().control_records.cinematic_aim.last(),
         Some((&first, &[5552, -4096]))
     );
     assert!(matches!(
@@ -330,20 +343,23 @@ fn shared_captured_aim_lifecycle_contract() {
         .unwrap();
     component.run_now(&mut world).unwrap();
     assert_eq!(
-        world.control_records.cinematic_aim.last(),
+        world.as_enemy_mut().control_records.cinematic_aim.last(),
         Some((&earlier, &[8192, 0]))
     );
     component
         .queue_message(1, 0x0240000000000003, Variables::new())
         .unwrap();
     component.run_now(&mut world).unwrap();
-    assert_eq!(world.control_records.cinematic_aim[&first], [-16384, -4096]);
+    assert_eq!(
+        world.as_enemy_mut().control_records.cinematic_aim[&first],
+        [-16384, -4096]
+    );
     assert!(!world.set_captured_aim_lock(first, Some([f64::NAN, 0.0])));
     component
         .queue_message(1, 0x0240000000000002, Variables::new())
         .unwrap();
     component.run_now(&mut world).unwrap();
-    assert_eq!(world.control_records.cinematic_aim.len(), 1);
+    assert_eq!(world.as_enemy_mut().control_records.cinematic_aim.len(), 1);
 }
 
 #[test]
@@ -406,7 +422,7 @@ fn shared_flashbang_velocity_action_contract() {
         let mut behaviors = Default::default();
         let mut control = AiControlRecords::default();
         let empty = Variables::new();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement_requested,
             messages: &mut messages,
             target_tag_effects: &mut tags,
@@ -417,7 +433,7 @@ fn shared_flashbang_velocity_action_contract() {
             vitals: &mut vitals,
             body_variables: &empty,
             controller_variables: &empty,
-        };
+        });
         let site = Site {
             entity: binding.body,
             instance: 1,
@@ -449,7 +465,7 @@ fn shared_flashbang_velocity_action_contract() {
             accepted.then_some(&Value::Bool(true))
         );
         assert_eq!(
-            world.control_records.velocity_changes,
+            world.as_enemy_mut().control_records.velocity_changes,
             if accepted {
                 vec![(
                     active_frame,
@@ -479,15 +495,27 @@ fn shared_flashbang_velocity_action_contract() {
                 assert!(!world.cap_horizontal_velocity(site, source_frame, invalid));
             }
             assert!(!world.edit_velocity(site, source_frame, Value::Float(high), true));
-            world.control_records.velocity_changes.resize(
-                MAX_INIT_WORK,
-                (active_frame, VelocityChange::HorizontalCap(high)),
-            );
+            world
+                .as_enemy_mut()
+                .control_records
+                .velocity_changes
+                .resize(
+                    MAX_INIT_WORK,
+                    (active_frame, VelocityChange::HorizontalCap(high)),
+                );
             assert!(!world.cap_horizontal_velocity(site, source_frame, high));
-            assert_eq!(world.control_records.velocity_changes.len(), MAX_INIT_WORK);
-            world.control_records.velocity_changes.clear();
+            assert_eq!(
+                world.as_enemy_mut().control_records.velocity_changes.len(),
+                MAX_INIT_WORK
+            );
+            world
+                .as_enemy_mut()
+                .control_records
+                .velocity_changes
+                .clear();
             assert!(
                 world
+                    .as_enemy_mut()
                     .vitals
                     .damage(
                         f64::MAX,
@@ -500,7 +528,13 @@ fn shared_flashbang_velocity_action_contract() {
                     .killed
             );
             assert!(!world.cap_horizontal_velocity(site, source_frame, high));
-            assert!(world.control_records.velocity_changes.is_empty());
+            assert!(
+                world
+                    .as_enemy_mut()
+                    .control_records
+                    .velocity_changes
+                    .is_empty()
+            );
         }
     }
 }
@@ -552,7 +586,7 @@ fn shared_flashbang_targeted_message_contract() {
         ..Default::default()
     };
     let empty = Variables::new();
-    let mut world = EnemyWorld {
+    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
         retirement_requested: &mut retirement_requested,
         messages: &mut messages,
         target_tag_effects: &mut tags,
@@ -563,7 +597,7 @@ fn shared_flashbang_targeted_message_contract() {
         vitals: &mut vitals,
         body_variables: &empty,
         controller_variables: &empty,
-    };
+    });
     let mut root = script_init::Root::new(1, 0x224e);
     root.variables
         .extend([(28714, Value::Entity(target)), (1903, amount.clone())]);
@@ -604,22 +638,35 @@ fn shared_flashbang_targeted_message_contract() {
             &invalid_params
         ));
     }
-    world.control_records.defender_messages.resize(
-        MAX_INIT_WORK,
-        DefenderMessage::flashbang(site, target, &params).unwrap(),
-    );
+    world
+        .as_enemy_mut()
+        .control_records
+        .defender_messages
+        .resize(
+            MAX_INIT_WORK,
+            DefenderMessage::flashbang(site, target, &params).unwrap(),
+        );
     assert!(!world.send_message(
         site,
         target,
         crate::pve_encounter::messages::FLASHBANG_HIT,
         &params
     ));
-    world.control_records.defender_messages.truncate(1);
-    let request = world.control_records.defender_messages.pop().unwrap();
+    world
+        .as_enemy_mut()
+        .control_records
+        .defender_messages
+        .truncate(1);
+    let request = world
+        .as_enemy_mut()
+        .control_records
+        .defender_messages
+        .pop()
+        .unwrap();
     assert_eq!(request.source, source);
     assert_eq!(request.target, Some(target));
     assert_eq!(request.parameters, params);
-    assert!(world.messages.is_empty());
+    assert!(world.as_enemy_mut().messages.is_empty());
     for body in [target, other] {
         let mut receiver = Component::start(
             Arc::clone(&graphs),
@@ -707,7 +754,7 @@ fn shared_self_damage_clock_contract() {
         let mut controls = AiControlRecords::default();
         let mut tags = TargetTagEffects::default();
         let empty = Variables::new();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement,
             messages: &mut messages,
             behavior_records: &mut behaviors,
@@ -718,7 +765,7 @@ fn shared_self_damage_clock_contract() {
             vitals: &mut vitals,
             body_variables: &empty,
             controller_variables: &empty,
-        };
+        });
         let site = Site {
             entity: binding.body,
             instance: 1,
@@ -732,11 +779,11 @@ fn shared_self_damage_clock_contract() {
             },
             10_000.0
         ));
-        assert!(world.vitals.death().is_none());
+        assert!(world.as_enemy_mut().vitals.death().is_none());
         assert!(world.self_damage(site, contract["damage"].as_f64().unwrap()));
-        assert_eq!(world.vitals.total(), 0.0);
+        assert_eq!(world.as_enemy_mut().vitals.total(), 0.0);
         assert_eq!(
-            world.vitals.death(),
+            world.as_enemy_mut().vitals.death(),
             Some(crate::vitals::Death {
                 time,
                 frame,
@@ -750,7 +797,7 @@ fn shared_self_damage_clock_contract() {
             assert_eq!(
                 crate::pve_encounter::host::common_corpse_due(
                     0x02e0_0000_0000_0175,
-                    world.vitals.death().map(|death| death.frame),
+                    world.as_enemy_mut().vitals.death().map(|death| death.frame),
                     frame + contract[key].as_u64().unwrap() as u32,
                 ),
                 expected,
@@ -838,7 +885,7 @@ fn local_health_events_capture_ai_self_damage_only_when_enabled() {
                 .unwrap();
         }
         let empty = Variables::new();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut scripts.retirement_requested,
             messages: &mut scripts.messages,
             behavior_records: &mut scripts.behavior_records,
@@ -849,7 +896,7 @@ fn local_health_events_capture_ai_self_damage_only_when_enabled() {
             vitals: &mut vitals,
             body_variables: &empty,
             controller_variables: &empty,
-        };
+        });
         for ((attempt, accepted), remaining) in attempts.iter().zip(accepted).zip(remaining) {
             let site = Site {
                 entity: u32::try_from(attempt["actor"].as_u64().unwrap()).unwrap(),
@@ -864,7 +911,7 @@ fn local_health_events_capture_ai_self_damage_only_when_enabled() {
                 "{attempt}"
             );
             assert_eq!(
-                world.vitals.total(),
+                world.as_enemy_mut().vitals.total(),
                 remaining.as_f64().unwrap(),
                 "{attempt}"
             );
@@ -1370,7 +1417,7 @@ fn authored_boss_intro_end_releases_the_paired_controller_facing() {
     let (body, controller) = {
         let empty = Variables::new();
         let mut retirement_requested = false;
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement_requested,
             messages: &mut messages,
             behavior_records: &mut behavior_records,
@@ -1381,7 +1428,7 @@ fn authored_boss_intro_end_releases_the_paired_controller_facing() {
             vitals: &mut vitals,
             body_variables: &empty,
             controller_variables: &empty,
-        };
+        });
         let mut intro = Root::listener(1, 0x0ce0, Some(3));
         intro
             .variables
@@ -1533,7 +1580,7 @@ fn authored_flashbang_wrapper_sets_the_loaded_hit_effect_schema() {
             roots.push(script_init::Root::listener(100, 0x01c9, Some(20)));
         }
         vitals = Vitals::empty();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement_requested,
             messages: &mut messages,
             target_tag_effects: &mut tags,
@@ -1544,7 +1591,7 @@ fn authored_flashbang_wrapper_sets_the_loaded_hit_effect_schema() {
             vitals: &mut vitals,
             body_variables: &initial,
             controller_variables: &empty,
-        };
+        });
         let mut component = Component::start_with_public_schema(
             Arc::clone(&graphs),
             binding.body,
@@ -1948,7 +1995,7 @@ fn shared_retired_entity_contract() {
     };
     use serde_json::json;
     struct Host<'a, 'b> {
-        world: &'a mut EnemyWorld<'b>,
+        world: &'a mut crate::room_script_world::RoomScriptWorld<'b>,
         target: u32,
     }
     impl Context for Host<'_, '_> {
@@ -1965,7 +2012,7 @@ fn shared_retired_entity_contract() {
         fn entity_team(&mut self, entity: u32) -> Option<i8> {
             self.world.entity_team(
                 Site {
-                    entity: self.world.binding.body,
+                    entity: self.world.as_enemy().binding.body,
                     instance: 1,
                     graph: 0x7000,
                     node: Some(0),
@@ -2048,7 +2095,7 @@ fn shared_retired_entity_contract() {
         let mut target_tag_effects = TargetTagEffects::default();
         let mut vitals = definition.pools.vitals();
         let empty = Variables::new();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement_requested,
             binding: &binding,
             graphs: &graphs,
@@ -2059,7 +2106,7 @@ fn shared_retired_entity_contract() {
             control_records: &mut controls,
             messages: &mut messages,
             target_tag_effects: &mut target_tag_effects,
-        };
+        });
         let mut host = Host {
             world: &mut world,
             target,
@@ -2113,7 +2160,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
     let mut target_tag_effects = TargetTagEffects::default();
     let mut vitals = definition.pools.vitals();
     let empty = Variables::new();
-    let mut world = EnemyWorld {
+    let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
         retirement_requested: &mut retirement_requested,
         binding: &binding,
         graphs: &graphs,
@@ -2124,7 +2171,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         control_records: &mut controls,
         messages: &mut messages,
         target_tag_effects: &mut target_tag_effects,
-    };
+    });
     let site = |node| Site {
         entity: binding.controller,
         instance: 1,
@@ -2152,6 +2199,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
     }
     assert_eq!(
         world
+            .as_enemy()
             .behavior_records
             .keys()
             .map(|key| key.2)
@@ -2163,6 +2211,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
     world.ai_behavior_request(site(1), updated, true);
     assert_eq!(
         world
+            .as_enemy()
             .behavior_records
             .keys()
             .map(|key| key.2)
@@ -2170,12 +2219,13 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         [4, 2, 3, 1]
     );
     assert_eq!(
-        world.behavior_records[&(binding.controller, 1, 1)].inputs[0],
+        world.as_enemy_mut().behavior_records[&(binding.controller, 1, 1)].inputs[0],
         3.0
     );
     world.ai_behavior_request(site(2), record(10.0, false), false);
     assert_eq!(
         world
+            .as_enemy()
             .behavior_records
             .keys()
             .map(|key| key.2)
@@ -2216,8 +2266,9 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
             Some(true)
         );
     }
-    let ordered = |world: &EnemyWorld<'_>| {
+    let ordered = |world: &crate::room_script_world::RoomScriptWorld<'_>| {
         world
+            .as_enemy()
             .control_records
             .weapons
             .keys()
@@ -2225,7 +2276,10 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
             .collect::<Vec<_>>()
     };
     assert_eq!(ordered(&world), [4, 2, 3, 1]);
-    assert_eq!(world.control_records.weapons[&site(1)], weapon);
+    assert_eq!(
+        world.as_enemy_mut().control_records.weapons[&site(1)],
+        weapon
+    );
     assert_eq!(
         world.ai_weapon_override(site(5), AiWeaponOverride { slot: 1, ..weapon }, true),
         Some(false)
@@ -2310,17 +2364,17 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         assert_eq!(world.health_pool_current(invalid, 3), None);
         assert_eq!(world.remove_health_pool(invalid, 3), None);
     }
-    assert_eq!(world.vitals.total(), 275.0);
+    assert_eq!(world.as_enemy_mut().vitals.total(), 275.0);
     let wave_site = Site {
         entity: binding.body,
         graph: 0x0cbc,
         ..source
     };
     let bonus = world.add_wave_health(wave_site, 750.0).unwrap().unwrap();
-    assert_eq!(world.vitals.total(), 1025.0);
+    assert_eq!(world.as_enemy_mut().vitals.total(), 1025.0);
     assert_eq!(world.add_wave_health(wave_site, 750.0), None);
     assert_eq!(world.remove_health_pool(wave_site, bonus), Some(750.0));
-    assert_eq!(world.vitals.total(), 275.0);
+    assert_eq!(world.as_enemy_mut().vitals.total(), 275.0);
     assert_eq!(world.entity_hero(source, binding.body), Some(binding.hero));
     assert_eq!(world.entity_hero(source, binding.controller), None);
     assert_eq!(
@@ -2363,7 +2417,7 @@ fn enemy_registries_validate_owners_and_preserve_priority_order() {
         world.entity_filter_flags(source, binding.body),
         Some(0x1000001)
     );
-    world.vitals.damage(
+    world.as_enemy_mut().vitals.damage(
         1000.0,
         crate::vitals::Death {
             time: 0.0,

@@ -217,18 +217,14 @@ pub(crate) struct GateWorld<'a> {
 }
 
 impl GateWorld<'_> {
-    pub(in crate::game_combat) fn native(
-        &self,
-        _site: Site,
-        config: &serde_json::Value,
-    ) -> Option<Value> {
+    pub(crate) fn native(&self, _site: Site, config: &serde_json::Value) -> Option<Value> {
         crate::entity_script_host::EntityScriptHost::resolve_mode_entity_native(
             config,
             GAME_MODE_ENTITY,
         )
     }
 
-    pub(in crate::game_combat) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
+    pub(crate) fn entity_variable(&self, entity: u32, id: u32) -> Option<Value> {
         crate::entity_script_host::EntityScriptHost::resolve_mode_entity_variable(
             entity,
             GAME_MODE_ENTITY,
@@ -237,7 +233,7 @@ impl GateWorld<'_> {
         )
     }
 
-    pub(in crate::game_combat) fn send_message(
+    pub(crate) fn send_message(
         &mut self,
         _site: Site,
         target: u32,
@@ -255,12 +251,7 @@ impl GateWorld<'_> {
         true
     }
 
-    pub(in crate::game_combat) fn assign_team(
-        &mut self,
-        site: Site,
-        entity: u32,
-        team: i8,
-    ) -> bool {
+    pub(crate) fn assign_team(&mut self, site: Site, entity: u32, team: i8) -> bool {
         if site.entity != self.entity || entity != self.entity {
             return false;
         }
@@ -268,14 +259,11 @@ impl GateWorld<'_> {
         true
     }
 
-    pub(in crate::game_combat) fn gate_voice_cue(
-        &self,
-        node: &crate::script_graph::Node,
-    ) -> Option<u64> {
+    pub(crate) fn gate_voice_cue(&self, node: &crate::script_graph::Node) -> Option<u64> {
         crate::pve_encounter::voice::gate_cue(node)
     }
 
-    pub(in crate::game_combat) fn play_gate_voice(
+    pub(crate) fn play_gate_voice(
         &mut self,
         site: Site,
         stimulus: u64,

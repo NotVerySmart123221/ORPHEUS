@@ -1,6 +1,9 @@
 use crate::script_control::LEGACY_PROJECTILE_CONTROL;
 
-use super::*;
+use super::{
+    weapons::{ShotConfigError, damage_tags},
+    *,
+};
 
 impl EnemyScripts {
     pub(crate) fn apply_legacy_projectile_control(
@@ -113,7 +116,7 @@ impl EnemyScripts {
         frame: u32,
     ) -> Result<(), String> {
         let empty = Variables::new();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut self.retirement_requested,
             messages: &mut self.messages,
             target_tag_effects: &mut self.target_tag_effects,
@@ -128,7 +131,7 @@ impl EnemyScripts {
                 .snapshot()
                 .ok_or("enemy controller halted")?
                 .variables,
-        };
+        });
         let modifiers = self
             .body
             .movement_modifiers(&mut world)
@@ -150,7 +153,7 @@ impl EnemyScripts {
                 .snapshot()
                 .ok_or("controller teardown halted")?
                 .variables;
-            let mut world = EnemyWorld {
+            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
                 retirement_requested: &mut self.retirement_requested,
                 messages: &mut self.messages,
                 target_tag_effects: &mut self.target_tag_effects,
@@ -161,7 +164,7 @@ impl EnemyScripts {
                 vitals: &mut *vitals,
                 body_variables: &empty,
                 controller_variables: other,
-            };
+            });
             self.body
                 .teardown(&mut world)
                 .map_err(|error| error.to_string())?;
@@ -171,7 +174,7 @@ impl EnemyScripts {
             .snapshot()
             .ok_or("body teardown halted")?
             .variables;
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut self.retirement_requested,
             messages: &mut self.messages,
             target_tag_effects: &mut self.target_tag_effects,
@@ -182,7 +185,7 @@ impl EnemyScripts {
             vitals: &mut *vitals,
             body_variables: other,
             controller_variables: &empty,
-        };
+        });
         self.controller
             .teardown(&mut world)
             .map_err(|error| error.to_string())?;
@@ -359,10 +362,12 @@ impl EnemyScripts {
         self.with_body_world(graphs, binding, vitals, |body, world| {
             if let Some((source, instance)) = detach {
                 body.detach_witch_staff(instance, world)?;
-                world
-                    .control_records
-                    .witch_staff_sources
-                    .shift_remove(&source);
+                if let crate::room_script_world::RoomScriptWorld::Enemy(enemy) = world {
+                    enemy
+                        .control_records
+                        .witch_staff_sources
+                        .shift_remove(&source);
+                }
             }
             attach
                 .map(|(source, amount)| body.attach_witch_staff(source, amount, world))
@@ -394,9 +399,13 @@ impl EnemyScripts {
         graphs: &GraphStore,
         binding: &EnemyBinding,
         vitals: &mut Vitals,
-        run: impl FnOnce(&mut Component, &mut EnemyWorld<'_>) -> Result<T, InitFault>,
+        run: impl FnOnce(
+            &mut Component,
+            &mut crate::room_script_world::RoomScriptWorld<'_>,
+        ) -> Result<T, InitFault>,
     ) -> Result<T, String> {
-        let mut world = EnemyWorld {
+        let empty = Variables::new();
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut self.retirement_requested,
             messages: &mut self.messages,
             target_tag_effects: &mut self.target_tag_effects,
@@ -405,13 +414,13 @@ impl EnemyScripts {
             binding,
             graphs,
             vitals,
-            body_variables: &Variables::new(),
+            body_variables: &empty,
             controller_variables: &self
                 .controller
                 .snapshot()
                 .ok_or("enemy controller halted")?
                 .variables,
-        };
+        });
         let instance = run(&mut self.body, &mut world).map_err(|error| error.to_string())?;
         let body = self.body.snapshot().ok_or("enemy body halted")?;
         if !body.initialization_complete() {
@@ -640,7 +649,7 @@ impl EnemyScripts {
             return weapons;
         };
         let empty = Variables::new();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut self.retirement_requested,
             messages: &mut self.messages,
             target_tag_effects: &mut self.target_tag_effects,
@@ -651,7 +660,7 @@ impl EnemyScripts {
             vitals,
             body_variables: &empty,
             controller_variables: &controller.variables,
-        };
+        });
         let [x, y, z] = binding.pose.position;
         let origin = [
             x,
@@ -1084,7 +1093,7 @@ impl EnemyScripts {
         let blocked = self.control_records.control_blocked;
         let empty = Variables::new();
         {
-            let mut world = EnemyWorld {
+            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
                 retirement_requested: &mut self.retirement_requested,
                 messages: &mut self.messages,
                 target_tag_effects: &mut self.target_tag_effects,
@@ -1099,7 +1108,7 @@ impl EnemyScripts {
                     .snapshot()
                     .ok_or("enemy controller halted")?
                     .variables,
-            };
+            });
             self.body
                 .set_control_blocked(blocked, &mut world)
                 .map_err(|error| error.to_string())?;
@@ -1119,7 +1128,7 @@ impl EnemyScripts {
         // Health services may have killed this body during its own update.
         self.body.set_owner_dead(vitals.death().is_some());
         let body = self.body.snapshot().ok_or("enemy body halted")?;
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut self.retirement_requested,
             messages: &mut self.messages,
             target_tag_effects: &mut self.target_tag_effects,
@@ -1130,7 +1139,7 @@ impl EnemyScripts {
             vitals: &mut *vitals,
             body_variables: &body.variables,
             controller_variables: &empty,
-        };
+        });
         self.controller
             .advance_frame(frame, &mut world)
             .map_err(|error| error.to_string())?;
@@ -1167,7 +1176,7 @@ impl EnemyScripts {
                 continue;
             }
             let other = &other.snapshot().ok_or("enemy voice peer halted")?.variables;
-            let mut world = EnemyWorld {
+            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
                 retirement_requested: &mut self.retirement_requested,
                 messages: &mut self.messages,
                 target_tag_effects: &mut self.target_tag_effects,
@@ -1178,7 +1187,7 @@ impl EnemyScripts {
                 vitals: &mut *vitals,
                 body_variables: if body_phase { &empty } else { other },
                 controller_variables: if body_phase { other } else { &empty },
-            };
+            });
             receiver
                 .poll_voice(&mut world)
                 .map_err(|error| error.to_string())?;
@@ -1232,7 +1241,7 @@ impl EnemyScripts {
                 .snapshot()
                 .ok_or("enemy message peer halted")?
                 .variables;
-            let mut world = EnemyWorld {
+            let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
                 retirement_requested: &mut self.retirement_requested,
                 messages: &mut self.messages,
                 target_tag_effects: &mut self.target_tag_effects,
@@ -1251,7 +1260,7 @@ impl EnemyScripts {
                 } else {
                     other
                 },
-            };
+            });
             match message.input {
                 PairInput::Message {
                     sender,
@@ -1371,7 +1380,7 @@ impl EnemyScripts {
         let mut messages = VecDeque::new();
         let mut retirement_requested = false;
         let mut target_tag_effects = TargetTagEffects::default();
-        let mut world = EnemyWorld {
+        let mut world = crate::room_script_world::RoomScriptWorld::enemy(EnemyWorld {
             retirement_requested: &mut retirement_requested,
             messages: &mut messages,
             target_tag_effects: &mut target_tag_effects,
@@ -1382,7 +1391,7 @@ impl EnemyScripts {
             vitals,
             body_variables: &initial,
             controller_variables: &empty,
-        };
+        });
         let body = Component::start_with_public_schema(
             Arc::clone(&graphs),
             binding.body,
@@ -1397,7 +1406,9 @@ impl EnemyScripts {
         if !snapshot.initialization_complete() {
             return Err(format!("enemy body startup: {:?}", snapshot.diagnostics));
         }
-        world.body_variables = &snapshot.variables;
+        if let crate::room_script_world::RoomScriptWorld::Enemy(enemy) = &mut world {
+            enemy.body_variables = &snapshot.variables;
+        }
         let controller = Component::start_with_public_schema(
             Arc::clone(&graphs),
             binding.controller,
@@ -1438,176 +1449,4 @@ impl EnemyScripts {
         scripts.refresh_movement_modifiers(&graphs, binding, vitals, frame)?;
         Ok(scripts)
     }
-}
-
-type ShotConfigError = crate::script_expr::EvalError;
-
-fn damage_tags<'a>(
-    direct: &'a Json,
-    evaluate: &'a mut impl FnMut(&Json) -> Result<Value, ShotConfigError>,
-) -> impl Iterator<Item = u64> + 'a {
-    direct["m_modifyHealth"]["m_148F3152"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| match evaluate(&entry["m_EE3055BD"]).ok()? {
-            Value::Asset(tag) => Some(tag),
-            _ => None,
-        })
-}
-
-pub(crate) fn projectile_pattern(
-    fields: &Json,
-    forward: [f64; 3],
-    shot: &script_init::ShotEvent,
-    position: u16,
-    evaluate: &mut impl FnMut(&Json) -> Result<Value, ShotConfigError>,
-) -> Option<ProjectilePattern> {
-    let ballistics = ProjectileBallistics::from_fields(fields, &mut *evaluate).ok()??;
-    let launch = &fields["m_5EC1EB38"];
-    let directions = match launch["$"].as_str()? {
-        "STU_613BDDB0" => crate::weapon_spread::authored_ring_directions(
-            fields, forward, shot, position, evaluate,
-        )?,
-        "STU_239B571E" => vec![crate::projectile_flight::direct_projectile_direction(
-            launch,
-            forward,
-            &mut *evaluate,
-        )?],
-        _ => return None,
-    };
-    Some(ProjectilePattern {
-        ballistics,
-        gravity: authored_gravity(fields, &mut *evaluate).ok()?,
-        directions,
-        damage_tags: damage_tags(&fields["m_6396149F"], evaluate).collect(),
-    })
-}
-
-impl EnemyScripts {
-    pub(crate) fn take_defender_messages(&mut self) -> Vec<DefenderMessage> {
-        std::mem::take(&mut self.control_records.defender_messages)
-    }
-
-    pub(crate) fn take_voice_requests(&mut self) -> Vec<VoiceRequest> {
-        std::mem::take(&mut self.control_records.voice_requests)
-    }
-
-    pub(crate) fn take_boss_intro_starts(&mut self) -> Vec<Variables> {
-        std::mem::take(&mut self.control_records.boss_intro_starts)
-    }
-
-    pub(crate) fn target_tags(
-        &self,
-        graphs: &GraphStore,
-        binding: &EnemyBinding,
-    ) -> script_init::TargetTagSnapshot {
-        self.target_tag_effects.snapshot(
-            graphs
-                .enemy_body(binding.pair.body)
-                .and_then(|body| body.target_tags.as_ref()),
-        )
-    }
-
-    pub(crate) fn body_has_target_tag(
-        &self,
-        graphs: &GraphStore,
-        binding: &EnemyBinding,
-        tag: u64,
-    ) -> Option<bool> {
-        body_has_target_tag(graphs, binding, &self.target_tag_effects, tag)
-    }
-
-    pub(crate) fn set_defenders(&mut self, defenders: Arc<[u32]>) {
-        self.control_records.defenders = defenders;
-    }
-
-    pub(crate) fn take_sightings(&mut self) -> Vec<DefenderSighting> {
-        std::mem::take(&mut self.control_records.sightings)
-    }
-}
-
-pub(super) fn body_has_target_tag(
-    graphs: &GraphStore,
-    binding: &EnemyBinding,
-    effects: &TargetTagEffects,
-    tag: u64,
-) -> Option<bool> {
-    effects.presence(tag).or_else(|| {
-        let tags = graphs.enemy_body(binding.pair.body)?.target_tags.as_ref()?;
-        Some(tags.contains(&tag))
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn fixture(
-    fail_controller: bool,
-) -> (
-    Arc<GraphStore>,
-    Arc<crate::script_codecs::CodecTable>,
-    NpcDefinition,
-    script_init::EntityCreation,
-) {
-    fixture_with_graphs(fail_controller, &[])
-}
-
-#[cfg(test)]
-pub(super) fn fixture_with_graphs(
-    fail_controller: bool,
-    extra: &[Json],
-) -> (
-    Arc<GraphStore>,
-    Arc<crate::script_codecs::CodecTable>,
-    NpcDefinition,
-    script_init::EntityCreation,
-) {
-    use serde_json::json;
-    let graph = |index, fail| {
-        json!({"index":index,"items":if fail {2}else{0},
-        "nodes":if fail {json!([{"pos":0,"class":"STUStatescriptEntry","uid":0,"rid":0,"remote":-1,
-            "state":null,"client_only":false,"server_only":false,"fields":{"m_outPlug":{"$":"Plug","links":[[1,"m_inPlug"]],"m_FF3DAF1E":[]}}},
-            {"pos":1,"class":"UnsupportedFixtureAction","uid":1,"rid":1,"remote":-1,
-            "state":null,"client_only":false,"server_only":false,"fields":{"m_ADEB6E05":true}}
-            ])}else{json!([])},
-        "states":[],"entries":if fail {json!([0])}else{json!([])},"remote":[],"sync_vars":[],"containers":{},
-        "unknown_nodes":[],"fields":{},"header":{"m_nodesBitCount":4,"m_statesBitCount":4,
-        "m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4}})
-    };
-    let body = json!({"hero":"0x02E0000000000175","name":"Fixture","manager":null,"weapons":[],
-        "graphs":[{"graph":42,"m_1EB5A024":null,"m_75408640":0}],"target_tags":[]});
-    let control = json!({"hero":null,"name":"Fixture control","manager":null,"weapons":[],
-        "ai_weapon_identifiers":{"0":[0x0d80_0000_0000_023au64]},
-        "graphs":[{"graph":43,"m_1EB5A024":null,"m_75408640":0}],"target_tags":[]});
-    let mut data = json!({"version":1,"graphs":[graph(42,false),graph(43,fail_controller)],"bodies":{},"entities":{},"missing":[],
-        "junkenstein":{"pairs":{"0x02E0000000000175":{"body":"0x04000000000016BE","controller":"0x04000000000016BF"}},
-        "entities":{"0x04000000000016BE":body,"0x04000000000016BF":control}}});
-    data["graphs"]
-        .as_array_mut()
-        .unwrap()
-        .extend_from_slice(extra);
-    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&data).unwrap()).unwrap());
-    let codecs =
-        Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap());
-    let definition = NpcDefinition {
-        hero: 0x02e0_0000_0000_0175,
-        body: 0x0400_0000_0000_16be,
-        name: "Fixture".into(),
-        pools: crate::game_pools::HealthPools {
-            health: 200.0,
-            armour: 50.0,
-            shields: 25.0,
-        },
-    };
-    let request = script_init::EntityCreation {
-        position: [1.0, 2.0, 3.0],
-        kind: script_init::CreationKind::Hero {
-            hero: definition.hero,
-            team: 1,
-            yaw: 90.0,
-            flags: [Value::Bool(false), Value::Bool(false)],
-            controller: None,
-            skin: Some(0x0b20_0000_0000_0010),
-        },
-    };
-    (graphs, codecs, definition, request)
 }

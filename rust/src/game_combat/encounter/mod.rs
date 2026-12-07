@@ -394,7 +394,7 @@ impl RoomSimulation {
         };
         let mut runtime = original_runtime.clone();
         let result = {
-            let mut world = super::SceneScriptWorld::gate(GateWorld {
+            let mut world = super::RoomScriptWorld::gate(GateWorld {
                 graphs: &runtime.graphs,
                 mode: runtime.mode,
                 entity: handle.wire,
@@ -1045,7 +1045,7 @@ impl RoomSimulation {
                 .snapshot()
                 .ok_or(InitFault::Halted)?
                 .variables;
-            let mut gate_world = super::SceneScriptWorld::gate(GateWorld {
+            let mut gate_world = super::RoomScriptWorld::gate(GateWorld {
                 graphs: &gate_runtime.graphs,
                 mode: gate_runtime.mode,
                 entity: gate.entity,
@@ -1113,7 +1113,7 @@ impl RoomSimulation {
                 .clone(),
         );
         let was_ended = encounter.result_action.is_some();
-        let mut world = super::SceneScriptWorld::encounter(EncounterWorld {
+        let mut world = super::RoomScriptWorld::encounter(EncounterWorld {
             graphs: &encounter.graphs,
             mode: encounter.mode,
             gate,
@@ -1218,7 +1218,7 @@ impl RoomSimulation {
             )
         };
         let result = {
-            let mut world = super::SceneScriptWorld::gate(GateWorld {
+            let mut world = super::RoomScriptWorld::gate(GateWorld {
                 graphs: &runtime.graphs,
                 mode: runtime.mode,
                 entity: handle.wire,

@@ -486,7 +486,7 @@ impl SceneAssets {
             Variables::new(),
             vec![Root::new(1, gate.graph)],
             0,
-            &mut crate::game_combat::SceneScriptWorld::gate(GateWorld {
+            &mut crate::game_combat::RoomScriptWorld::gate(GateWorld {
                 graphs: &self.graphs,
                 mode: card.mode,
                 entity: gate.entity,
@@ -510,7 +510,7 @@ impl SceneAssets {
         let mut result_action = None;
         let mut screens_complete = false;
         let encounter = {
-            let mut startup = crate::game_combat::SceneScriptWorld::encounter(EncounterWorld {
+            let mut startup = crate::game_combat::RoomScriptWorld::encounter(EncounterWorld {
                 graphs: &self.graphs,
                 mode: card.mode,
                 gate: &gate,

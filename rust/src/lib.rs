@@ -86,6 +86,7 @@ pub mod projectile_wire;
 mod pve_encounter;
 pub mod pvp_mode;
 pub mod room_primitives;
+mod room_script_world;
 pub mod scene_assets;
 mod script_control;
 mod script_enemy;

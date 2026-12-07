@@ -18,7 +18,7 @@ use crate::{
     script_graph::{EnemyPair, GraphStore, asset_guid},
     script_init::{
         self, AiWeaponOverride, BeamContact, Component, InitFault, MAX_INIT_WORK, PlayScript,
-        RoomMessage, Site, TargetTagEffect, TargetTagEffects, World,
+        RoomMessage, Site, TargetTagEffect, TargetTagEffects,
     },
     script_wire::{Value, Variables},
     vitals::{NamedPoolLoss, PoolKind, Vitals},
@@ -268,11 +268,12 @@ pub(crate) struct EnemyWorld<'a> {
 }
 
 mod policy;
-pub(crate) use policy::projectile_pattern;
+mod weapons;
+pub(crate) use weapons::projectile_pattern;
 mod world;
 
 #[cfg(test)]
-pub(crate) use policy::fixture;
+pub(crate) use weapons::fixture;
 
 #[cfg(test)]
 mod tests;

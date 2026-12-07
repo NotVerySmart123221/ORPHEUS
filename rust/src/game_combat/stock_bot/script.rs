@@ -28,7 +28,7 @@ impl StockBotScript {
         let outcome = op
             .run(
                 &mut self.component,
-                &mut super::super::SceneScriptWorld::stock_bot(&mut world),
+                &mut super::super::RoomScriptWorld::stock_bot(&mut world),
             )
             .map_err(|error| error.to_string())?;
         self.world = world;
@@ -113,7 +113,7 @@ impl StockBotScript {
                     .receive_room_play_script(
                         caller,
                         &request,
-                        &mut super::super::SceneScriptWorld::stock_bot(&mut world),
+                        &mut super::super::RoomScriptWorld::stock_bot(&mut world),
                     )
                     .is_ok()
                 {
@@ -133,11 +133,11 @@ impl StockBotScript {
                 .queue_entity_message_from(speaker, HELLO_MESSAGE, Variables::new());
         match queued {
             Ok(count) if count > 0 => {
-                let result =
-                    self.component
-                        .run_now(&mut super::super::SceneScriptWorld::stock_bot(
-                            &mut self.world,
-                        ));
+                let result = self
+                    .component
+                    .run_now(&mut super::super::RoomScriptWorld::stock_bot(
+                        &mut self.world,
+                    ));
                 self.drain_self_play_scripts();
                 self.check_projection(result);
                 !self.faulted
@@ -162,7 +162,7 @@ impl StockBotScript {
                     Ok(())
                 } else {
                     self.component
-                        .run_now(&mut super::super::SceneScriptWorld::stock_bot(
+                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
                             &mut self.world,
                         ))
                 }
@@ -263,7 +263,7 @@ impl StockBotScript {
             initial,
             roots,
             tick,
-            &mut super::super::SceneScriptWorld::stock_bot(&mut world),
+            &mut super::super::RoomScriptWorld::stock_bot(&mut world),
             MAX_INIT_WORK,
         ) {
             Ok(component) => component,
@@ -295,7 +295,7 @@ impl StockBotScript {
             } else {
                 script
                     .component
-                    .run_now(&mut super::super::SceneScriptWorld::stock_bot(
+                    .run_now(&mut super::super::RoomScriptWorld::stock_bot(
                         &mut script.world,
                     ))
             }
@@ -320,7 +320,7 @@ impl StockBotScript {
                     Ok(())
                 } else {
                     self.component
-                        .run_now(&mut super::super::SceneScriptWorld::stock_bot(
+                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
                             &mut self.world,
                         ))
                 }
@@ -374,7 +374,7 @@ impl StockBotScript {
                 )? > 0
                 {
                     self.component
-                        .run_now(&mut super::super::SceneScriptWorld::stock_bot(
+                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
                             &mut self.world,
                         ))?;
                 }
@@ -409,7 +409,7 @@ impl StockBotScript {
                     > 0
                 {
                     self.component
-                        .run_now(&mut super::super::SceneScriptWorld::stock_bot(
+                        .run_now(&mut super::super::RoomScriptWorld::stock_bot(
                             &mut self.world,
                         ))?;
                 }
@@ -422,7 +422,7 @@ impl StockBotScript {
 
     pub(super) fn publish_health(&mut self, health: f64) -> Result<(), InitFault> {
         let health = Value::Float(health);
-        let mut world = super::super::SceneScriptWorld::stock_bot(&mut self.world);
+        let mut world = super::super::RoomScriptWorld::stock_bot(&mut self.world);
         self.component
             .set_entity_variable(OWNER_HEALTH, health.clone(), &mut world)
             .and_then(|()| {
@@ -444,7 +444,7 @@ impl StockBotScript {
         let next_frame = source.frame.max(self.frame + 1);
         if let Err(error) = self.component.advance_frame(
             next_frame,
-            &mut super::super::SceneScriptWorld::stock_bot(&mut self.world),
+            &mut super::super::RoomScriptWorld::stock_bot(&mut self.world),
         ) {
             self.stop_script(error);
             return;
@@ -462,7 +462,7 @@ impl StockBotScript {
         )
         .and_then(|_| {
             self.component
-                .run_now(&mut super::super::SceneScriptWorld::stock_bot(
+                .run_now(&mut super::super::RoomScriptWorld::stock_bot(
                     &mut self.world,
                 ))
         });
@@ -516,7 +516,7 @@ impl StockBotScript {
             self.component.set_entity_variable(
                 variable,
                 value,
-                &mut super::super::SceneScriptWorld::stock_bot(&mut self.world),
+                &mut super::super::RoomScriptWorld::stock_bot(&mut self.world),
             )?;
         }
         Ok(())
@@ -571,15 +571,15 @@ impl StockBotScript {
                 buttons,
                 ..Command::default()
             };
-            let mut world = super::super::SceneScriptWorld::stock_bot(&mut self.world);
+            let mut world = super::super::RoomScriptWorld::stock_bot(&mut self.world);
             self.component.advance_command(command, &mut world)
         } else {
-            let mut world = super::super::SceneScriptWorld::stock_bot(&mut self.world);
+            let mut world = super::super::RoomScriptWorld::stock_bot(&mut self.world);
             self.component.advance_frame(tick, &mut world)
         }
         .and_then(|()| {
             self.component
-                .poll_voice(&mut super::super::SceneScriptWorld::stock_bot(
+                .poll_voice(&mut super::super::RoomScriptWorld::stock_bot(
                     &mut self.world,
                 ))
         });
@@ -610,7 +610,7 @@ impl StockBotScript {
                 self.component.evaluate_shot_config(
                     &shot,
                     value,
-                    &mut super::super::SceneScriptWorld::stock_bot(&mut self.world),
+                    &mut super::super::RoomScriptWorld::stock_bot(&mut self.world),
                 )
             };
             let Some(pattern) =

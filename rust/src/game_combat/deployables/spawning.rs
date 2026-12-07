@@ -1064,7 +1064,7 @@ impl RoomSimulation {
                         .advance_unposed(
                             tick,
                             false,
-                            &mut super::super::SceneScriptWorld::deployable(world),
+                            &mut super::super::RoomScriptWorld::deployable(world),
                         )
                         .is_err()
                     {
@@ -1126,7 +1126,7 @@ impl RoomSimulation {
                     .advance_unposed(
                         tick,
                         false,
-                        &mut super::super::SceneScriptWorld::deployable(world),
+                        &mut super::super::RoomScriptWorld::deployable(world),
                     )
                     .is_err()
                 {
