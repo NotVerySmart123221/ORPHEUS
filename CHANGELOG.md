@@ -4,6 +4,8 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+## v0.1.1 - 2026-12-07
+
 ## v0.1.0 - 2026-12-07
 
 ### First Pure-Rust Public Release (`v0.1.0`)
