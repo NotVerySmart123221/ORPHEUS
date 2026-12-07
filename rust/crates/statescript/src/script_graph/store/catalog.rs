@@ -849,6 +849,7 @@ pub(in crate::script_graph) type ModelHardpointsBySkin = BTreeMap<u64, Arc<Model
 pub struct ModelHardpoints {
     pub(super) ids: Arc<BTreeSet<u64>>,
     reference_positions: Option<BTreeMap<u64, [f64; 3]>>,
+    reference_frames: BTreeMap<u64, [f64; 16]>,
     reference_bones: BTreeMap<u32, [f64; 16]>,
 }
 
@@ -860,6 +861,12 @@ impl ModelHardpoints {
     /// Model-space position after applying the bone hierarchy in its reference pose.
     pub fn reference_position(&self, id: u64) -> Option<[f64; 3]> {
         self.reference_positions.as_ref()?.get(&id).copied()
+    }
+
+    /// Full hardpoint basis and translation after the authored local transform
+    /// and the selected model skeleton have been composed in the reference pose.
+    pub fn reference_frame(&self, id: u64) -> Option<[f64; 16]> {
+        self.reference_frames.get(&id).copied()
     }
 
     pub fn has_reference_positions(&self) -> bool {
@@ -892,6 +899,8 @@ pub(in crate::script_graph) fn body_model_hardpoints<'de, D: serde::Deserializer
         hardpoints: Vec<Value>,
         #[serde(default)]
         reference_positions: Option<BTreeMap<String, [f64; 3]>>,
+        #[serde(default)]
+        reference_frames: BTreeMap<String, [f64; 16]>,
         #[serde(default)]
         reference_bones: Vec<(u32, [f64; 16])>,
     }
@@ -934,6 +943,24 @@ pub(in crate::script_graph) fn body_model_hardpoints<'de, D: serde::Deserializer
                 Ok(positions)
             })
             .transpose()?;
+        let mut reference_frames = BTreeMap::new();
+        for (key, matrix) in entry.reference_frames {
+            let id = asset_guid(&Value::String(key))
+                .filter(|id| hardpoints.contains(id))
+                .ok_or_else(|| {
+                    serde::de::Error::custom("reference frame names an unknown hardpoint")
+                })?;
+            if !matrix.iter().all(|v| v.is_finite())
+                || [matrix[3], matrix[7], matrix[11], matrix[15]] != [0.0, 0.0, 0.0, 1.0]
+                || reference_positions.as_ref().and_then(|p| p.get(&id))
+                    != Some(&[matrix[12], matrix[13], matrix[14]])
+                || reference_frames.insert(id, matrix).is_some()
+            {
+                return Err(serde::de::Error::custom(
+                    "invalid or repeated hardpoint reference frame",
+                ));
+            }
+        }
         let mut reference_bones = BTreeMap::new();
         for (id, matrix) in entry.reference_bones {
             if !matrix.iter().all(|v| v.is_finite())
@@ -948,6 +975,7 @@ pub(in crate::script_graph) fn body_model_hardpoints<'de, D: serde::Deserializer
         let geometry = ModelHardpoints {
             ids: Arc::new(hardpoints),
             reference_positions,
+            reference_frames,
             reference_bones,
         };
         if by_skin.insert(skin, Arc::new(geometry)).is_some() {

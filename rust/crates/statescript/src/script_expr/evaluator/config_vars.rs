@@ -247,6 +247,57 @@ impl Evaluator {
                     })?;
                 Value::Vector(result.map(rounded))
             }
+            // these operands read one native model frame when a hardpoint is
+            // configured (CF5440/CD0410/CD5480 -> D19970/D19180 in 104319).
+            "STU_FC99C77E" | "STU_EE66D6C3" | "STU_24087C9E"
+                if !child(config, "m_hardPoint").is_null() =>
+            {
+                if !native_fields(config, &["m_entity", "m_hardPoint"]) {
+                    return Err(EvalError::UnsupportedConfig(class.into()));
+                }
+                let target = self.scalar_config(
+                    child(config, "m_entity"),
+                    context,
+                    nested,
+                    Value::Entity(0),
+                )?;
+                let point = self.scalar_config(
+                    child(config, "m_hardPoint"),
+                    context,
+                    nested,
+                    Value::Asset(0),
+                )?;
+                let entity = match first_scalar(&target) {
+                    Some(Value::Entity(e)) => *e,
+                    _ => 0,
+                };
+                let hardpoint = match first_scalar(&point) {
+                    Some(Value::Asset(p)) if *p == 0 || *p >> 48 == 0x0dc0 => *p,
+                    _ => {
+                        return Err(EvalError::MalformedConfig(
+                            "expected a typed model hardpoint",
+                        ));
+                    }
+                };
+                let point = match context.body_hardpoint_frame(entity, hardpoint) {
+                    Some(frame) if frame.iter().all(|value| value.is_finite()) => {
+                        let base = match class {
+                            "STU_FC99C77E" => 12,
+                            "STU_EE66D6C3" => 4,
+                            _ => 8,
+                        };
+                        Some([frame[base], frame[base + 1], frame[base + 2]])
+                    }
+                    // native D19970 keeps the actor's world position when its
+                    // model-frame query fails. basis getters require a frame.
+                    None if class == "STU_FC99C77E" => context
+                        .body_hardpoint_fallback_position(entity, hardpoint)
+                        .filter(|point| point.iter().all(|value| value.is_finite())),
+                    _ => None,
+                }
+                .ok_or(EvalError::UnavailableBodyHardpoint { entity, hardpoint })?;
+                Value::Vector(point.map(rounded))
+            }
             // Hardpoint world position / basis vectors for any entity (self, hooked targets, pets).
             "STU_FC99C77E" => {
                 let target = self.config_with_initial(

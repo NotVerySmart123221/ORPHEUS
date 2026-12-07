@@ -559,6 +559,21 @@ impl Context for InstanceContext<'_> {
         self.world.body_eye_position(entity)
     }
 
+    fn body_hardpoint_frame(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 16]> {
+        self.read_native = true;
+        self.world.body_hardpoint_frame(entity, hardpoint)
+    }
+
+    fn body_hardpoint_fallback_position(
+        &mut self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world
+            .body_hardpoint_fallback_position(entity, hardpoint)
+    }
+
     fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.body_bone_point(entity, bone, local)
