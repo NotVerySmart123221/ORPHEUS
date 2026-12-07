@@ -1,12 +1,14 @@
 //! Automated architectural & industrial code-quality guardrails.
 //!
-//! Enforces six repository-wide invariants on every test run:
+//! Enforces eight repository-wide invariants on every test run:
 //! 1. Every non-test `.rs` source file under `rust/` stays strictly below 1,500 physical lines.
 //! 2. Zero mechanical `*_partN.rs` / `partN.rs` files remain anywhere under `rust/`.
 //! 3. Zero `.unwrap()` calls appear in production (pre-`#[cfg(test)]`) non-test `.rs` code.
-//! 4. Strict Cargo workspace DAG boundaries hold for `orpheus-sim`, `orpheus-lobby`, and `orpheus-inspector`.
+//! 4. Strict Cargo workspace DAG & `orpheus-sim` extraction boundaries hold.
 //! 5. `unsafe` code is quarantined to `orpheus-launcher` and `orpheus-relay`, with `#![forbid(unsafe_code)]` on all other subcrates.
 //! 6. Relative Markdown links across top-level docs and `docs/**/*.md` resolve to existing files.
+//! 7. Zero hardcoded graph-ID, `(site.graph, site.node)`, or runtime hero-GUID branch guards remain in `statescript`, `sim`, or root `rust/src`.
+//! 8. Exactly two production `impl World` hosts exist across the entire workspace (`EmptyWorld` and `RoomScriptWorld`).
 
 use std::{
     fs,
@@ -133,7 +135,9 @@ fn zero_production_unwrap_calls_before_cfg_test() {
         }
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]") {
+            if trimmed.starts_with("#[cfg(test)]")
+                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
+            {
                 break;
             }
             if trimmed.starts_with("//") {
@@ -164,6 +168,7 @@ fn strict_crate_dag_boundaries_hold() {
                 "orpheus-bnet",
                 "orpheus-casc",
                 "orpheus-inspector",
+                "orpheus-assets",
             ],
         ),
         (
@@ -197,6 +202,26 @@ fn strict_crate_dag_boundaries_hold() {
                 "{manifest_rel} must never depend on {forbidden}"
             );
         }
+    }
+
+    for sim_dir in [
+        "game_combat",
+        "script_player",
+        "script_enemy",
+        "game_replication",
+        "room_script_world",
+    ] {
+        assert!(
+            repo_root()
+                .join("rust/crates/sim/src")
+                .join(sim_dir)
+                .is_dir(),
+            "expected {sim_dir} to live inside rust/crates/sim/src/"
+        );
+        assert!(
+            !repo_root().join("rust/src").join(sim_dir).exists(),
+            "{sim_dir} must not remain in root rust/src/"
+        );
     }
 }
 
@@ -252,7 +277,9 @@ fn unsafe_code_is_quarantined_to_launcher_and_relay() {
         }
         for (idx, line) in content.lines().enumerate() {
             let trimmed = line.trim();
-            if trimmed.starts_with("#[cfg(test)]") {
+            if trimmed.starts_with("#[cfg(test)]")
+                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
+            {
                 break;
             }
             if trimmed.starts_with("//") {
@@ -376,5 +403,157 @@ fn markdown_relative_links_resolve_cleanly() {
         broken.is_empty(),
         "Broken relative Markdown links found:\n{}",
         broken.join("\n")
+    );
+}
+
+#[test]
+fn zero_hardcoded_graph_node_or_hero_guards() {
+    let root = repo_root();
+    let scan_roots = [
+        root.join("rust/crates/statescript/src"),
+        root.join("rust/crates/sim/src"),
+        root.join("rust/src"),
+    ];
+    let mut files = Vec::new();
+    for dir in &scan_roots {
+        collect_files_with_ext(dir, "rs", &mut files);
+    }
+    assert!(!files.is_empty(), "expected runtime .rs files to scan");
+
+    let forbidden_tokens = [
+        "site.graph ==",
+        "site.graph !=",
+        "(site.graph, site.node)",
+        "inst.graph == 0x",
+        "inst.graph != 0x",
+        ".index == 0x",
+        ".index != 0x",
+        "registration.permits(",
+    ];
+    let hero_guard_tokens = [
+        "SUMMONER",
+        "WITCH",
+        "ROADHOG",
+        "REAPER",
+        "JUNKRAT",
+        "ANA_BODY",
+        "game_heroes::CASSIDY",
+    ];
+
+    let mut violations = Vec::new();
+    for path in files {
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let allow_validation_cassidy = rel == "rust/crates/sim/src/pve_encounter/validation.rs";
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#[cfg(test)]")
+                || trimmed.starts_with("#[cfg(any(test, feature = \"test-support\"))]")
+            {
+                break;
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            let code = line.split("//").next().unwrap_or("");
+            for token in forbidden_tokens {
+                if code.contains(token) {
+                    violations.push(format!(
+                        "{rel}:{}: forbidden `{token}` -> {trimmed}",
+                        idx + 1
+                    ));
+                }
+            }
+            for token in hero_guard_tokens {
+                if allow_validation_cassidy && token == "game_heroes::CASSIDY" {
+                    continue;
+                }
+                let matched = if token.contains("::") {
+                    code.contains(token)
+                } else {
+                    code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .any(|ident| ident == token)
+                };
+                if matched {
+                    violations.push(format!(
+                        "{rel}:{}: forbidden runtime hero guard `{token}` -> {trimmed}",
+                        idx + 1
+                    ));
+                }
+            }
+        }
+    }
+    violations.sort();
+    assert!(
+        violations.is_empty(),
+        "Hardcoded graph/node/hero guards are forbidden in runtime code:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn single_production_statescript_world_host() {
+    let root = repo_root();
+    let mut files = Vec::new();
+    collect_files_with_ext(&root.join("rust"), "rs", &mut files);
+
+    let mut hosts = Vec::new();
+    for path in files {
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        if is_test_source(&path, &content) {
+            continue;
+        }
+        let mut prod = String::new();
+        let mut saw_cfg_test = false;
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed == "#[cfg(test)]" {
+                saw_cfg_test = true;
+                continue;
+            }
+            if saw_cfg_test {
+                saw_cfg_test = false;
+                if trimmed.starts_with("mod ") {
+                    break;
+                }
+            }
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            prod.push_str(line.split("//").next().unwrap_or(""));
+            prod.push(' ');
+        }
+        let collapsed: String = prod.split_whitespace().collect::<Vec<_>>().join(" ");
+        let has_world_impl = collapsed.contains("impl World for ")
+            || collapsed.contains("impl<'") && collapsed.contains(" World for ")
+            || collapsed.contains("impl crate::script_init::World for ")
+            || collapsed.contains("impl script_init::World for ")
+            || collapsed.contains("impl orpheus_statescript::script_init::World for ");
+        if has_world_impl {
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            hosts.push(rel);
+        }
+    }
+    hosts.sort();
+    assert_eq!(
+        hosts,
+        vec![
+            "rust/crates/sim/src/room_script_world/mod.rs".to_owned(),
+            "rust/crates/statescript/src/script_init/world.rs".to_owned(),
+        ],
+        "Expected exactly two production StateScript `impl World` hosts (RoomScriptWorld and EmptyWorld)"
     );
 }

@@ -8,10 +8,11 @@ use std::{
 use crate::{
     collision_cache::CollisionCache, collision_scene::CollisionScene,
     debug_geometry::DebugGeometry, debug_http::*, game_content::GameMap, game_debug::Snapshot,
+    server::InspectorSceneGeometry,
 };
 use serde_json::{Value, json};
 
-fn fixture_geometry() -> DebugGeometry {
+fn fixture_geometry() -> InspectorSceneGeometry {
     let cache = CollisionCache {
         header: serde_json::from_value(json!({
             "meshes": [], "hulls": 0, "models": 0, "placements": 0, "identifiers": [],
@@ -22,13 +23,13 @@ fn fixture_geometry() -> DebugGeometry {
         models: vec![],
         placements: vec![],
     };
-    DebugGeometry::new(
+    InspectorSceneGeometry(DebugGeometry::new(
         &GameMap::practice_range(),
         "fixture.col".into(),
         0x18,
         Arc::new(CollisionScene::movement_probe(&cache, &BTreeSet::new()).unwrap()),
         None,
-    )
+    ))
 }
 
 fn request(addr: SocketAddr, raw: &str) -> String {
@@ -782,7 +783,13 @@ fn collision_compare_route_returns_json_and_rejects_invalid_queries() {
         )
         .unwrap(),
     );
-    let geometry = DebugGeometry::new(&map, "0688.col".into(), 0x18, ground, None);
+    let geometry = InspectorSceneGeometry(DebugGeometry::new(
+        &map,
+        "0688.col".into(),
+        0x18,
+        ground,
+        None,
+    ));
     let mut http = DebugHttp::bind(0, geometry, || {
         Ok(Snapshot {
             tick: 0,

@@ -25,13 +25,13 @@ pub(super) enum VoiceFault {
     Init(InitFault),
 }
 
-pub(super) struct VoiceHost<'a, 'g, 'w, 'm, W> {
-    pub(super) vm: &'a mut Vm<'g, 'w, 'm, W>,
+pub(super) struct VoiceHost<'a, 'g, 'w, 'm> {
+    pub(super) vm: &'a mut Vm<'g, 'w, 'm>,
     pub(super) key: StateKey,
     pub(super) node: &'a Node,
 }
 
-impl<W: World> VoiceHost<'_, '_, '_, '_, W> {
+impl VoiceHost<'_, '_, '_, '_> {
     fn check(&mut self) -> Result<Site, VoiceFault> {
         self.vm
             .spend("voice service callback")
@@ -47,7 +47,7 @@ impl<W: World> VoiceHost<'_, '_, '_, '_, W> {
     }
 }
 
-impl<W: World> crate::script_voice::Host for VoiceHost<'_, '_, '_, '_, W> {
+impl crate::script_voice::Host for VoiceHost<'_, '_, '_, '_> {
     type Error = VoiceFault;
     fn context(&mut self) -> Result<bool, VoiceFault> {
         let site = self.check()?;
@@ -170,7 +170,7 @@ impl<W: World> crate::script_voice::Host for VoiceHost<'_, '_, '_, '_, W> {
     }
 }
 
-impl<W: World> Vm<'_, '_, '_, W> {
+impl Vm<'_, '_, '_> {
     pub(super) fn fail_voice_states(&mut self) {
         let keys = self
             .machine
@@ -358,10 +358,10 @@ impl<W: World> Vm<'_, '_, '_, W> {
     }
 }
 
-pub(super) struct InstanceContext<'a, W> {
+pub(super) struct InstanceContext<'a> {
     pub(super) machine: &'a Machine,
     pub(super) graphs: &'a GraphStore,
-    pub(super) world: &'a mut W,
+    pub(super) world: &'a mut dyn World,
     pub(super) site: Site,
     pub(super) reads: Vec<VarKey>,
     pub(super) foreign_reads: Vec<(u32, u32)>,
@@ -392,7 +392,7 @@ pub(super) const CLIENT_AGREED_NATIVES: [&str; 9] = [
     "STU_D3EB8D87",
 ];
 
-impl<W: World> InstanceContext<'_, W> {
+impl InstanceContext<'_> {
     fn immediate_health_target(&self) -> Option<&HealthTargetFacts> {
         self.health_target_facts.filter(|_| self.watcher.is_none())
     }
@@ -430,7 +430,7 @@ impl<W: World> InstanceContext<'_, W> {
     }
 }
 
-impl<W: World> Context for InstanceContext<'_, W> {
+impl Context for InstanceContext<'_> {
     fn strict(&self) -> bool {
         self.machine.strict
     }

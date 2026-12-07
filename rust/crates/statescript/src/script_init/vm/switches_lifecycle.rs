@@ -16,11 +16,10 @@ use super::super::{
         raw_indices, registered_state, source_key,
     },
     types::{InitFault, Issue, StateKind},
-    world::World,
 };
 use super::Vm;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn check_watch(&mut self, key: StateKey) -> Result<(), InitFault> {
         let Some(seen) = self
             .state(key)

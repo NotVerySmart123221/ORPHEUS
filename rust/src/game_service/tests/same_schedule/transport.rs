@@ -1,6 +1,6 @@
 //! Observe actual owner-script datagrams and authenticated delivery receipts.
 use super::*;
-use crate::game_replication::tests::owner_effects::body_script_receipts;
+use crate::game_replication::test_helpers::body_script_receipts;
 
 fn check_receipts(
     reports: &[(u32, bool, u32)],

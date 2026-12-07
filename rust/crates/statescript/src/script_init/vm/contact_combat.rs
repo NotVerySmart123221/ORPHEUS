@@ -4,7 +4,7 @@ use crate::{
     script_expr::{self, EvalError, Scope, Variable, native_shape},
     script_graph::Node,
     script_init::{
-        ContactVolume, InitFault, Issue, Knockback, World,
+        ContactVolume, InitFault, Issue, Knockback,
         machine::StateKey,
         shapes::{pool_number, source_key},
     },
@@ -13,7 +13,7 @@ use crate::{
 
 use super::Vm;
 
-impl<'graph, W: World> Vm<'graph, '_, '_, W> {
+impl<'graph> Vm<'graph, '_, '_> {
     pub(super) fn contact_damage_tracker(
         &self,
         key: StateKey,

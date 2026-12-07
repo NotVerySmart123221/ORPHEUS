@@ -1016,10 +1016,10 @@ impl Component {
         self.run(world, |vm| vm.end(StateKey { instance, raw }, false, 0))
     }
 
-    pub(super) fn run<W: World>(
+    pub(super) fn run(
         &mut self,
-        world: &mut W,
-        operation: impl FnOnce(&mut Vm<'_, '_, '_, W>) -> Result<(), InitFault>,
+        world: &mut dyn World,
+        operation: impl FnOnce(&mut Vm<'_, '_, '_>) -> Result<(), InitFault>,
     ) -> Result<(), InitFault> {
         if self.halted {
             return Err(InitFault::Halted);
@@ -1027,10 +1027,10 @@ impl Component {
         self.run_with_budget(world, operation)
     }
 
-    pub(super) fn run_with_budget<W: World>(
+    pub(super) fn run_with_budget(
         &mut self,
-        world: &mut W,
-        operation: impl FnOnce(&mut Vm<'_, '_, '_, W>) -> Result<(), InitFault>,
+        world: &mut dyn World,
+        operation: impl FnOnce(&mut Vm<'_, '_, '_>) -> Result<(), InitFault>,
     ) -> Result<(), InitFault> {
         self.machine.work_left = self.machine.max_work;
         let result = operation(&mut Vm::new(&self.graphs, world, &mut self.machine));

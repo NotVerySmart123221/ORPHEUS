@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn state(&self, key: StateKey) -> Option<&State> {
         self.machine
             .snapshot
@@ -106,7 +106,7 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
         &mut self,
         site: Site,
         watcher: Option<StateKey>,
-        evaluate: impl FnOnce(&mut InstanceContext<'_, W>) -> Result<T, EvalError>,
+        evaluate: impl FnOnce(&mut InstanceContext<'_>) -> Result<T, EvalError>,
     ) -> Result<T, EvalError> {
         let mut context = InstanceContext {
             machine: self.machine,
@@ -443,26 +443,12 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
             return Ok(true);
         }
         let caller = if target.is_action() { None } else { caller };
-        let linked =
-            if target.class == "STU_1113EBD5" && self.admits_join_inputs(id, graph.index, target) {
-                self.join_inputs(id, target, via, caller, depth + 1)?
-            } else {
-                self.run_node(id, target, caller, depth + 1)?
-            };
+        let linked = if target.class == "STU_1113EBD5" {
+            self.join_inputs(id, target, via, caller, depth + 1)?
+        } else {
+            self.run_node(id, target, caller, depth + 1)?
+        };
         Ok(linked)
-    }
-
-    #[inline(never)]
-    pub(in crate::script_init) fn admits_join_inputs(
-        &self,
-        id: u16,
-        graph_index: u32,
-        target: &Node,
-    ) -> bool {
-        matches!((graph_index, target.pos), (0x0cc0, 7) | (0x022f, 8 | 12))
-            || self
-                .world
-                .admits_generic_player_runtime(self.site(id, target))
     }
 
     #[inline(never)]

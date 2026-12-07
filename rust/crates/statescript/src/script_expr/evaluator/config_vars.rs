@@ -10,7 +10,7 @@ impl Evaluator {
         class: &str,
         value: &Json,
         nested: usize,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         initial: Value,
     ) -> Result<Value, EvalError> {
         let result = match class {
@@ -1121,7 +1121,7 @@ impl Evaluator {
     pub(super) fn entity_filter(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let unsupported = || EvalError::UnsupportedConfig("STU_AC829876".into());
@@ -1150,7 +1150,7 @@ impl Evaluator {
         &mut self,
         filter: &Json,
         entity: u32,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         diagnostic_class: &str,
     ) -> Result<Value, EvalError> {
@@ -1238,7 +1238,7 @@ impl Evaluator {
     pub(super) fn entity_matches(
         &mut self,
         fields: &serde_json::Map<String, Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let filter = fields.get("filter");
@@ -1290,7 +1290,7 @@ impl Evaluator {
     pub(super) fn room_filter_entity(
         &mut self,
         expression: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         error: &'static str,
     ) -> Result<u32, EvalError> {
@@ -1303,7 +1303,7 @@ impl Evaluator {
     pub(super) fn room_entity_filter(
         &mut self,
         filter: Option<&Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<RoomEntityFilter, EvalError> {
         let Some(filter) = filter else {

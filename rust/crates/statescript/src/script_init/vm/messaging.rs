@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn deliver(
         &mut self,
         id: u16,

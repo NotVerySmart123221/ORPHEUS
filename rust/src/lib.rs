@@ -5,6 +5,8 @@
 pub use orpheus_bnet::{bnet_protocol, bnet_rpc, bnet_service, bnet_session_key};
 pub use orpheus_content::{catalog, game_heroes, skin_resolver};
 pub use orpheus_core::service_tcp;
+#[cfg(feature = "inspector")]
+pub(crate) use orpheus_inspector as debug_http;
 pub use orpheus_lobby::{
     accounts, battle_tag_query, collection, lobby_arcade, lobby_celebrations, lobby_chat,
     lobby_clock, lobby_custom_room, lobby_gallery, lobby_login, lobby_lootbox, lobby_menu,
@@ -18,9 +20,23 @@ pub use orpheus_physics::{
     mover_modifiers, mover_posture, mover_settings, nav_chunks, navigation, static_ray,
 };
 pub use orpheus_runtime as runtime;
+#[cfg(feature = "lua-debug")]
+pub use orpheus_sim::ai_script;
+#[cfg(any(test, feature = "inspector"))]
+pub use orpheus_sim::debug_geometry;
+#[cfg(feature = "lua-mods")]
+pub use orpheus_sim::mod_script;
+#[cfg(feature = "inspector")]
+pub use orpheus_sim::owner_trace;
 pub use orpheus_sim::{
-    ecs as sim_ecs, entity_script_host, facing, hero_ability_rules, linked_aim,
-    pipeline as sim_pipeline, weapon_spread,
+    combat_voice, ecs as sim_ecs, entity_script_host, facing, game_body, game_bots, game_clock,
+    game_combat, game_combat_messages, game_content, game_controller, game_debug, game_egress,
+    game_hitscan, game_ingress, game_instance, game_messages, game_parameters, game_params,
+    game_pools, game_progression, game_projectiles, game_replay, game_replication, game_stats,
+    game_timing, hero_ability_rules, linked_aim, map_environment, match_scene, npc_catalog,
+    patrol_script, pipeline as sim_pipeline, projectile_flight, projectile_wire, pve_encounter,
+    pvp_mode, room_primitives, scene_assets, script_enemy, script_player, script_snapshot_wire,
+    script_stream, vitals, weapon_spread, world,
 };
 pub use orpheus_statescript::{
     script_codecs, script_destination, script_entity_state, script_expr, script_graph, script_init,
@@ -30,71 +46,13 @@ pub use orpheus_wire::{
     bits, commands, game_link, jam_cipher, jam_codec, jam_framing, jam_handshake,
 };
 
-mod actor_voice;
-#[cfg(feature = "lua-debug")]
-mod ai_script;
-mod anim_timing;
-mod body_ruleset;
-pub mod combat_voice;
-#[cfg(any(test, feature = "inspector"))]
-mod debug_geometry;
-#[cfg(feature = "inspector")]
-pub(crate) use orpheus_inspector as debug_http;
 #[cfg(all(test, feature = "inspector"))]
 mod debug_http_tests;
-pub mod game_body;
-pub mod game_bots;
-pub mod game_clock;
-mod game_combat;
-pub mod game_combat_messages;
 pub mod game_connection;
-pub mod game_content;
-pub mod game_controller;
-mod game_debug;
-pub mod game_egress;
-pub mod game_hitscan;
-pub mod game_ingress;
-pub mod game_instance;
-pub mod game_messages;
-pub mod game_parameters;
-pub mod game_params;
-pub mod game_pools;
-pub mod game_progression;
-pub mod game_projectiles;
-pub mod game_replay;
-mod game_replication;
+#[cfg(test)]
+mod game_replication_lobby_tests;
 pub mod game_service;
-pub mod game_stats;
-mod game_timing;
 pub mod lobby_practice;
 #[cfg(test)]
 mod lobby_session_sim_tests;
-#[cfg(test)]
-pub(crate) mod lockstep;
-mod map_environment;
-pub mod match_scene;
-#[cfg(feature = "lua-mods")]
-pub mod mod_script;
-#[cfg(test)]
-mod mover_correction_tests;
-pub mod npc_catalog;
-#[cfg(feature = "inspector")]
-mod owner_trace;
-mod patrol_script;
-pub mod projectile_flight;
-pub mod projectile_wire;
-mod pve_encounter;
-pub mod pvp_mode;
-pub mod room_primitives;
-mod room_script_world;
-pub mod scene_assets;
-mod script_control;
-mod script_enemy;
-#[cfg(test)]
-mod script_init_host_tests;
-mod script_player;
-pub mod script_snapshot_wire;
-pub mod script_stream;
 pub mod server;
-pub mod vitals;
-pub mod world;

@@ -8,7 +8,7 @@ This document defines the Rust workspace boundaries, simulation authorities, scr
 ## Rust Contribution Rules
 
 1. **Dedicated server authority:** Rust owns sockets, encryption, protocol codecs, tick scheduling, lifetimes, collision queries, and command validation.
-2. **One room authority:** Keep bots (`BotState`), player bodies (`PlayerBodyState`), autonomous pets (`RoomPet`), deployables (`RoomDeployable`), physical projectiles, and Junkenstein gate/encounter state (`GateComponent`, `EncounterComponent`) natively inside `RoomSimulation`'s room-local `bevy_ecs::world::World` indexed by generation-safe `EntityRegistry` handles and unified `SceneScriptWorld` (`EntityScriptHost`) ([#65](https://github.com/leafall903/ORPHEUS/issues/65)).
+2. **One room authority & single StateScript host:** Keep bots (`BotState`), player bodies (`PlayerBodyState`), autonomous pets (`RoomPet`), deployables (`RoomDeployable`), physical projectiles, and Junkenstein gate/encounter state (`GateComponent`, `EncounterComponent`) natively inside `orpheus-sim`'s room-local `bevy_ecs::world::World` indexed by generation-safe `EntityRegistry` handles, driven through the workspace's sole production `impl World` host `RoomScriptWorld` (`rust/crates/sim/src/room_script_world/`) ([#65](https://github.com/leafall903/ORPHEUS/issues/65)).
 3. **Data & script-driven gameplay:** Use authored StateScript graphs (`orpheus-statescript` under `rust/crates/statescript/`) and pure-Rust 104319 CASC derivations (`orpheus-assets`) for hero, NPC, voice, and mode logic. The server-owned patrol policy graph chooses the next route slot and wait duration. Rust owns pathfinding, steering, collision, and per-tick movement. The optional `lua-debug` feature enables local patrol overrides (`assets/ai/patrol.lua`).
 4. **Fault isolation & dedicated per-room threads:** Each live match room owns a full-lifecycle OS thread (`orpheus-room-<id>` in `game_service/room_thread.rs`) with an independent 16 ms grid clock while the main UDP thread handles light routing, cipher ops, and immediate bare ACK. Errors and panics in one room retire only that room and revoke its links, leaving sibling rooms running (`fixtures/behavior/room-isolation-v1.json`).
 5. **Non-intrusive diagnostics & structured logging:** The optional loopback web inspector crate (`orpheus-inspector`, enabled via `--features inspector`) reads bounded, tick-stamped projections off the simulation thread without mutating match state. Zero-dependency structured logging (`orpheus_core::log`, controlled via `ORPHEUS_LOG` or `--log-level`) governs server/room diagnostics.
@@ -31,7 +31,7 @@ The Cargo workspace separates 18 focused crates plus the root `orpheus` server/C
 | `orpheus-assets` | `rust/crates/assets/` | Automatic pure-Rust 104319 CASC runtime pack deriver (381 derived files + `manifest.json`) |
 | `orpheus-statescript` | `rust/crates/statescript/` | Portable StateScript graph loader, expression evaluator, codec tables, and decoupled VM core |
 | `orpheus-physics` | `rust/crates/physics/` | Character mover, contact solver, and projectile flight physics |
-| `orpheus-sim` | `rust/crates/sim/` | Pure-data Bevy ECS components, `EntityRegistry`, and core simulation types (acyclic from lobby/bnet/casc/inspector) |
+| `orpheus-sim` | `rust/crates/sim/` | Pure-data Bevy ECS simulation core, 7-stage command-frame pipeline, combat/bots/PvE/PvP/replication runtime, `scene_assets`, `script_player`/`script_enemy`, and unified `RoomScriptWorld` (acyclic from lobby/bnet/casc/inspector/assets) |
 | `orpheus-content` | `rust/crates/content/` | Retail catalog, hero/map/queue metadata, and asset lookup |
 | `orpheus-bnet` | `rust/crates/bnet/` | Battle.net protobuf RPC & stall service |
 | `orpheus-lobby` | `rust/crates/lobby/` | Accounts, collection, gallery, arcade, ranked, custom room, and lobby protocol services |
@@ -41,7 +41,7 @@ The Cargo workspace separates 18 focused crates plus the root `orpheus` server/C
 | `orpheus-launcher` | `rust/crates/launcher/` | Windows process launch, DLL injection, and 1 ms high-resolution timer guard |
 | `orpheus-relay` | `rust/crates/relay/` | Pure-Rust `owwfd_relay.dll` TLS/lobby client relay & gallery preview policy |
 | `orpheus-golden-trace` | `rust/crates/golden-trace/` | Streaming gameplay trace comparator |
-| `orpheus` (root) | `rust/src/` | Unified `orpheus` CLI (`play`/`serve`/`host`/`join`/`proton`/`doctor`/`check-runtime`/`script-query`/`test-affected`), table-driven `LobbyRouter`, per-room OS threads, replication, and ECS room host |
+| `orpheus` (root) | `rust/src/` | Thin server/CLI/UDP shell: unified `orpheus` CLI (`play`/`serve`/`host`/`join`/`proton`/`doctor`/`check-runtime`/`script-query`/`test-affected`), table-driven `LobbyRouter`, `game_connection`, `game_service` per-room OS threads, and inspector adapter |
 
 Verify crate dependency boundaries and automated architectural guardrails at any time with:
 
@@ -50,12 +50,11 @@ cargo test --locked --test code_quality_gates
 cargo tree --locked -p orpheus-collision -p orpheus-runtime -p orpheus-statescript -p orpheus-sim -p orpheus-wire
 ```
 
-### Modularized Subsystems inside `rust/crates/statescript/` & `rust/src/`
+### Modularized Subsystems inside `rust/crates/statescript/`, `rust/crates/sim/`, & `rust/src/`
 
-- **`orpheus-statescript` (`rust/crates/statescript/`):** portable `script_graph`, `script_wire`, `script_codecs`, `script_expr/`, `script_entity_state`, `script_destination`, `script_modifiers`, `script_runtime`, `script_voice`, and `script_init/` VM core (tested on Linux in `rust-portable-tests`).
-- **`game_combat/`** (`combat`, `encounter.rs`, `enemy.rs`, `player/`, `projectiles.rs`, `scene_script_world.rs`, `tests/`): `RoomSimulation` Bevy ECS world housing bot vitals/movement, room-owned `PlayerBodyState` bodies, `RoomPet`/`RoomDeployable` entities via `EntityRegistry`, Junkenstein `GateComponent`/`EncounterComponent` state, physical projectiles, and unified `SceneScriptWorld` (`EntityScriptHost`).
-- **`scene_assets/`** (`encounter.rs`, `prepared.rs`, `queries.rs`, `tests/`): `SceneAssets` cold map/collision loader separated from `PreparedScene` and `BotQueries`.
-- **`game_service/`** (`room.rs`, `room_thread.rs`, `worker.rs`, `tests/isolation.rs`): light UDP router, dedicated per-room OS threads (`orpheus-room-<id>`), input turn budgets, and room panic/fault retirement.
+- **`orpheus-statescript` (`rust/crates/statescript/`):** portable `script_graph`, `script_wire`, `script_codecs`, `script_expr/`, `script_entity_state`, `script_destination`, `script_modifiers`, `script_runtime`, `script_voice`, and `script_init/` VM core (`&mut dyn World` / `&mut dyn Context` de-monomorphized, 100% STU-field-driven with zero graph/node/hero allowlists; tested on Linux in `rust-portable-tests`).
+- **`orpheus-sim` (`rust/crates/sim/src/`):** houses the full simulation runtime (`game_combat/`, `game_bots/`, `game_hitscan/`, `projectile_flight/`, `pve_encounter/`, `pvp_mode/`, `script_player/`, `script_enemy/`, `room_script_world/`, `scene_assets/`, `game_replication/`, `script_snapshot_wire/`) with zero dependency on `orpheus-lobby`, `orpheus-bnet`, `orpheus-casc`, `orpheus-inspector`, or `orpheus-assets`.
+- **`game_service/` (`rust/src/game_service/`):** light UDP router, dedicated per-room OS threads (`orpheus-room-<id>`), input turn budgets, and room panic/fault retirement.
 
 ---
 

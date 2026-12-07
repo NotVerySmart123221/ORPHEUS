@@ -66,6 +66,33 @@ const ACCEPT_POLL: Duration = Duration::from_millis(10);
 const CHAT_QUEUE_LIMIT: usize = 64;
 const CHAT_FEATURE_RETRIES: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
 
+#[cfg(feature = "inspector")]
+pub(crate) struct InspectorSceneGeometry(pub crate::debug_geometry::DebugGeometry);
+
+#[cfg(feature = "inspector")]
+impl orpheus_inspector::InspectorGeometry for InspectorSceneGeometry {
+    fn initial_view_json(&self) -> io::Result<Vec<u8>> {
+        self.0.initial_view_json()
+    }
+
+    fn region_view_json(&self, center: [f64; 3], half_extent: f64) -> Option<io::Result<Vec<u8>>> {
+        self.0.region_view_json(center, half_extent)
+    }
+
+    fn collision_compare_json(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        length: f64,
+        mask: Option<u16>,
+        radius: f32,
+        top: f32,
+    ) -> Option<io::Result<Vec<u8>>> {
+        self.0
+            .collision_compare_json(origin, direction, length, mask, radius, top)
+    }
+}
+
 pub struct ServerConfig {
     pub runtime: PathBuf,
     pub data: PathBuf,
@@ -357,7 +384,7 @@ impl Server {
                 });
             eprintln!("[script] {client_only} nodes declared client-only");
             eprintln!("[script] {plain_states} nodes declared as authored plain states");
-            let geometry = scene.debug_geometry();
+            let geometry = InspectorSceneGeometry(scene.debug_geometry());
             let worker = Arc::clone(&game);
             if config.debug_control {
                 let control_worker = Arc::clone(&game);

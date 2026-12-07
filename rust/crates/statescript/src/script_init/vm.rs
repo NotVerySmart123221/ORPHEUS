@@ -50,9 +50,9 @@ mod switches_lifecycle;
 mod target_tracking;
 mod transitions;
 
-pub(super) struct Vm<'graph, 'world, 'machine, W> {
+pub(super) struct Vm<'graph, 'world, 'machine> {
     pub(super) graphs: &'graph GraphStore,
-    pub(super) world: &'world mut W,
+    pub(super) world: &'world mut dyn World,
     pub(super) machine: &'machine mut Machine,
     pub(super) parameters: Option<Arc<Variables>>,
     health_context: HostHealthContext,
@@ -63,10 +63,10 @@ pub(super) struct Vm<'graph, 'world, 'machine, W> {
     pub(super) output_write_depth: usize,
 }
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn new(
         graphs: &'graph GraphStore,
-        world: &'world mut W,
+        world: &'world mut dyn World,
         machine: &'machine mut Machine,
     ) -> Self {
         Self {

@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use super::*;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn activate_state(

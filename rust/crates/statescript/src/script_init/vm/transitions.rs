@@ -19,7 +19,7 @@ use super::super::{
         same, source_key, stored,
     },
     types::{InitFault, Issue, StateKind},
-    world::{Site, World},
+    world::Site,
 };
 use super::Vm;
 
@@ -29,7 +29,7 @@ pub(in crate::script_init) enum ObservationResult {
     Invalid,
 }
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn tick_states(&mut self, id: u16) -> Result<bool, InitFault> {
         let now = self.machine.now_ms;
         let mut samples_queued = false;

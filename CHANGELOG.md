@@ -4,6 +4,13 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### ORPHEUS v5.0 Technical-Debt Purge, Unified `RoomScriptWorld` & True `orpheus-sim` Extraction (Phases 9A–9E)
+
+- **Test acceleration & VM de-monomorphization (Phase 9A):** Retired the three 40,000-frame Junkenstein marathon tests and `verify_natural_ending` while retaining atomic component tests; erased `W: World` inside `Vm` (`&mut dyn World`) and `C: Context` inside `Evaluator` (`&mut dyn Context`) so `[profile.*.package.orpheus-statescript] opt-level = 0` could be removed cleanly with fast `playtest` builds (~1m 29s vs 26m 31s).
+- **100% STU-driven StateScript, combat & PvE runtime (Phases 9B–9C):** Eliminated all remaining hardcoded `graph == 0x...`, `(site.graph, site.node)`, `registration.permits(...)`, and runtime hero-GUID (`SUMMONER`/`WITCH`/`ROADHOG`/`REAPER`/`JUNKRAT`/`CASSIDY`) guards across `orpheus-statescript` and the simulation runtime in favor of retail `104319` STU class/field shapes and derived CASC tables.
+- **Single production `World` host `RoomScriptWorld` (Phase 9D):** Unified `BodyWorld`, `EnemyWorld`, and `SceneScriptWorld` (`Gate`/`Encounter`/`StockBot`/`Deployable`) into a single `RoomScriptWorld` (`rust/crates/sim/src/room_script_world/`), leaving `EmptyWorld` and `RoomScriptWorld` as the only two production `impl World` blocks in the workspace.
+- **True ~147k-line `orpheus-sim` extraction & 8-gate guardrails (Phase 9E):** Extracted all 50 simulation/combat/replication/scene/host modules (187 `.rs` files) into acyclic `rust/crates/sim/` (zero dependency on `orpheus-lobby`, `orpheus-bnet`, `orpheus-casc`, `orpheus-inspector`, or `orpheus-assets`), leaving root `orpheus` as a thin server/CLI/UDP shell, and expanded `rust/tests/code_quality_gates.rs` with Guardrail #7 (`zero_hardcoded_graph_node_or_hero_guards`) and Guardrail #8 (`single_production_statescript_world_host`).
+
 ### ORPHEUS v4.0 Industrial-Grade Maintainability Refactor (Phases 8A–8G)
 
 - **Legacy retirement, directory unification & single CLI (Phase 8A):** Retired the legacy C++ `relay/` directory in favor of pure-Rust `orpheus-relay` (`owwfd_relay.dll`), folded `orpheus_proton` into `orpheus proton`, retired redundant `orpheus_server`, unified `rust/scripts/` into top-level `assets/{mods,workshop,ai}/`, and removed dead `ow174`-only Python scripts so `scripts/tests` passes with zero skipped tests.

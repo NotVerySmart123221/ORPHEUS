@@ -27,7 +27,7 @@ use super::super::{
     machine::{Event, StateKey, VarKey},
     shapes::field,
     types::InitFault,
-    world::{HookPullGeometry, Site, World},
+    world::{HookPullGeometry, Site},
 };
 use super::Vm;
 
@@ -86,7 +86,7 @@ fn grid_point(centre: Vec3, contour: Vec3, inward: Vec3, de: f64, di: f64, radiu
     )
 }
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn begin_static_trace(
         &mut self,
         key: StateKey,

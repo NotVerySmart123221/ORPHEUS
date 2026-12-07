@@ -1,7 +1,7 @@
 //! Drive the normal room ingress and fixed-step scheduler on an in-process test link.
 use super::*;
 use crate::game_egress::DeliveryReport;
-use crate::game_replication::tests::practice_observation::{
+use crate::game_replication::test_helpers::{
     body_script_frame, controller_acked, possession_acked,
 };
 use std::collections::BTreeMap;

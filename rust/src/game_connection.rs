@@ -8,9 +8,8 @@ use crate::game_link::{
 };
 use crate::match_handoff::Handoff;
 
-pub const HANDOFF_TIME: Duration = Duration::from_secs(60);
+pub use crate::game_clock::{HANDOFF_TIME, LEAVE_GRACE};
 pub const SILENCE_TIME: Duration = Duration::from_secs(10);
-pub const LEAVE_GRACE: Duration = Duration::from_secs(1);
 pub const MAX_CONNECTION_ID: u32 = 0x0fff_ffff;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

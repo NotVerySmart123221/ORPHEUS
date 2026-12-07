@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     #[inline(never)]
     pub(in crate::script_init) fn apply_generic_velocity_ops(
         &mut self,

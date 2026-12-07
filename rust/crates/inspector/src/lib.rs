@@ -20,28 +20,12 @@ pub const MAX_REQUEST_BYTES: usize = 8192;
 pub const MAX_REGION_QUERY_BYTES: usize = 128;
 const MAX_COMPARE_QUERY_BYTES: usize = 256;
 pub const MAX_CONTROL_BODY_BYTES: usize = 256;
-pub const MAX_DEBUG_STEP_BUDGET: u32 = 60;
+pub use orpheus_core::{MAX_DEBUG_STEP_BUDGET, RoomControlCommand, RoomControlStatus};
 const HTML: &str = include_str!("../assets/index.html");
 const CSS: &str = include_str!("../assets/debug.css");
 const SCRIPT: &str = include_str!("../assets/debug.js");
 
 pub use control::{HostConsoleAction, HostConsoleHandler, HostConsoleReply};
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RoomControlCommand {
-    Pause,
-    Resume,
-    Step(u32),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct RoomControlStatus {
-    pub paused: bool,
-    pub pending_steps: u32,
-    pub sim_tick: u32,
-    pub stepped_ticks: u64,
-    pub max_step_budget: u32,
-}
 
 /// Geometry sampling and dual-collision comparison provider supplied by the
 /// host server so `orpheus-inspector` stays decoupled from simulation internals.

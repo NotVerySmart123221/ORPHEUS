@@ -1235,16 +1235,24 @@ name = "orpheus-sim"
 version = "0.0.0"
 dependencies = [
  "bevy_ecs",
+ "flate2",
+ "getrandom 0.3.4",
+ "indexmap",
+ "mlua",
  "orpheus-collision",
  "orpheus-content",
  "orpheus-core",
+ "orpheus-lua-mod",
  "orpheus-physics",
  "orpheus-runtime",
  "orpheus-statescript",
  "orpheus-wire",
+ "orpheus-workshop",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

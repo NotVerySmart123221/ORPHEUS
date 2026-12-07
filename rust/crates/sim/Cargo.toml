@@ -5,22 +5,40 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Pure-data bevy_ecs simulation core, 7-stage command-frame pipeline, and unified EntityScriptHost for ORPHEUS"
+description = "Pure-data bevy_ecs simulation core, 7-stage command-frame pipeline, combat/replication runtime, and unified RoomScriptWorld for ORPHEUS"
 
 [lints]
 workspace = true
 
+[features]
+default = []
+lua-mods = ["dep:mlua", "dep:orpheus-lua-mod", "orpheus-physics/lua-mods"]
+lua-debug = ["lua-mods"]
+inspector = ["orpheus-statescript/node-observations", "orpheus-physics/inspector"]
+script-coverage = ["inspector", "orpheus-statescript/extended-node-observations"]
+test-support = ["orpheus-physics/inspector"]
+
 [dependencies]
 bevy_ecs = { version = "0.16.1", default-features = false, features = ["std"] }
+flate2 = "1.1"
+getrandom = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+mlua = { version = "=0.11.6", default-features = false, features = ["lua54", "vendored", "send"], optional = true }
 orpheus-collision = { path = "../collision" }
 orpheus-content = { path = "../content" }
 orpheus-core = { path = "../core" }
+orpheus-lua-mod = { path = "../lua-mod", optional = true }
 orpheus-physics = { path = "../physics" }
 orpheus-runtime = { path = "../runtime" }
 orpheus-statescript = { path = "../statescript" }
 orpheus-wire = { path = "../wire" }
+orpheus-workshop = { path = "../workshop" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
 
 [dev-dependencies]
+orpheus-physics = { path = "../physics", features = ["inspector"] }
 sha2 = "0.10"
+tempfile = "3"

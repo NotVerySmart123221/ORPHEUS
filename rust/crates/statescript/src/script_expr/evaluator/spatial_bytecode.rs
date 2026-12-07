@@ -60,7 +60,7 @@ impl Evaluator {
     pub(super) fn entities_in_radius(
         &mut self,
         fields: &serde_json::Map<String, Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         self.select_in_radius(fields, context, depth, false, |entity, _, _| {
@@ -72,7 +72,7 @@ impl Evaluator {
     pub(super) fn segment_clear(
         &mut self,
         fields: &serde_json::Map<String, Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let Some((origin, target)) = fields
@@ -93,7 +93,7 @@ impl Evaluator {
     pub(super) fn clamp_direction(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let mut angles = [[0.0; 2]; 2];
@@ -149,7 +149,7 @@ impl Evaluator {
     pub(super) fn ray_cast(
         &mut self,
         fields: &serde_json::Map<String, Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let Some(((origin, direction), max_distance)) = fields
@@ -194,7 +194,7 @@ impl Evaluator {
         origin: &Json,
         direction: &Json,
         max_distance: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<SpatialRay, EvalError> {
         let origin = self.segment_endpoint(origin, context, depth)?;
@@ -229,7 +229,7 @@ impl Evaluator {
     pub(super) fn entity_ray_cast(
         &mut self,
         fields: &serde_json::Map<String, Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let filter = fields.get("filter");
@@ -296,7 +296,7 @@ impl Evaluator {
     pub(super) fn segment_endpoint(
         &mut self,
         operand: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<[f64; 3], EvalError> {
         match self.config(operand, context, depth)? {
@@ -309,7 +309,7 @@ impl Evaluator {
 
     pub(super) fn spatial_line_clear(
         &mut self,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         origin: [f64; 3],
         target: [f64; 3],
     ) -> Result<bool, EvalError> {
@@ -324,7 +324,7 @@ impl Evaluator {
         area: &Json,
         delta: &Json,
         edge_scale: Option<&Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
     ) -> Result<Vec<(u32, f64)>, EvalError> {
         let area = area
             .as_object()
@@ -364,7 +364,7 @@ impl Evaluator {
     pub(super) fn finite_operand(
         &mut self,
         operand: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
     ) -> Result<Option<f64>, EvalError> {
         Ok(match self.config(operand, context, 0)? {
             Value::Integer(value) => Some(value as f64),
@@ -376,7 +376,7 @@ impl Evaluator {
     pub(super) fn select_in_radius<T>(
         &mut self,
         fields: &serde_json::Map<String, Json>,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         require_consistent_distance: bool,
         mut project: impl FnMut(u32, f64, f64) -> T,
@@ -475,7 +475,7 @@ impl Evaluator {
     pub(super) fn select_room_candidates<T>(
         &mut self,
         filter: &RoomEntityFilter,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         mut select: impl FnMut(SpatialCandidate) -> Option<T>,
     ) -> Result<Vec<(SpatialCandidate, T)>, EvalError> {
         let candidates = context
@@ -537,7 +537,7 @@ impl Evaluator {
     pub(super) fn spatial_cone(
         &mut self,
         cone: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<SpatialCone, EvalError> {
         let Some((direction, half_angle)) = cone
@@ -578,7 +578,7 @@ impl Evaluator {
     pub(super) fn expression(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let Expression {

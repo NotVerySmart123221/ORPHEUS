@@ -10,11 +10,11 @@ use crate::{
 };
 
 use super::super::shapes::pool_number;
-use super::{InitFault, Issue, Startup, StateKey, StateKind, Vm, World, field, source_key};
+use super::{InitFault, Issue, Startup, StateKey, StateKind, Vm, field, source_key};
 
 const MAX_TRACKED_TARGETS: usize = 64;
 
-impl<W: World> Vm<'_, '_, '_, W> {
+impl Vm<'_, '_, '_> {
     pub(super) fn sample_view_targets(
         &mut self,
         key: StateKey,

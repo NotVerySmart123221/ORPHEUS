@@ -1,6 +1,6 @@
 use super::*;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     #[inline(never)]
     pub(in crate::script_init) fn begin(
         &mut self,
@@ -719,9 +719,13 @@ impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
                     && registration.shape(
                         node.is_state()
                             && !node.is_action()
-                            && field(&node.fields, "m_DD792FF0").as_u64() == Some(3)
-                            && !field(field(&node.fields, "m_modifyHealth"), "m_knockbackRings")
-                                .is_null(),
+                            && (field(&node.fields, "m_modifyHealth").is_null()
+                                || (field(&node.fields, "m_DD792FF0").as_u64() == Some(3)
+                                    && !field(
+                                        field(&node.fields, "m_modifyHealth"),
+                                        "m_knockbackRings",
+                                    )
+                                    .is_null())),
                     )
                 {
                     StateKind::ModifyHealth

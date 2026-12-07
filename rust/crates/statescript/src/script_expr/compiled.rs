@@ -212,7 +212,7 @@ impl Evaluator {
     pub fn evaluate_compiled(
         &mut self,
         expr: &CompiledExpr,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let mut idx = 0usize;

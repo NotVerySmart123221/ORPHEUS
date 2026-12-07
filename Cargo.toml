@@ -148,13 +148,14 @@ harness = false
 [dev-dependencies]
 criterion = { version = "=0.7.0", default-features = false, features = ["cargo_bench_support"] }
 orpheus-physics = { path = "rust/crates/physics", features = ["inspector"] }
+orpheus-sim = { path = "rust/crates/sim", features = ["test-support"] }
 
 [features]
 default = []
-lua-mods = ["dep:mlua", "dep:orpheus-lua-mod", "orpheus-physics/lua-mods"]
-lua-debug = ["lua-mods"]
-inspector = ["dep:orpheus-inspector", "orpheus-statescript/node-observations", "orpheus-physics/inspector"]
-script-coverage = ["inspector", "orpheus-statescript/extended-node-observations"]
+lua-mods = ["dep:mlua", "dep:orpheus-lua-mod", "orpheus-physics/lua-mods", "orpheus-sim/lua-mods"]
+lua-debug = ["lua-mods", "orpheus-sim/lua-debug"]
+inspector = ["dep:orpheus-inspector", "orpheus-statescript/node-observations", "orpheus-physics/inspector", "orpheus-sim/inspector"]
+script-coverage = ["inspector", "orpheus-statescript/extended-node-observations", "orpheus-sim/script-coverage"]
 
 [dependencies]
 bevy_ecs = { version = "0.16.1", default-features = false, features = ["std"] }
@@ -199,21 +200,12 @@ debug = false
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.orpheus-statescript]
-opt-level = 0
-
-[profile.test.package.orpheus-statescript]
-opt-level = 0
-
 [profile.playtest]
 inherits = "release"
 opt-level = 1
 codegen-units = 256
 incremental = true
 debug = false
-
-[profile.playtest.package.orpheus-statescript]
-opt-level = 0
 
 [profile.gametest]
 inherits = "release"
@@ -222,6 +214,3 @@ codegen-units = 256
 incremental = true
 debug = false
 debug-assertions = true
-
-[profile.gametest.package.orpheus-statescript]
-opt-level = 0

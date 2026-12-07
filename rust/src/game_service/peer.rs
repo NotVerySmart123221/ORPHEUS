@@ -128,9 +128,7 @@ pub(super) fn script_record(
     })
 }
 
-pub(crate) fn player_entity(slot: usize) -> u32 {
-    0xa000_0000 | ((slot as u32 + 1) << 8)
-}
+pub(crate) use crate::world::player_entity;
 
 impl Peer {
     pub(super) fn new(owner: u32) -> Self {

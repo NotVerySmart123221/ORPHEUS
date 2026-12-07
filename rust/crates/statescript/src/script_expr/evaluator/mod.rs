@@ -148,7 +148,7 @@ fn health_amount(
     value: &Value,
     kind: Option<PoolKind>,
     maximum: bool,
-    context: &mut impl Context,
+    context: &mut dyn Context,
 ) -> Option<f64> {
     match value {
         Value::Entity(0) => Some(0.0),
@@ -176,7 +176,7 @@ mod config_vars;
 mod spatial_bytecode;
 
 impl Evaluator {
-    pub(super) fn new(limit: usize, context: &impl Context) -> Self {
+    pub(super) fn new(limit: usize, context: &dyn Context) -> Self {
         Self {
             limit,
             steps: 0,
@@ -190,7 +190,7 @@ impl Evaluator {
     pub(super) fn collect_group(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         out: &mut Vec<Value>,
     ) -> Result<(), EvalError> {
@@ -289,7 +289,7 @@ impl Evaluator {
     pub(super) fn filter_array(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let mut items = Vec::new();
@@ -315,7 +315,7 @@ impl Evaluator {
     pub(super) fn transform_entity_vector(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let entity =
@@ -394,7 +394,7 @@ impl Evaluator {
     pub(super) fn fold_array(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let mut items = Vec::new();
@@ -435,7 +435,7 @@ impl Evaluator {
         result
     }
 
-    pub(super) fn parameter(&self, context: &mut impl Context, id: u32) -> Value {
+    pub(super) fn parameter(&self, context: &mut dyn Context, id: u32) -> Value {
         if let Some((_, value)) = self
             .scoped_parameters
             .iter()
@@ -463,7 +463,7 @@ impl Evaluator {
     pub(super) fn authored_value(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         self.charge()?;
@@ -476,7 +476,7 @@ impl Evaluator {
     pub(super) fn authored_pairs(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         let unsupported = || EvalError::UnsupportedConfig("STU_7757D403".into());
@@ -507,7 +507,7 @@ impl Evaluator {
     pub(super) fn config(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
     ) -> Result<Value, EvalError> {
         self.config_with_initial(config, context, depth, Value::Null)
@@ -517,7 +517,7 @@ impl Evaluator {
     pub(super) fn scalar_config(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         initial: Value,
     ) -> Result<Value, EvalError> {
@@ -527,7 +527,7 @@ impl Evaluator {
     pub(super) fn config_with_initial(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         initial: Value,
     ) -> Result<Value, EvalError> {
@@ -537,7 +537,7 @@ impl Evaluator {
     pub(super) fn config_in_mode(
         &mut self,
         mut config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         mut depth: usize,
         initial: Value,
         scalar: bool,
@@ -594,7 +594,7 @@ impl Evaluator {
     pub(super) fn config_value(
         &mut self,
         config: &Json,
-        context: &mut impl Context,
+        context: &mut dyn Context,
         depth: usize,
         initial: Value,
     ) -> Result<Value, EvalError> {

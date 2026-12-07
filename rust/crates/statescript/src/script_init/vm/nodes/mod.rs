@@ -33,7 +33,7 @@ use crate::script_init::{
     },
     world::{
         CreationKind, EntityCreation, Relocation, RoomMessage, ScriptedMotion, Site,
-        SweptDisplacement, VelocityAxis, VelocityOp, World,
+        SweptDisplacement, VelocityAxis, VelocityOp,
     },
 };
 
@@ -62,7 +62,7 @@ mod arrays_entities;
 mod begin_activate;
 mod begin_state;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn run_node(
         &mut self,
         id: u16,

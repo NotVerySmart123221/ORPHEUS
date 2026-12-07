@@ -277,7 +277,7 @@ pub(super) fn check_tag_set(
     config: &Json,
     condition: TagCondition,
     entity: u32,
-    context: &mut impl Context,
+    context: &mut dyn Context,
 ) -> Result<TagCheck, EvalError> {
     let tags = if config.is_null() {
         &[]
@@ -501,7 +501,7 @@ pub(super) fn lookup(key: &Value, scope: Scope) -> Option<Variable> {
 pub(super) fn entity_member(
     object: &Value,
     key: &Value,
-    context: &mut impl Context,
+    context: &mut dyn Context,
 ) -> Result<Value, EvalError> {
     if let Value::IdentifierMap(map) = object {
         return Ok(map
@@ -557,7 +557,7 @@ pub(super) fn vector(value: &Value) -> [f64; 3] {
 
 pub(super) fn vector_position(
     value: &Value,
-    context: &mut impl Context,
+    context: &mut dyn Context,
 ) -> Result<Option<[f64; 3]>, EvalError> {
     match super::first_scalar(value) {
         Some(Value::Vector(parts)) => Ok(Some(*parts)),
@@ -589,7 +589,7 @@ pub(super) fn arithmetic(
     opcode: u8,
     a: &Value,
     b: &Value,
-    context: &mut impl Context,
+    context: &mut dyn Context,
 ) -> Result<Value, EvalError> {
     let a = super::first_scalar(a).unwrap_or(a);
     let b = super::first_scalar(b).unwrap_or(b);

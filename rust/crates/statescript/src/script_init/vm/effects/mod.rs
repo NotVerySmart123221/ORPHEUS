@@ -26,7 +26,7 @@ use crate::script_init::{
     types::{ChasePayload, InitFault, Issue, ReportedShot, ShotEvent, StateKind},
     world::{
         AiBehaviorRequest, AiControlOverride, AiFacing, AiWeaponOverride, PetSpawn, Site,
-        TargetTagEffect, VelocityAxis, VelocityOp, World,
+        TargetTagEffect, VelocityAxis, VelocityOp,
     },
 };
 
@@ -35,7 +35,7 @@ mod motion_waves;
 mod tracking_ai;
 mod weapons_stacks;
 
-impl<'graph, 'world, 'machine, W: World> Vm<'graph, 'world, 'machine, W> {
+impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     pub(in crate::script_init) fn place_spray(
         &mut self,
         key: StateKey,
