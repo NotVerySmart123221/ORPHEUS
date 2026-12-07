@@ -4684,3 +4684,93 @@ fn script_reference_entity_selects_the_native_reference_without_a_caller_overrid
         assert_eq!(evaluate(&config, &mut host).ok(), expected);
     }
 }
+
+#[test]
+fn native_filter_masks_combine_class_and_relation_any_all_and_exclude() {
+    struct Host<'a> {
+        fixture: &'a Json,
+        case: &'a Json,
+    }
+    impl Context for Host<'_> {
+        fn owner(&mut self) -> Value {
+            Value::Entity(self.fixture["source"].as_u64().unwrap() as u32)
+        }
+        fn variable(&mut self, _: Variable) -> Value {
+            Value::Entity(self.case["target"].as_u64().unwrap() as u32)
+        }
+        fn entity_filter_flags(&mut self, entity: u32) -> Option<u64> {
+            if entity == self.fixture["source"].as_u64().unwrap() as u32 {
+                self.fixture["source_flags"].as_u64()
+            } else {
+                self.case["target_flags"].as_u64()
+            }
+        }
+        fn entities_hostile(&mut self, _: u32, _: u32, _: bool) -> Option<bool> {
+            self.case["hostile"].as_bool()
+        }
+        fn scene_filter_policy(&mut self, _: &Json) -> Option<SceneFilterPolicy> {
+            Some(SceneFilterPolicy {
+                relation: FilterRelation::Any,
+                predicate: FilterPredicate::None,
+            })
+        }
+    }
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/native-filter-masks-v1.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let masks = std::array::from_fn(|i| case["entity_masks"][i].as_u64().unwrap());
+        let relationships =
+            std::array::from_fn(|i| case["relationship_masks"][i].as_u64().unwrap());
+        let expected = case["expected"].as_bool().unwrap();
+        let same = case["target"] == fixture["source"];
+        let flags = if same {
+            fixture["source_flags"].as_u64().unwrap()
+        } else {
+            case["target_flags"].as_u64().unwrap()
+        };
+        assert_eq!(
+            matches_native_filter_masks(
+                flags,
+                masks,
+                relationships,
+                case["hostile"].as_bool().unwrap(),
+                same
+            ),
+            expected,
+            "{}",
+            case["name"]
+        );
+        let filter = json!({
+            "$": "STUConfigVarFilter",
+            "m_84065FD1": masks[0],
+            "m_1E14CCA8": masks[1],
+            "m_4EA686DB": masks[2],
+            "m_27CF71D5": relationships[0],
+            "m_66747E7D": relationships[1],
+            "m_89831602": relationships[2],
+        });
+        let query = json!({
+            "$": "STU_AC829876",
+            "m_filter": filter,
+            "m_entity": {
+                "$": "STUConfigVarDynamic",
+                "m_identifier": 2,
+                "m_60DB8F99": false,
+            }
+        });
+        assert_eq!(
+            evaluate(
+                &query,
+                &mut Host {
+                    fixture: &fixture,
+                    case
+                }
+            ),
+            Ok(Value::Bool(expected)),
+            "{}",
+            case["name"]
+        );
+    }
+}

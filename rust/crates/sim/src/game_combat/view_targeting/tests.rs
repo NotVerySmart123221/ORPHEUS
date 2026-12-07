@@ -88,6 +88,7 @@ fn view_query_ranks_visible_actors_and_rejects_unavailable_profiles() {
         source,
         offset: [0.0, 1.0, 0.0],
         eye_heading: None,
+        eye_pitch: None,
         range: 23.0,
         aperture: 34.0,
         limit: 8,

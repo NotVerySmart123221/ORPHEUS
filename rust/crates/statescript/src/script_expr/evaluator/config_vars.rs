@@ -1204,7 +1204,24 @@ impl Evaluator {
         diagnostic_class: &str,
     ) -> Result<Value, EvalError> {
         let unsupported = || EvalError::UnsupportedConfig(diagnostic_class.into());
-        let policy = context.scene_filter_policy(filter);
+        // Retail recipient graphs use the 0x04 relationship bit on their own
+        // body before granting credit. Self identity is authoritative even
+        // on an NPC host without a roster. Preserve all mask and tag clauses.
+        let self_relation = child(filter, "m_66747E7D").as_u64() == Some(4)
+            && ["m_27CF71D5", "m_89831602"].into_iter().all(|name| {
+                let value = child(filter, name);
+                value.is_null() || value.as_u64() == Some(0)
+            })
+            && child(filter, "m_condition").is_null()
+            && context.owner() == Value::Entity(entity);
+        let policy = if self_relation {
+            Some(SceneFilterPolicy {
+                relation: FilterRelation::Any,
+                predicate: FilterPredicate::None,
+            })
+        } else {
+            context.scene_filter_policy(filter)
+        };
         let [any, all, exclude] = filter_masks(filter, policy.is_some()).ok_or_else(unsupported)?;
         if !valid_entity(entity) {
             return Ok(Value::Bool(false));
@@ -1214,30 +1231,81 @@ impl Evaluator {
         let flags = needs_flags
             .then(|| context.entity_filter_flags(entity))
             .flatten();
-        if flags.is_some_and(|flags| !matches_entity_masks([any, all, exclude], flags)) {
-            return Ok(Value::Bool(false));
-        }
-        if let Some(policy) = policy.filter(|policy| policy.relation != FilterRelation::Any) {
+        let relationships = ["m_27CF71D5", "m_66747E7D", "m_89831602"]
+            .map(|field| child(filter, field).as_u64().unwrap_or(0));
+        let native_relationships =
+            policy.is_some() && !self_relation && relationships.iter().any(|&mask| mask != 0);
+        if native_relationships {
+            if flags.is_some_and(|flags| {
+                flags & all != all
+                    || flags & exclude != 0
+                    || (relationships[0] == 0 && any != ANY_ENTITY_MASK && flags & any == 0)
+            }) {
+                return Ok(Value::Bool(false));
+            }
+            if relationships.iter().any(|&mask| mask & !7 != 0) {
+                return Err(unsupported());
+            }
             let Value::Entity(owner) = context.owner() else {
                 return Err(unsupported());
             };
-            let source = context.entity_filter_flags(owner).ok_or_else(unsupported)?;
-            let target = flags
-                .or_else(|| context.entity_filter_flags(entity))
-                .ok_or_else(unsupported)?;
-            let source = (source >> 23) & 31;
-            let target = (target >> 23) & 31;
-            if source == 0 || target == 0 {
+            let same = owner == entity;
+            let source = context.entity_filter_flags(owner);
+            let target = flags.or_else(|| context.entity_filter_flags(entity));
+            let hostile = if same {
+                false
+            } else if let Some(hostile) = context.entities_hostile(owner, entity, false) {
+                hostile
+            } else {
+                let source = source.ok_or_else(unsupported)?;
+                let target = target.ok_or_else(unsupported)?;
+                let a = (source >> 23) & 31;
+                let b = (target >> 23) & 31;
+                if a == 0 || b == 0 {
+                    return Ok(Value::Bool(false));
+                }
+                a.trailing_zeros() != b.trailing_zeros()
+            };
+            let flags = if needs_flags {
+                target.ok_or_else(unsupported)?
+            } else {
+                target.unwrap_or(0)
+            };
+            if !super::super::matches_native_filter_masks(
+                flags,
+                [any, all, exclude],
+                relationships,
+                hostile,
+                same,
+            ) {
                 return Ok(Value::Bool(false));
             }
-            let friendly = source.trailing_zeros() == target.trailing_zeros();
-            if match policy.relation {
-                FilterRelation::Any => false,
-                FilterRelation::Hostile => friendly,
-                FilterRelation::Friendly => !friendly,
-                FilterRelation::FriendlyOther => !friendly || entity == owner,
-            } {
+        } else {
+            if flags.is_some_and(|flags| !matches_entity_masks([any, all, exclude], flags)) {
                 return Ok(Value::Bool(false));
+            }
+            if let Some(policy) = policy.filter(|policy| policy.relation != FilterRelation::Any) {
+                let Value::Entity(owner) = context.owner() else {
+                    return Err(unsupported());
+                };
+                let source = context.entity_filter_flags(owner).ok_or_else(unsupported)?;
+                let target = flags
+                    .or_else(|| context.entity_filter_flags(entity))
+                    .ok_or_else(unsupported)?;
+                let source = (source >> 23) & 31;
+                let target = (target >> 23) & 31;
+                if source == 0 || target == 0 {
+                    return Ok(Value::Bool(false));
+                }
+                let friendly = source.trailing_zeros() == target.trailing_zeros();
+                if match policy.relation {
+                    FilterRelation::Any => false,
+                    FilterRelation::Hostile => friendly,
+                    FilterRelation::Friendly => !friendly,
+                    FilterRelation::FriendlyOther => !friendly || entity == owner,
+                } {
+                    return Ok(Value::Bool(false));
+                }
             }
         }
         let mut unknown = needs_flags && flags.is_none();

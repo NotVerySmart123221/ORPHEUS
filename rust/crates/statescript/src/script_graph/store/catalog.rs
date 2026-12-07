@@ -346,7 +346,7 @@ impl GraphStore {
                 let view_track = node.view_track();
                 requirements.actor_rays |= view_track
                     .as_ref()
-                    .is_some_and(|track| view_sight_profiles.contains_key(&track.profile));
+                    .is_some_and(|track| track.profile.is_some());
                 if node.class == "STU_4BBC5D09"
                     || node.declares_health_change_action()
                     || node.declares_room_message_action()

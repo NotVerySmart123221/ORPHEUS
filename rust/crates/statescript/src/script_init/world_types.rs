@@ -58,6 +58,8 @@ pub struct ViewTargetQuery<'a> {
     pub offset: [f64; 3],
     /// When set, the vector is a world-space eye origin and the heading is in degrees.
     pub eye_heading: Option<f64>,
+    /// Current input pitch in degrees for sight-tested casts from the player's eye.
+    pub eye_pitch: Option<f64>,
     pub range: f64,
     pub aperture: f64,
     pub limit: usize,
