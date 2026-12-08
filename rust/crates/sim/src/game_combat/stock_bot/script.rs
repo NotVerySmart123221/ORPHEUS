@@ -267,6 +267,23 @@ impl StockBotScript {
         self.check_projection(result);
     }
 
+    pub(in super::super::super) fn frame(&self) -> u32 {
+        self.frame
+    }
+
+    pub(in super::super::super) fn movement_modifiers(
+        &self,
+    ) -> Option<BTreeMap<crate::mover_modifiers::ModifierKey, crate::mover_modifiers::Modifier>>
+    {
+        if self.faulted || self.subject_comp().dead {
+            return Some(BTreeMap::new());
+        }
+        // check_projection already retires public script faults. A diagnostic
+        // in an isolated private root must not freeze previously published
+        // movement controls (including their later removal).
+        self.component.published_movement_modifiers().cloned()
+    }
+
     pub(in super::super::super) fn take_velocity_changes(
         &mut self,
     ) -> Vec<(u32, crate::mover::VelocityChange)> {
@@ -679,6 +696,53 @@ impl StockBotScript {
             requests
         } else {
             Vec::new()
+        }
+    }
+
+    /// Recipient MoveTo states are body motion, independent of AI placement
+    /// graphs and movement input restrictions applied by the recipient itself.
+    pub(in super::super::super) fn owner_move(
+        &self,
+    ) -> Option<(script_init::MoveToKey, [f64; 3], f64)> {
+        if self.faulted || self.subject_comp().dead {
+            return None;
+        }
+        let mut requests = self
+            .component
+            .snapshot()?
+            .instances
+            .iter()
+            .filter(|(_, instance)| !instance.is_server_only())
+            .flat_map(|(&id, instance)| {
+                instance.states.iter().filter_map(move |(&raw, state)| {
+                    if !matches!(state.kind, script_init::StateKind::MoveTo { .. }) {
+                        return None;
+                    }
+                    let (destination, speed) = state.move_request()?;
+                    Some((
+                        script_init::MoveToKey {
+                            instance: id,
+                            raw,
+                            activation: state.activation,
+                            start_ms: state.start_ms,
+                        },
+                        destination,
+                        speed,
+                    ))
+                })
+            });
+        let request = requests.next()?;
+        requests.next().is_none().then_some(request)
+    }
+
+    pub(in super::super::super) fn report_move(
+        &mut self,
+        frame: u32,
+        key: script_init::MoveToKey,
+        outcome: script_init::MoveOutcome,
+    ) {
+        if let Err(error) = self.component.queue_move_result(frame, key, outcome) {
+            self.stop_script(error);
         }
     }
 

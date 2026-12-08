@@ -812,6 +812,10 @@ impl Component {
             .then(|| self.machine.movement_modifiers.clone()))
     }
 
+    pub fn published_movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {
+        (!self.halted).then_some(&self.machine.movement_modifiers)
+    }
+
     /// Read active channel-2 `MOVE_DIRECTION` vector modifiers published by
     /// `STU_316CFEF2` states (e.g. Doomfist Rocket Punch `0x0D06:76`).
     pub fn direction_modifiers(&self) -> Option<&BTreeMap<ModifierKey, DirectionModifier>> {

@@ -104,21 +104,21 @@ pub fn directed_throttles(
     [angle.sin() * length, angle.cos() * length]
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Interval {
     modifier: Modifier,
     start: u32,
     end: Option<u32>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct DirectionInterval {
     modifier: DirectionModifier,
     start: u32,
     end: Option<u32>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ModifierTimeline {
     intervals: BTreeMap<ModifierKey, Interval>,
     directions: BTreeMap<ModifierKey, DirectionInterval>,

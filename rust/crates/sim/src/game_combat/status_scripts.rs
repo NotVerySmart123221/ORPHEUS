@@ -377,6 +377,9 @@ impl RoomSimulation {
                     let before_vitals = script.vitals_snapshot();
                     let outcome = script.status_script(op);
                     if outcome.is_ok() {
+                        if let Some(modifiers) = script.movement_modifiers() {
+                            bot.bot.track_movement_modifiers(script.frame(), &modifiers);
+                        }
                         let changes = script.take_velocity_changes();
                         if !changes.is_empty() && !bot.bot.dead && bot.vitals.death().is_none() {
                             bot.bot.queue_status_velocity_changes(changes);

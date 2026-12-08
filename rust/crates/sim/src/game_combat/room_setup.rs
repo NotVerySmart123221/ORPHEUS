@@ -564,16 +564,35 @@ impl RoomSimulation {
             if let Some(script) = state.stock_script.as_mut() {
                 let bot = &mut state.bot;
                 let before_vitals = script.vitals_snapshot();
+                let prior_move = script.owner_move();
+                if let Some((key, destination, speed)) = prior_move.filter(|_| !bot.dead) {
+                    if let Some(contacts) = &contacts {
+                        contacts.stage_bot(bot, tick);
+                    }
+                    if queries.ensure_bot_mover(bot)
+                        && let Some(outcome) = bot.follow_script_move(tick, destination, speed)
+                    {
+                        script.report_move(tick, key, outcome);
+                    }
+                } else {
+                    bot.end_script_move(tick);
+                }
                 let prior_walk = script.walk_request();
-                if let Some((destination, speed)) = prior_walk
-                    .filter(|_| !bot.dead && !bot.is_stunned(tick) && !bot.patrol_active())
-                {
+                if let Some((destination, speed)) = prior_walk.filter(|_| {
+                    prior_move.is_none() && !bot.dead && !bot.is_stunned(tick) && !bot.patrol_active()
+                }) {
                     if let Some(contacts) = &contacts {
                         contacts.stage_bot(bot, tick);
                     }
                     queries.step_ai_walk(bot, tick, destination, speed);
                 }
                 script.advance(tick, bot);
+                if prior_move.is_some() && script.owner_move().is_none() {
+                    bot.end_script_move(tick);
+                }
+                if let Some(modifiers) = script.movement_modifiers() {
+                    bot.track_movement_modifiers(tick, &modifiers);
+                }
                 let velocity_changes = script.take_velocity_changes();
                 if !velocity_changes.is_empty() && !bot.dead && state.vitals.death().is_none() {
                     bot.queue_status_velocity_changes(velocity_changes);

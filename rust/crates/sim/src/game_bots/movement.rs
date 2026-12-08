@@ -1,6 +1,18 @@
 use super::*;
 
 impl Bot {
+    /// Match the player mover's next-frame activation and retirement semantics.
+    pub(crate) fn track_movement_modifiers(
+        &mut self,
+        frame: u32,
+        active: &std::collections::BTreeMap<
+            crate::mover_modifiers::ModifierKey,
+            crate::mover_modifiers::Modifier,
+        >,
+    ) {
+        self.script_modifiers.track(frame, active);
+    }
+
     pub(crate) fn queue_status_velocity_changes(
         &mut self,
         changes: Vec<(u32, crate::mover::VelocityChange)>,
@@ -56,6 +68,10 @@ impl Bot {
         if self.combat_motion_tick == Some(tick) {
             return true;
         }
+        let base_settings = settings;
+        let active = self.script_modifiers.at(tick);
+        let settings = active.settings(base_settings);
+        let settings = &settings;
         let mut velocity = self.velocity;
         let continuing = self.combat_motion_tick.is_some()
             && (velocity != [0.0; 3] || (self.movement_flags & IN_AIR) != 0);
@@ -543,6 +559,48 @@ impl Bot {
         self.walk_to(tick, target, speed, true, false);
     }
 
+    /// Sweep an authored body drive directly; pathfinding and walking inputs
+    /// must not redirect a forced pull around obstacles or reject it as stunned.
+    pub(crate) fn follow_script_move(
+        &mut self,
+        tick: u32,
+        destination: [f64; 3],
+        speed: f64,
+    ) -> Option<crate::script_init::MoveOutcome> {
+        use crate::script_init::MoveOutcome;
+        self.script_move_active = true;
+        if self.dead || self.collision.is_none() {
+            return Some(MoveOutcome::Blocked);
+        }
+        if self.combat_motion_tick == Some(tick) {
+            return None;
+        }
+        self.walk_route = None;
+        let distance = |point: [f64; 3]| {
+            (destination[0] - point[0])
+                .hypot(destination[1] - point[1])
+                .hypot(destination[2] - point[2])
+        };
+        let before = distance(self.position);
+        self.walk_to(tick, destination, speed, false, false);
+        let remaining = distance(self.position);
+        // Use the owner mover's 1/1024 m completion precision and measured
+        // solver progress, so a blocked capsule cannot keep the state alive.
+        if remaining <= 1.0 / 1024.0 {
+            Some(MoveOutcome::Arrived)
+        } else if before - remaining < 1.0 / 2048.0 {
+            Some(MoveOutcome::Blocked)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn end_script_move(&mut self, tick: u32) {
+        if std::mem::take(&mut self.script_move_active) {
+            self.stop_objective(tick);
+        }
+    }
+
     pub(crate) fn follow_walk_request(
         &mut self,
         tick: u32,
@@ -736,7 +794,9 @@ impl Bot {
             throttles: self.held,
             input_frame,
             input_throttles: self.last_held,
-            gravity: GRAVITY_SCALE,
+            gravity: crate::mover_modifiers::narrow(
+                GRAVITY_SCALE * self.script_modifiers.at(tick).intent(11, 1.0),
+            ),
             ..Movement::default()
         }
     }

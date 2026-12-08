@@ -428,6 +428,8 @@ pub struct Bot {
     patrol_failed: bool,
     stunned_until: u32,
     velocity_changes: Vec<(u32, crate::mover::VelocityChange)>,
+    script_modifiers: crate::mover_modifiers::ModifierTimeline,
+    script_move_active: bool,
     combat_motion_tick: Option<u32>,
     anchor_return: Option<[f64; 3]>,
     rejoin_retry_tick: u32,
@@ -651,6 +653,8 @@ impl Bot {
             patrol_failed: false,
             stunned_until: 0,
             velocity_changes: Vec::new(),
+            script_modifiers: Default::default(),
+            script_move_active: false,
             combat_motion_tick: None,
             anchor_return: None,
             rejoin_retry_tick: 0,
@@ -874,6 +878,10 @@ impl Bot {
         script: &PatrolScript,
         mut ground: impl FnMut(f64, f64, f64, f64) -> Option<f64>,
     ) -> io::Result<()> {
+        if self.script_move_active && !self.dead {
+            self.last_tick = Some(tick);
+            return Ok(());
+        }
         // Apply passive gravity whenever a collision-backed bot is unsupported over empty air
         // (e.g. knocked off a cliff or ledge) instead of letting patrol/anchor logic walk mid-air.
         if !self.dead && self.collision.is_some() {
@@ -1320,6 +1328,7 @@ impl Bot {
         self.ally_separation = [0.0; 2];
         self.movement_blockers = None;
         self.clear_velocity_changes();
+        self.script_modifiers = Default::default();
         self.keys = false;
         self.held = [0; 2];
         self.stand();
