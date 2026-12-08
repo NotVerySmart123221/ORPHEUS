@@ -3095,6 +3095,12 @@
       "jump_pads": []
     },
     "0x0800000000000688": {
+      "ultimate_station": {
+        "mode": "0x0230000000000018",
+        "position": [51.0, 1.0, 38.7],
+        "radius": 1.35,
+        "height": 1.8
+      },
       "lethal_volumes": [
         {
           "min": [

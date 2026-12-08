@@ -348,7 +348,9 @@ pub struct EnvironmentCatalog {
 impl EnvironmentCatalog {
     /// Load the runtime map environment catalog, preserving built-in respawn defaults.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        let mut defaults = Self::from_json(include_str!("map_environment_defaults.json"))?;
+        let mut defaults = Self::from_json(include_str!(
+            "../../assets/data/map_environment_defaults.json"
+        ))?;
         let text = fs::read_to_string(path)?;
         for (map, mut configured) in Self::from_json(&text)?.maps {
             if let Some(shipped) = defaults.maps.get(&map) {
