@@ -65,6 +65,7 @@ pub enum ObservedProjectileEvent {
         id: u64,
         presentation: Arc<ObservedShot>,
         count: u16,
+        script_actors: Vec<Option<u32>>,
     },
     Position {
         id: u64,
@@ -136,6 +137,10 @@ impl RoomSimulation {
                     break;
                 }
             }
+            let script_actors: Vec<Option<u32>> = group
+                .iter()
+                .map(|launch| launch.presentation.as_ref().and_then(|p| p.script_actor))
+                .collect();
             let batch_id = u16::try_from(group.len())
                 .ok()
                 .filter(|&count| count > 0)
@@ -147,6 +152,7 @@ impl RoomSimulation {
                         id,
                         presentation,
                         count,
+                        script_actors,
                     });
                     Some(id)
                 });
@@ -180,10 +186,12 @@ impl RoomSimulation {
                 let reports = &mut self.services_mut().projectile_reports;
                 let id = reports.next_id;
                 reports.next_id = id.checked_add(1)?;
+                let script_actors = vec![presentation.script_actor; usize::from(count)];
                 reports.events.push(ObservedProjectileEvent::Launched {
                     id,
                     presentation: Arc::new(presentation),
                     count,
+                    script_actors,
                 });
                 Some(id)
             });

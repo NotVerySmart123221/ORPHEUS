@@ -616,7 +616,8 @@ impl WorldDelivery {
                     || self
                         .remote_players
                         .get(&entity)
-                        .is_some_and(|&(_, life)| life == BotLifetime::Live))
+                        .is_some_and(|&(_, life)| life == BotLifetime::Live)
+                    || self.projectile_scene_ready(entity))
                     && self.scene_views.get(&entity).is_some_and(|stream| {
                         stream.pending().any(|(pending, _, _)| pending == last)
                     })

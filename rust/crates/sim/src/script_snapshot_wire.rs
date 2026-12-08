@@ -204,7 +204,6 @@ impl ProjectedSnapshot {
     }
 
     /// Bind the projectile's own script to the same native entity its peer sees.
-    #[allow(dead_code)]
     pub(crate) fn rebind_entity(&mut self, entity: u32) {
         let from = self.entity;
         self.entity = entity;

@@ -44,6 +44,21 @@ impl<'a> SnapshotEncoder<'a> {
         )
     }
 
+    pub(crate) fn scene_instances(
+        &self,
+        snapshot: &Snapshot,
+        root: u16,
+        baseline: Option<&ProjectedSnapshot>,
+    ) -> Result<ProjectedSnapshot, SnapshotError> {
+        self.project_with_exclusions(
+            snapshot,
+            View::Observer,
+            baseline.map(|base| &base.entity_exclusions),
+            Some(root),
+            None,
+        )
+    }
+
     fn project_with_exclusions(
         &self,
         snapshot: &Snapshot,

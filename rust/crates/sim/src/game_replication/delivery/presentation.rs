@@ -1091,7 +1091,7 @@ impl WorldDelivery {
     }
 
     pub fn present_scene_scripts(&mut self, scene: &PreparedScene, tick: u32) -> io::Result<()> {
-        let _ = self.projectile_reference_aliases(scene.simulation());
+        let references = self.projectile_reference_aliases(scene.simulation());
         if let Some((gate_entity, team)) = scene.simulation().gate_team_entity() {
             let component = (self.gate_team_sent != Some(team)
                 && self.created.contains(&gate_entity))
@@ -1128,6 +1128,22 @@ impl WorldDelivery {
         }
         self.present_temporary_control(scene, tick)?;
         self.present_projectile_positions(scene.simulation(), tick)?;
+        for (projection, root) in scene.simulation().projectile_actor_projections() {
+            if let Some((owner, token, _)) = scene
+                .simulation()
+                .projectile_script_binding(projection.snapshot.entity)
+            {
+                if let Some(root) = root {
+                    for alias in
+                        self.projectile_script_aliases_for(projection.snapshot.entity, owner, token)
+                    {
+                        self.present_projectile_script(&projection, root, alias, &references)?;
+                    }
+                }
+            } else {
+                self.present_scene_script(projection)?;
+            }
+        }
         self.advance_observed_projectiles(tick)
     }
 

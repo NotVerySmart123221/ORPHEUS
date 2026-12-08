@@ -323,4 +323,60 @@ impl RoomSimulation {
             ))
         })
     }
+
+    pub fn projectile_script_binding(&self, entity: u32) -> Option<(u32, ProjectileToken, Vec3)> {
+        let dep = self.deployable(entity)?;
+        Some((dep.owner, dep.native_projectile_token?, dep.position))
+    }
+
+    pub fn projectile_actor_projections(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            crate::script_snapshot_wire::SceneProjection<'_>,
+            Option<u16>,
+        ),
+    > {
+        let graphs = self
+            .config()
+            .script_graphs
+            .as_ref()
+            .map(|(g, _)| g.as_ref());
+        let codecs = self.config().script_codecs.as_deref();
+        self.iter_deployables().filter_map(move |(_, deployable)| {
+            let (graphs, codecs) = graphs.zip(codecs)?;
+            let definition = graphs.persistent_projectile(deployable.definition)?;
+            let scripted = definition.components.contains("STUStatescriptComponent");
+            if !scripted
+                && deployable.native_projectile_token.is_none()
+                && deployable.pull.is_none()
+            {
+                return None;
+            }
+            let snapshot = deployable.component.as_ref()?.snapshot()?;
+            let root = if deployable.native_projectile_token.is_none()
+                && snapshot.initialization_complete()
+            {
+                None
+            } else {
+                let primary = definition.graphs.first().and_then(|binding| binding.graph);
+                let (&id, _) = snapshot.instances.iter().find(|(id, inst)| {
+                    primary.is_none_or(|primary| inst.graph == primary)
+                        && inst.parent.is_none()
+                        && !snapshot.diagnostics.iter().any(|d| {
+                            d.site.instance == **id
+                                && d.issue != crate::script_init::Issue::ObservationUnavailable
+                        })
+                })?;
+                Some(id)
+            };
+            Some((
+                crate::script_snapshot_wire::SceneProjection {
+                    snapshot,
+                    encoder: crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs),
+                },
+                root,
+            ))
+        })
+    }
 }

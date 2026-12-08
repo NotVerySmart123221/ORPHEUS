@@ -52,6 +52,7 @@ enum Flight {
 struct ProjectileView {
     shot: Arc<ObservedShot>,
     entities: Vec<u32>,
+    script_actors: Vec<Option<u32>>,
     pending: HashSet<u32>,
     phase: Phase,
     flights: Vec<Flight>,
@@ -243,17 +244,31 @@ impl ObservedProjectiles {
     pub(super) fn script_entities(&self, actor: u32) -> impl Iterator<Item = u32> + '_ {
         self.views
             .values()
-            .filter(move |view| {
-                view.shot.script_actor == Some(actor) && matches!(view.phase, Phase::Visible { .. })
+            .filter(|view| matches!(view.phase, Phase::Visible { .. }))
+            .flat_map(move |view| {
+                view.entities
+                    .iter()
+                    .copied()
+                    .zip(view.script_actors.iter().copied())
+                    .zip(view.flights.iter())
+                    .filter_map(move |((entity, bound), flight)| {
+                        (bound == Some(actor) && matches!(flight, Flight::Active)).then_some(entity)
+                    })
             })
-            .flat_map(|view| view.entities.iter().copied())
     }
 
     pub(super) fn script_entity_ready(&self, entity: u32) -> bool {
         self.views.values().any(|view| {
-            view.shot.script_actor.is_some()
-                && matches!(view.phase, Phase::Visible { .. })
-                && view.entities.contains(&entity)
+            matches!(view.phase, Phase::Visible { .. })
+                && view
+                    .entities
+                    .iter()
+                    .copied()
+                    .zip(view.script_actors.iter().copied())
+                    .zip(view.flights.iter())
+                    .any(|((ent, bound), flight)| {
+                        ent == entity && bound.is_some() && matches!(flight, Flight::Active)
+                    })
         })
     }
 
@@ -286,6 +301,7 @@ impl ObservedProjectiles {
                 id,
                 presentation,
                 count,
+                script_actors,
             } => {
                 if *count == 0
                     || usize::from(*count) > MAX_ENTITIES.saturating_sub(self.reserved.len())
@@ -305,11 +321,17 @@ impl ObservedProjectiles {
                         entities.push(candidate);
                     }
                 }
+                let resolved_actors = if script_actors.len() == usize::from(*count) {
+                    script_actors.clone()
+                } else {
+                    vec![presentation.script_actor; usize::from(*count)]
+                };
                 self.views.insert(
                     *id,
                     ProjectileView {
                         shot: Arc::clone(presentation),
                         entities,
+                        script_actors: resolved_actors,
                         pending: HashSet::new(),
                         phase: Phase::AwaitingSource,
                         flights: vec![Flight::Active; usize::from(*count)],
@@ -389,14 +411,26 @@ impl WorldDelivery {
                         }
                     }
                 }
-                if let ObservedProjectileEvent::Launched { presentation, .. } = event {
+                if let ObservedProjectileEvent::Launched {
+                    presentation,
+                    script_actors,
+                    ..
+                } = event
+                {
                     // A very short flight can retire before the next scene
-                    // projection. Remember it even when this owner predicts it.
-                    if let Some(actor) = presentation.script_actor {
-                        if self.projectile_references.remember(actor) {
-                            for stream in self.scene_views.values_mut() {
-                                stream.invalidate_observer_clean();
-                            }
+                    // projection. Remember every bound actor even when this owner predicts it.
+                    let mut remembered = false;
+                    for actor in script_actors
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .chain(presentation.script_actor)
+                    {
+                        remembered |= self.projectile_references.remember(actor);
+                    }
+                    if remembered {
+                        for stream in self.scene_views.values_mut() {
+                            stream.invalidate_observer_clean();
                         }
                     }
                     if presentation.skip_owner
@@ -783,6 +817,7 @@ mod tests {
                 script_actor: None,
             }),
             count: input.count,
+            script_actors: Vec::new(),
         }]);
         world.advance_observed_projectiles(launch).unwrap();
         assert!(outgoing(&mut world).is_empty());
@@ -1023,6 +1058,7 @@ mod tests {
                     script_actor: None,
                 }),
                 count: 1,
+                script_actors: Vec::new(),
             },
             // Completes at tick 102 (1 tick before SEND_EVERY=3 tick 102? Wait: 102 % 3 == 0,
             // or completes at 103 when sent_at=101 and 102 % 3 == 0).
@@ -1114,6 +1150,7 @@ mod tests {
                     script_actor: None,
                 }),
                 count: 1,
+                script_actors: Vec::new(),
             },
             ObservedProjectileEvent::Completed {
                 id: 9,
@@ -1219,6 +1256,7 @@ mod tests {
                 script_actor: None,
             }),
             count: 1,
+            script_actors: Vec::new(),
         }]);
         world.advance_observed_projectiles(100).unwrap();
         let creates = outgoing(&mut world);
