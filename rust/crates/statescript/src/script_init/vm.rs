@@ -431,10 +431,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if edge.pressed {
             let mut recheck = Vec::new();
             for condition in &self.graph(id).nodes {
-                if condition.class != "STU_7DEB522D"
-                    || (!configured(condition, "m_00994FF0")
-                        && !configured(condition, "m_87F97379"))
-                {
+                if condition.class != "STU_7DEB522D" || !condition.runs_on_server() {
                     continue;
                 }
                 if self.logical_button_id(id, condition, None) != Some(edge.button) {

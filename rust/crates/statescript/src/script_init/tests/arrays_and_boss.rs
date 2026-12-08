@@ -1,6 +1,68 @@
 use super::*;
 use crate::script_expr::EntityRelation;
 
+#[test]
+fn watch_supplies_the_previous_target_list_when_a_wave_reaches_another_body() {
+    let fixture = graph(
+        42,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")], &[])}),
+            ),
+            node(
+                1,
+                "STU_2F4E2E3F",
+                Some(0),
+                json!({
+                    "m_B7A3CF78":var(10,false), "m_48A8CDEC":var(11,false),
+                    "m_A70DB860":plug(&[(2,"m_inPlug")], &[])
+                }),
+            ),
+            node(
+                2,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({"m_out_Var":var(12,false), "m_value":var(11,false)}),
+            ),
+        ],
+        json!([1]),
+        json!([0]),
+    );
+    let mut root = Root::new(1, 42);
+    let first = Value::Array(vec![Value::Entity(8)]);
+    let both = Value::Array(vec![Value::Entity(8), Value::Entity(9)]);
+    root.variables.insert(10, Value::Array(vec![]));
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture])),
+        123,
+        Variables::new(),
+        vec![root],
+        0,
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    for (frame, targets, previous) in [
+        (1, first.clone(), Value::Array(vec![])),
+        (2, both.clone(), first.clone()),
+        (3, both, first),
+    ] {
+        component
+            .set_instance_variable(1, 10, targets, &mut EmptyWorld)
+            .unwrap();
+        component.advance_frame(frame, &mut EmptyWorld).unwrap();
+        assert_eq!(
+            component.snapshot().unwrap().instances[&1]
+                .variables
+                .get(&12),
+            Some(&previous)
+        );
+    }
+}
+
 fn array_insert_fixture(
     initial: Value,
     value: Value,

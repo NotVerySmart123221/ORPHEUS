@@ -733,19 +733,25 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             return Ok(());
         }
         let removes_self = field(&node.fields, "m_154DBA91");
-        let client_ends = if removes_self.is_null() {
-            false
-        } else {
-            let Some(value) = self.evaluate(id, node, removes_self, None) else {
-                return Ok(());
-            };
-            truthy(&value)
-        };
+        if !removes_self.is_null() && self.evaluate(id, node, removes_self, None).is_none() {
+            return Ok(());
+        }
         let delay_ms = delay.max(0.0) as u64;
         self.post_after(id, delay_ms, Event::Timer(key.raw, 1))?;
-        if !client_ends {
-            self.post_after(id, delay_ms, Event::Finish(key.raw))?;
+        if self
+            .world
+            .native_model_animation_lifecycle(self.site(id, node))
+        {
+            let hold = field(&node.fields, "m_2DEAE6A9");
+            if !hold.is_null()
+                && self
+                    .evaluate(id, node, hold, None)
+                    .is_some_and(|value| truthy(&value))
+            {
+                return Ok(());
+            }
         }
+        self.post_after(id, delay_ms, Event::Finish(key.raw))?;
         Ok(())
     }
 
