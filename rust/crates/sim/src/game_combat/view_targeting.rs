@@ -2,7 +2,7 @@
 
 use serde_json::Value as Json;
 
-use super::RoomSpatialFrame;
+use super::{RoomSpatialFrame, script_requests::ActorHealthSnapshot};
 use crate::{
     contact_triangle::closest_segments,
     game_hitscan::{TargetPose, direction_for_angles},
@@ -84,7 +84,8 @@ impl Camera {
         let surface = if gap > pose.radius {
             along(point, delta(axis, point), pose.radius / gap)
         } else {
-            point
+            // aim axis already intersects capsule so cone error is zero
+            axis
         };
         let direction = delta(surface, self.origin);
         dot(direction, self.forward) >= norm(direction) * cosine
@@ -102,6 +103,7 @@ fn delta(a: Vec3, b: Vec3) -> Vec3 {
 enum Metric {
     Screen,
     Distance,
+    MissingHealth,
 }
 
 struct Score {
@@ -122,18 +124,19 @@ impl Score {
             return None;
         }
         let config = &row["m_84E5DE4E"];
+        let (metric, minimum_field, maximum_field) = match config["$"].as_str()? {
+            "STU_2FD4C482" => (Metric::Screen, "m_ABC68B33", "m_2AFC083F"),
+            "STU_AD7331B0" => (Metric::Distance, "m_ABC68B33", "m_2AFC083F"),
+            "STU_153DF0E5" => (Metric::MissingHealth, "m_9EAAA93E", "m_66B151A2"),
+            _ => return None,
+        };
         if !config
             .as_object()?
             .keys()
-            .all(|field| matches!(field.as_str(), "$" | "m_ABC68B33" | "m_2AFC083F"))
+            .all(|field| field == "$" || field == minimum_field || field == maximum_field)
         {
             return None;
         }
-        let metric = match config["$"].as_str()? {
-            "STU_2FD4C482" => Metric::Screen,
-            "STU_AD7331B0" => Metric::Distance,
-            _ => return None,
-        };
         let number = |config: &Json| {
             if !config
                 .as_object()?
@@ -149,10 +152,10 @@ impl Score {
                 _ => None,
             }
         };
-        let minimum = number(&config["m_ABC68B33"])?;
-        let span = number(&config["m_2AFC083F"])? - minimum;
+        let minimum = number(&config[minimum_field])?;
+        let span = number(&config[maximum_field])? - minimum;
         let weight = number(&row["m_weight"])?;
-        (span.is_finite() && span > 0.0 && weight >= 0.0).then_some(Self {
+        (span.is_finite() && span > 0.0 && weight.is_finite()).then_some(Self {
             metric,
             minimum,
             span,
@@ -160,10 +163,22 @@ impl Score {
         })
     }
 
-    fn evaluate(&self, camera: &Camera, pose: TargetPose) -> f64 {
+    fn evaluate(
+        &self,
+        camera: &Camera,
+        pose: TargetPose,
+        health: Option<ActorHealthSnapshot>,
+    ) -> f64 {
         let value = match self.metric {
             Metric::Screen => camera.screen_distance(pose),
             Metric::Distance => norm(delta(pose.feet, camera.origin)),
+            Metric::MissingHealth => {
+                // native C9885F: max - current; missing component receives 100-point penalty
+                let Some(health) = health else {
+                    return 100.0;
+                };
+                health.max_total - health.total
+            }
         };
         ((value - self.minimum) / self.span).clamp(0.0, 1.0) * self.weight
     }
@@ -176,7 +191,14 @@ impl RoomSpatialFrame {
         }
         let camera = if let Some(heading) = query.eye_heading {
             let yaw = (heading * (65_536.0 / 360.0)).round() as i32;
-            Camera::new(query.offset, query.offset, [yaw, 0], [0.0; 3])
+            let pitch = if let Some(pitch) = query.eye_pitch {
+                (pitch * (65_536.0 / 360.0)).round() as i32
+            } else if query.profile != 0 {
+                self.actor_pose(query.source)?.1[1]
+            } else {
+                0
+            };
+            Camera::new(query.offset, query.offset, [yaw, pitch], [0.0; 3])
         } else {
             query.sight?;
             let (feet, angles) = self.actor_pose(query.source)?;
@@ -217,7 +239,7 @@ impl RoomSpatialFrame {
             }
             let score: f64 = scoring
                 .iter()
-                .map(|term| term.evaluate(&camera, pose))
+                .map(|term| term.evaluate(&camera, pose, target.health_snapshot))
                 .sum();
             if !score.is_finite() {
                 return None;

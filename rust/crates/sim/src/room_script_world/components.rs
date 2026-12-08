@@ -154,6 +154,7 @@ pub(crate) struct ScriptPoseComponent {
     pub(crate) model_hardpoints: Option<Arc<ModelHardpoints>>,
     pub(crate) recall_history: VecDeque<(u32, [f64; 3], f64)>,
     pub(crate) command_views: VecDeque<ScriptCommandView>,
+    pub(crate) wall_contacts: BTreeSet<Site>,
 }
 
 impl Default for ScriptPoseComponent {
@@ -172,6 +173,7 @@ impl Default for ScriptPoseComponent {
             model_hardpoints: None,
             recall_history: VecDeque::new(),
             command_views: VecDeque::new(),
+            wall_contacts: BTreeSet::new(),
         }
     }
 }

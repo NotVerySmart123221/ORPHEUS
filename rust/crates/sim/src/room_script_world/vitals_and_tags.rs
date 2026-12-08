@@ -760,6 +760,40 @@ impl RoomScriptWorld<'_> {
         })
     }
 
+    pub(super) fn ecs_entities_friendly(
+        &self,
+        site: Site,
+        source: u32,
+        target: u32,
+        option: bool,
+    ) -> Option<bool> {
+        if self.owner_input().is_none()
+            || !self.is_owner_site(site)
+            || self
+                .vitals_comp()
+                .is_some_and(|v| v.vitals.death().is_some())
+            || option
+        {
+            return None;
+        }
+        let own = self.subject_comp()?.entity;
+        let known_actor = |entity: u32| {
+            entity == own
+                || self.spatial_frame().is_some_and(|frame| {
+                    frame.actor_alive(entity)
+                        && frame
+                            .candidates()
+                            .iter()
+                            .any(|actor| actor.entity == entity)
+                })
+        };
+        if !known_actor(source) || !known_actor(target) {
+            return None;
+        }
+        self.ecs_entities_hostile(site, source, target, false)
+            .map(|hostile| !hostile)
+    }
+
     pub(super) fn ecs_settled_entities_hostile(
         &self,
         site: Site,

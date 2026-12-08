@@ -215,12 +215,15 @@ impl RoomScriptWorld<'_> {
             return None;
         }
         let frame = self.spatial_frame()?;
-        if query.sight.is_none() && query.eye_heading.is_none() {
+        if query.sight.is_none() && query.profile != 0 {
             if let Some(empty) = frame.empty_view_targets(query) {
                 return Some(empty);
             }
             let fallback = ViewSightProfile {
-                static_mask: frame.terrain_category(),
+                static_mask: self
+                    .graphs()
+                    .static_ray_category(query.profile)
+                    .unwrap_or_else(|| frame.terrain_category()),
                 block_actor_flags: 0,
                 samples: vec![0.5],
             };

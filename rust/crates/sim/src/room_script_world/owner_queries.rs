@@ -426,9 +426,11 @@ impl RoomScriptWorld<'_> {
         if !self.is_owner_site(site) {
             return None;
         }
-        let pose = &self.pose()?.movement;
+        let pose_comp = self.pose()?;
+        let pose = &pose_comp.movement;
         Some(MovementSample {
-            flags: sample_movement_flags(pose)?,
+            flags: sample_movement_flags(pose)?
+                | (u16::from(!pose_comp.wall_contacts.is_empty()) << 8),
             air_ticks: pose.air_ticks,
             pose_frame: pose.frame,
         })

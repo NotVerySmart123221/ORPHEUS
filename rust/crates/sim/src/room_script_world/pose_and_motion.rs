@@ -703,6 +703,19 @@ impl RoomScriptWorld<'_> {
         crate::script_expr::body_space_point(pose.position, forward, point)
     }
 
+    pub(super) fn ecs_set_wall_contact_state(&mut self, site: Site, contact: bool) -> Option<bool> {
+        if self.owner_input().is_none() || !self.is_owner_site(site) {
+            return None;
+        }
+        let pose = self.pose_mut()?;
+        if contact {
+            pose.wall_contacts.insert(site);
+        } else {
+            pose.wall_contacts.remove(&site);
+        }
+        Some(!pose.wall_contacts.is_empty())
+    }
+
     pub(super) fn ecs_movement_sample(&self, site: Site) -> Option<MovementSample> {
         if self.npc_pair().is_some() {
             return self.npc_movement_sample(site);

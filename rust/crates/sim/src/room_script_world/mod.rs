@@ -761,6 +761,9 @@ impl World for RoomScriptWorld<'_> {
     ) -> Option<Option<SpatialActorRayHit>> {
         self.ecs_spatial_actor_ray_cast(site, vm_frame, origin, direction, max_distance, targets)
     }
+    fn set_wall_contact_state(&mut self, site: Site, contact: bool) -> Option<bool> {
+        self.ecs_set_wall_contact_state(site, contact)
+    }
     fn movement_sample(&self, site: Site) -> Option<MovementSample> {
         self.ecs_movement_sample(site)
     }
@@ -861,6 +864,15 @@ impl World for RoomScriptWorld<'_> {
     }
     fn entities_hostile(&self, site: Site, source: u32, target: u32, option: bool) -> Option<bool> {
         self.ecs_entities_hostile(site, source, target, option)
+    }
+    fn entities_friendly(
+        &self,
+        site: Site,
+        source: u32,
+        target: u32,
+        option: bool,
+    ) -> Option<bool> {
+        self.ecs_entities_friendly(site, source, target, option)
     }
     fn settled_entities_hostile(
         &self,
