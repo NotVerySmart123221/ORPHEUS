@@ -56,6 +56,7 @@ struct ProjectileView {
     phase: Phase,
     flights: Vec<Flight>,
     positions: BTreeMap<u32, (u32, [f32; 3], [f32; 3], bool)>,
+    last_position_frame: BTreeMap<u32, u32>,
     cancelled: bool,
 }
 
@@ -268,8 +269,16 @@ impl ObservedProjectiles {
             } => {
                 if let Some(view) = self.views.get_mut(id) {
                     if matches!(view.flights.get(*ordinal), Some(Flight::Active)) {
-                        view.positions
-                            .insert(view.entities[*ordinal], (*frame, *point, *velocity, false));
+                        let entity = view.entities[*ordinal];
+                        let stale = view
+                            .last_position_frame
+                            .get(&entity)
+                            .is_some_and(|existing| *existing > *frame);
+                        if !stale {
+                            view.last_position_frame.insert(entity, *frame);
+                            view.positions
+                                .insert(entity, (*frame, *point, *velocity, false));
+                        }
                     }
                 }
             }
@@ -305,6 +314,7 @@ impl ObservedProjectiles {
                         phase: Phase::AwaitingSource,
                         flights: vec![Flight::Active; usize::from(*count)],
                         positions: BTreeMap::new(),
+                        last_position_frame: BTreeMap::new(),
                         cancelled: false,
                     },
                 );
@@ -1271,6 +1281,19 @@ mod tests {
         // Once ACKed, no duplicate resends on subsequent ticks.
         world.advance_observed_projectiles(111).unwrap();
         assert!(outgoing(&mut world).is_empty());
+        // Out-of-order older Position (frame 109 < 110) must be ignored.
+        world.observe_projectiles(&[ObservedProjectileEvent::Position {
+            id: 42,
+            ordinal: 0,
+            frame: 109,
+            point: [0.5, 1.5, 3.0],
+            velocity: [0.0, 0.0, -35.0],
+        }]);
+        world.advance_observed_projectiles(111).unwrap();
+        assert!(
+            outgoing(&mut world).is_empty(),
+            "older out-of-order Position must not overwrite newer frame"
+        );
 
         // 4. Deflect #3 (frame 112) sent, then Completed arrives at frame 114,
         //    then frame 112 is reported lost -> stale frame 112 must NOT be retried;

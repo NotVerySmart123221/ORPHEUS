@@ -463,6 +463,7 @@ impl EnvironmentCatalog {
                     || station.radius <= 0.0
                     || !station.height.is_finite()
                     || station.height <= 0.0
+                    || station.visuals.len() > 8
                     || !station.visuals.iter().all(UltimateStationVisual::valid)
                 {
                     return Err(invalid(format!("invalid ultimate station for map {key:?}")));
@@ -918,5 +919,70 @@ mod hero_room_tests {
             bad["maps"][format!("0x{map:016X}")]["hero_rooms"] = serde_json::json!([invalid]);
             assert!(EnvironmentCatalog::from_json(&bad.to_string()).is_err());
         }
+    }
+
+    #[test]
+    fn ultimate_station_legacy_json_inherits_visuals_and_rejects_overflow() {
+        let practice = crate::game_content::GameMap::practice_range();
+        let map_key = format!("0x{:016X}", practice.map_guid);
+        let mode_key = format!("0x{:016X}", practice.mode_guid);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy-environment.json");
+        let legacy = serde_json::json!({
+            "version": 1,
+            "maps": {
+                (map_key.clone()): {
+                    "lethal_volumes": [],
+                    "ultimate_station": {
+                        "mode": mode_key.clone(),
+                        "position": [1.0, 2.0, 3.0],
+                        "radius": 2.5,
+                        "height": 2.5
+                    }
+                }
+            }
+        });
+        fs::write(&path, legacy.to_string()).unwrap();
+        let env = EnvironmentCatalog::load(&path)
+            .unwrap()
+            .for_map(practice.map_guid);
+        let station = env
+            .ultimate_station
+            .as_ref()
+            .expect("legacy station must load");
+        assert_eq!(station.position, [1.0, 2.0, 3.0]);
+        assert_eq!(
+            station.visuals.len(),
+            2,
+            "legacy station without visuals must inherit shipped Practice Range visuals"
+        );
+
+        let nine_visuals: Vec<_> = (0..9)
+            .map(|i| {
+                serde_json::json!({
+                    "definition": format!("0x040000000000{:04X}", i + 1),
+                    "y_offset": 0.0
+                })
+            })
+            .collect();
+        let overflow = serde_json::json!({
+            "version": 1,
+            "maps": {
+                (map_key): {
+                    "lethal_volumes": [],
+                    "ultimate_station": {
+                        "mode": mode_key,
+                        "position": [1.0, 2.0, 3.0],
+                        "radius": 2.5,
+                        "height": 2.5,
+                        "visuals": nine_visuals
+                    }
+                }
+            }
+        });
+        assert!(
+            EnvironmentCatalog::from_json(&overflow.to_string()).is_err(),
+            "more than 8 station visuals must be rejected"
+        );
     }
 }
