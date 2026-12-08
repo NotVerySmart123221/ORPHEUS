@@ -633,6 +633,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         PlayerBodyRuntime::set_ult_charge_percent(self, percent)
     }
 
+    fn refill_ultimate(&mut self) -> io::Result<bool> {
+        let Some((points, cap)) = self.ult_charge_meter() else {
+            return Ok(false);
+        };
+        if points < cap {
+            self.set_ult_charge_percent(100.0)?;
+        }
+        Ok(true)
+    }
+
     fn reset_all_cooldowns(&mut self) -> io::Result<usize> {
         self.component
             .reset_all_cooldowns(&mut crate::room_script_world::RoomScriptWorld::new(

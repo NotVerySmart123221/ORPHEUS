@@ -21,8 +21,6 @@ const COMMON_ULT_CHARGE_VAR: u32 = 342;
 const COMMON_ULT_CAP_VAR: u32 = 338;
 const COMMON_DAMAGE_CHARGE_MESSAGE: u64 = 0x0240_0000_0000_0012;
 const COMMON_HEAL_CHARGE_MESSAGE: u64 = 0x0240_0000_0000_0044;
-#[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
-const COMMON_DIRECT_CHARGE_MESSAGE: u64 = 0x0240_0000_0000_0148;
 
 #[derive(Clone, Copy)]
 pub(super) struct ChargeBinding {
@@ -381,59 +379,34 @@ impl PlayerBodyRuntime {
         Ok(())
     }
 
-    #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
-    pub(crate) fn ult_charge_percent(&self) -> f64 {
-        let cap_var = Variable {
-            scope: Scope::Entity,
-            id: COMMON_ULT_CAP_VAR,
+    pub(super) fn ult_charge_meter(&self) -> Option<(f64, f64)> {
+        let number = |id| {
+            let variable = Variable {
+                scope: Scope::Entity,
+                id,
+            };
+            match self.component.resolved_variable(0, variable)? {
+                Value::Integer(value) => Some(value as f64),
+                Value::Float(value) if value.is_finite() => Some(value),
+                _ => None,
+            }
         };
-        let cur_var = Variable {
-            scope: Scope::Entity,
-            id: COMMON_ULT_CHARGE_VAR,
-        };
-        let cap = self
-            .component
-            .resolved_variable(0, cap_var)
-            .map(|v| crate::script_expr::to_float(&v))
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(1500.0);
-        let cur = self
-            .component
-            .resolved_variable(0, cur_var)
-            .map(|v| crate::script_expr::to_float(&v))
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        ((cur / cap) * 100.0).clamp(0.0, 100.0)
+        let cap = number(COMMON_ULT_CAP_VAR).filter(|cap| *cap > 0.0)?;
+        Some((number(COMMON_ULT_CHARGE_VAR).unwrap_or(0.0), cap))
     }
 
-    /// Credit direct ultimate charge via retail `GameMessage 0x0240000000000148`
-    /// or direct entity variable update (`#342` capped by `#338`).
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
-    pub(crate) fn add_ult_charge_points(&mut self, points: f64) -> io::Result<()> {
-        if !points.is_finite() || points == 0.0 {
-            return Ok(());
-        }
-        let cap_var = Variable {
-            scope: Scope::Entity,
-            id: COMMON_ULT_CAP_VAR,
-        };
-        let cur_var = Variable {
-            scope: Scope::Entity,
-            id: COMMON_ULT_CHARGE_VAR,
-        };
-        let cap = self
-            .component
-            .resolved_variable(0, cap_var)
-            .map(|v| crate::script_expr::to_float(&v))
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(1500.0);
-        let cur = self
-            .component
-            .resolved_variable(0, cur_var)
-            .map(|v| crate::script_expr::to_float(&v))
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let next = (cur + points).clamp(0.0, cap);
+    pub(crate) fn ult_charge_percent(&self) -> f64 {
+        self.ult_charge_meter().map_or(0.0, |(points, cap)| {
+            ((points / cap) * 100.0).clamp(0.0, 100.0)
+        })
+    }
+
+    fn update_ult_charge(&mut self, update: impl FnOnce(f64, f64) -> f64) -> io::Result<()> {
+        let (points, cap) = self.ult_charge_meter().ok_or_else(|| {
+            unsupported("ultimate charge requires a positive numeric cap in entity variable #338")
+        })?;
+        let next = update(points, cap).clamp(0.0, cap);
         self.component
             .set_entity_variable(
                 COMMON_ULT_CHARGE_VAR,
@@ -441,9 +414,6 @@ impl PlayerBodyRuntime {
                 &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
             )
             .map_err(unsupported)?;
-        let _ = self
-            .component
-            .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
         self.component
             .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
                 &mut self.ecs,
@@ -453,37 +423,20 @@ impl PlayerBodyRuntime {
     }
 
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
+    pub(crate) fn add_ult_charge_points(&mut self, points: f64) -> io::Result<()> {
+        if !points.is_finite() || points == 0.0 {
+            return Ok(());
+        }
+        self.update_ult_charge(|current, _cap| current + points)
+    }
+
+    #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
     pub(crate) fn set_ult_charge_percent(&mut self, percent: f64) -> io::Result<()> {
         if !percent.is_finite() {
             return Ok(());
         }
-        let frac = (percent / 100.0).clamp(0.0, 1.0);
-        let cap_var = Variable {
-            scope: Scope::Entity,
-            id: COMMON_ULT_CAP_VAR,
-        };
-        let cap = self
-            .component
-            .resolved_variable(0, cap_var)
-            .map(|v| crate::script_expr::to_float(&v))
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(1500.0);
-        self.component
-            .set_entity_variable(
-                COMMON_ULT_CHARGE_VAR,
-                Value::Float(cap * frac),
-                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
-            )
-            .map_err(unsupported)?;
-        let _ = self
-            .component
-            .queue_entity_message(COMMON_DIRECT_CHARGE_MESSAGE, Variables::new());
-        self.component
-            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
-                &mut self.ecs,
-                self.subject,
-            ))
-            .map_err(unsupported)
+        let fraction = (percent / 100.0).clamp(0.0, 1.0);
+        self.update_ult_charge(|_current, cap| cap * fraction)
     }
 }
 
@@ -491,6 +444,151 @@ impl PlayerBodyRuntime {
 mod tests {
     use super::*;
     use crate::vitals::{Death, Vitals};
+
+    #[test]
+    fn workshop_charge_uses_the_current_cap_without_emitting_a_combat_event() {
+        use crate::script_player::fixture_body_factory_with_nodes;
+        use serde::Deserialize;
+        use serde_json::Value as Json;
+
+        #[derive(Deserialize)]
+        struct Case {
+            cap: serde_json::Number,
+            percent: f64,
+            points: f64,
+            after_set: f64,
+            after_add: f64,
+            final_percent: f64,
+        }
+        #[derive(Deserialize)]
+        struct Fixture {
+            cases: Vec<Case>,
+            listener: Vec<Json>,
+        }
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/workshop-ultimate-charge-v1.json"
+        ))
+        .unwrap();
+        let (factory, spawn) = fixture_body_factory_with_nodes(fixture.listener);
+        let mut runtime = factory.start(spawn).unwrap();
+        let meter = Variable {
+            scope: Scope::Entity,
+            id: COMMON_ULT_CHARGE_VAR,
+        };
+        let seen = Variable {
+            scope: Scope::Entity,
+            id: 7101,
+        };
+        for case in fixture.cases {
+            let cap = match case.cap.as_i64() {
+                Some(value) => Value::Integer(value),
+                None => Value::Float(case.cap.as_f64().unwrap()),
+            };
+            runtime
+                .component
+                .set_entity_variable(
+                    COMMON_ULT_CAP_VAR,
+                    cap,
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut runtime.ecs,
+                        runtime.subject,
+                    ),
+                )
+                .unwrap();
+            runtime.set_ult_charge_percent(case.percent).unwrap();
+            assert_eq!(
+                runtime.component.resolved_variable(0, meter),
+                Some(Value::Float(case.after_set))
+            );
+            runtime.add_ult_charge_points(case.points).unwrap();
+            assert_eq!(
+                runtime.component.resolved_variable(0, meter),
+                Some(Value::Float(case.after_add))
+            );
+            assert_eq!(runtime.ult_charge_percent(), case.final_percent);
+            assert_eq!(
+                runtime.component.resolved_variable(0, seen),
+                Some(Value::Null)
+            );
+        }
+        let parameters = Variables::from([
+            (0x13, Value::Float(2.0)),
+            (0x15, Value::Entity(spawn.entity + 1)),
+            (0x3d, Value::Array(Vec::new())),
+        ]);
+        assert_eq!(
+            runtime
+                .component
+                .queue_entity_message(0x0240_0000_0000_0148, parameters)
+                .unwrap(),
+            1
+        );
+        runtime
+            .component
+            .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
+                &mut runtime.ecs,
+                runtime.subject,
+            ))
+            .unwrap();
+        assert_eq!(
+            runtime.component.resolved_variable(0, seen),
+            Some(Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn workshop_charge_preserves_existing_points_when_the_cap_is_unavailable() {
+        let (factory, spawn) = crate::script_player::fixture_body_factory();
+        let mut runtime = factory.start(spawn).unwrap();
+        let meter = Variable {
+            scope: Scope::Entity,
+            id: COMMON_ULT_CHARGE_VAR,
+        };
+        runtime
+            .component
+            .set_entity_variable(
+                meter.id,
+                Value::Float(17.0),
+                &mut crate::room_script_world::RoomScriptWorld::new(
+                    &mut runtime.ecs,
+                    runtime.subject,
+                ),
+            )
+            .unwrap();
+        for cap in [
+            Value::Null,
+            Value::Integer(0),
+            Value::Float(-1.0),
+            Value::Bool(true),
+            Value::Float(f64::INFINITY),
+            Value::Float(f64::NAN),
+        ] {
+            runtime
+                .component
+                .set_entity_variable(
+                    COMMON_ULT_CAP_VAR,
+                    cap,
+                    &mut crate::room_script_world::RoomScriptWorld::new(
+                        &mut runtime.ecs,
+                        runtime.subject,
+                    ),
+                )
+                .unwrap();
+            assert_eq!(runtime.ult_charge_percent(), 0.0);
+            assert_eq!(
+                runtime.set_ult_charge_percent(100.0).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+            assert_eq!(
+                runtime.add_ult_charge_points(20.0).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
+            assert_eq!(
+                runtime.component.resolved_variable(0, meter),
+                Some(Value::Float(17.0))
+            );
+        }
+    }
 
     #[test]
     fn settled_damage_host_filter_uses_the_sampled_target_and_current_owner() {

@@ -295,6 +295,10 @@ pub trait OwnerBodyRuntime: Send + Sync {
         Ok(())
     }
 
+    fn refill_ultimate(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
     fn reset_all_cooldowns(&mut self) -> io::Result<usize> {
         Ok(0)
