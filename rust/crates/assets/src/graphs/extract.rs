@@ -1034,11 +1034,15 @@ pub(super) fn attach_stock_models(install: &Install, bodies: &mut Map<String, Js
                     .filter_map(|v| v.as_str().map(str::to_owned))
                     .collect();
                 hardpoints.sort();
-                models.push(json!({
+                let mut entry = json!({
                     "skin": skin,
                     "hardpoints": hardpoints,
                     "reference_positions": round_trip_f32_json(&row["reference_positions"])?,
-                }));
+                });
+                if let Some(frames) = row.get("reference_frames") {
+                    entry["reference_frames"] = round_trip_f32_json(frames)?;
+                }
+                models.push(entry);
             }
             body_obj.insert("model_hardpoints".into(), Json::Array(models));
         }

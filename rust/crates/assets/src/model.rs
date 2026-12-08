@@ -523,6 +523,7 @@ struct AnchorSkinRow {
     skin: &'static str,
     hardpoints: BTreeSet<String>,
     reference_positions: BTreeMap<String, [f32; 3]>,
+    reference_frames: BTreeMap<String, [f32; 16]>,
 }
 
 #[derive(Serialize)]
@@ -542,6 +543,7 @@ struct BoneRecord {
 struct HardpointBinding {
     bone_index: Option<usize>,
     local_position: [f32; 3],
+    local_rotation: [f32; 4],
 }
 
 #[derive(Serialize)]
@@ -650,6 +652,7 @@ pub fn derive_stock_models(install: &Install) -> Result<Vec<Output>> {
 
         let mut names = BTreeSet::new();
         let mut positions = BTreeMap::new();
+        let mut frames = BTreeMap::new();
         let mut bindings = BTreeMap::new();
 
         for item in hardpoints {
@@ -681,16 +684,18 @@ pub fn derive_stock_models(install: &Install) -> Result<Vec<Output>> {
             let transform = Mat4::rotation_quat(rot)
                 .mul(&Mat4::translation(pos))
                 .mul(&parent);
-            let [tx, ty, tz] = [transform.0[12], transform.0[13], transform.0[14]];
-            if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+            if !transform.0.iter().all(|v| v.is_finite()) {
                 continue;
             }
+            let [tx, ty, tz] = [transform.0[12], transform.0[13], transform.0[14]];
             positions.insert(key.clone(), [tx, ty, tz]);
+            frames.insert(key.clone(), transform.0);
             bindings.insert(
                 key,
                 HardpointBinding {
                     bone_index,
                     local_position: pos,
+                    local_rotation: rot,
                 },
             );
         }
@@ -713,6 +718,7 @@ pub fn derive_stock_models(install: &Install) -> Result<Vec<Output>> {
                 skin: DEFAULT_SKIN,
                 hardpoints: names,
                 reference_positions: positions,
+                reference_frames: frames,
             }],
         );
         rigs_bodies.insert(
@@ -782,5 +788,27 @@ mod tests {
         }
         let dot = dq[0] * q[0] + dq[1] * q[1] + dq[2] * q[2] + dq[3] * q[3];
         assert!(dot.abs() > 0.99999, "quat dot = {dot}");
+    }
+
+    #[test]
+    fn hardpoint_transform_preserves_affine_column_and_translation_parity() {
+        let q = [
+            0.0f32,
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        let pos = [0.4f32, 0.75, -0.2];
+        let parent = Mat4::translation([1.0, 2.0, 3.0]);
+        let frame = Mat4::rotation_quat(q)
+            .mul(&Mat4::translation(pos))
+            .mul(&parent)
+            .0;
+        assert!(frame.iter().all(|v| v.is_finite()));
+        assert_eq!(
+            [frame[3], frame[7], frame[11], frame[15]],
+            [0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!([frame[12], frame[13], frame[14]], [1.4, 2.75, 2.8]);
     }
 }
