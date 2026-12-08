@@ -569,10 +569,10 @@ impl RoomSimulation {
                     if let Some(contacts) = &contacts {
                         contacts.stage_bot(bot, tick);
                     }
-                    if queries.ensure_bot_mover(bot)
-                        && let Some(outcome) = bot.follow_script_move(tick, destination, speed)
-                    {
-                        script.report_move(tick, key, outcome);
+                    if queries.ensure_bot_mover(bot) {
+                        if let Some(outcome) = bot.follow_script_move(tick, destination, speed) {
+                            script.report_move(tick, key, outcome);
+                        }
                     }
                 } else {
                     bot.end_script_move(tick);
