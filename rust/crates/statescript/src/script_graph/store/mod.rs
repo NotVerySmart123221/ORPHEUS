@@ -485,6 +485,30 @@ pub(super) fn compile_directed_numeric_messages(
     Ok(())
 }
 
+/// Effects continued by an authored projectile definition after its initial flight.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProjectileField {
+    Reveal {
+        duration: f64,
+        radius: f64,
+        effect: u64,
+    },
+    Travel {
+        duration: f64,
+        radius: f64,
+        entity: u64,
+        graph: u32,
+        speed: f64,
+        segments: u8,
+        spacing: f64,
+        core_scale: f64,
+        forward_gate: f64,
+        core_damage: f64,
+        outer_damage: f64,
+    },
+}
+
 #[derive(Deserialize)]
 pub(super) struct Bundle {
     version: u32,
@@ -502,6 +526,8 @@ pub(super) struct Bundle {
     bodies: BTreeMap<String, Body>,
     #[serde(default)]
     persistent_projectiles: BTreeMap<String, ProjectileDefinition>,
+    #[serde(default)]
+    projectile_fields: BTreeMap<String, ProjectileField>,
     #[serde(default)]
     entities: BTreeMap<String, Body>,
     #[serde(default)]
@@ -641,6 +667,7 @@ pub struct GraphStoreInner {
     pub(super) uses_host_health_events: bool,
     pub(super) bodies: BTreeMap<u64, Body>,
     pub(super) persistent_projectiles: BTreeMap<u64, ProjectileDefinition>,
+    pub(super) projectile_fields: BTreeMap<u64, ProjectileField>,
     pub(super) entities: BTreeMap<u64, Body>,
     pub(super) entity_mirror_components: BTreeMap<u64, (bool, bool)>,
     pub(super) mode_variables: BTreeMap<u64, BTreeMap<u32, ModeValue>>,

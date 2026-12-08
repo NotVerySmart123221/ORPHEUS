@@ -497,7 +497,6 @@ impl RoomSimulation {
         self.attach_aura_status_from(source, site, target, effect, source)
     }
 
-    #[allow(dead_code)] // wired by projectile_fields in commit 2B-6
     pub(super) fn attach_aura_status_from(
         &mut self,
         source: u32,

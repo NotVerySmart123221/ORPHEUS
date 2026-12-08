@@ -430,6 +430,10 @@ enum Segment {
 }
 
 impl ProjectileFlight {
+    pub(crate) fn definition(&self) -> Option<u64> {
+        self.ballistics.definition
+    }
+
     pub(crate) fn affects_shooter(&self) -> bool {
         self.ballistics
             .blast

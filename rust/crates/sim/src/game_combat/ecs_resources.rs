@@ -189,6 +189,7 @@ pub(crate) struct RoomEventsOutboxResource {
 pub(super) struct RoomServicesResource {
     pub(super) health_events: RoomHealthEvents,
     pub(super) projectile_reports: RoomProjectileReports,
+    pub(super) projectile_fields: Vec<super::projectile_fields::ActiveField>,
     pub(super) next_continuation_projectile: u64,
     pub(super) scoreboard: MatchScoreboard,
     pub(super) replay: HighlightRecorder,

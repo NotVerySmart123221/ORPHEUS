@@ -407,6 +407,53 @@ impl GraphStore {
                 },
             );
         }
+        let persistent_projectiles = keyed_by_guid(bundle.persistent_projectiles)?;
+        let projectile_fields = keyed_by_guid(bundle.projectile_fields)?;
+        for (&definition, profile) in &projectile_fields {
+            let (duration, radius, valid) = match *profile {
+                ProjectileField::Reveal {
+                    duration,
+                    radius,
+                    effect,
+                } => (duration, radius, effect >> 48 == 0x04A0),
+                ProjectileField::Travel {
+                    duration,
+                    radius,
+                    entity,
+                    graph,
+                    speed,
+                    segments,
+                    spacing,
+                    core_scale,
+                    forward_gate,
+                    core_damage,
+                    outer_damage,
+                } => (
+                    duration,
+                    radius,
+                    persistent_projectiles.contains_key(&entity)
+                        && graphs.contains_key(&graph)
+                        && (1..=32).contains(&segments)
+                        && (0.0..=1.0).contains(&core_scale)
+                        && forward_gate.is_finite()
+                        && forward_gate >= 0.0
+                        && [speed, spacing, core_damage, outer_damage]
+                            .into_iter()
+                            .all(|n| n.is_finite() && n > 0.0),
+                ),
+            };
+            if !persistent_projectiles.contains_key(&definition)
+                || !valid
+                || !(0.0..=60.0).contains(&duration)
+                || duration == 0.0
+                || !radius.is_finite()
+                || radius <= 0.0
+            {
+                return Err(invalid(format!(
+                    "invalid projectile field for {definition:#018x}"
+                )));
+            }
+        }
         Ok(Self(Arc::new(GraphStoreInner {
             graphs,
             asset_categories,
@@ -422,7 +469,8 @@ impl GraphStore {
                 .into_iter()
                 .map(|(guid, [tag, health])| (guid, (tag, health)))
                 .collect(),
-            persistent_projectiles: keyed_by_guid(bundle.persistent_projectiles)?,
+            persistent_projectiles,
+            projectile_fields,
             mode_variables: keyed_by_guid(bundle.mode_variables)?
                 .into_iter()
                 .map(|(guid, values)| {
@@ -711,6 +759,10 @@ impl GraphStore {
                     .raycast_receiver
                     .as_ref()
             })
+    }
+
+    pub fn projectile_field(&self, guid: u64) -> Option<ProjectileField> {
+        self.projectile_fields.get(&guid).copied()
     }
 
     pub fn persistent_projectile(&self, guid: u64) -> Option<&ProjectileDefinition> {

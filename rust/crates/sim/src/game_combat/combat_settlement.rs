@@ -380,6 +380,7 @@ impl RoomSimulation {
     ) -> Result<Vec<BotReplacement>, CombatError> {
         self.prepare_movement_frame(tick)?;
         self.prepare_spatial_frame(tick)?;
+        self.advance_projectile_fields(tick, now)?;
         let motion_frame = self.movement_contact_frame();
         self.states().try_for_each(|state| state.map(|_| ()))?;
         self.validate_gate_and_encounter_handles()?;

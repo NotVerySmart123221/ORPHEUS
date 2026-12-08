@@ -414,6 +414,31 @@ impl RoomSimulation {
                     }
                     completed_impact = end.impact;
                     completed_point = Some(end.point);
+                    if let Some((definition, profile)) = self
+                        .world
+                        .get::<AdmittedFlight>(entity)
+                        .and_then(|active| active.flight.definition())
+                        .and_then(|d| {
+                            Some((
+                                d,
+                                self.config()
+                                    .script_graphs
+                                    .as_ref()?
+                                    .0
+                                    .projectile_field(d)?,
+                            ))
+                        })
+                    {
+                        self.begin_projectile_field(
+                            owner,
+                            context.team,
+                            definition,
+                            profile,
+                            &end,
+                            proj_dir,
+                            context.tick,
+                        );
+                    }
                     if end.impact || (end.expired && impact_spawn.is_some()) {
                         if let Some(spawn) = impact_spawn {
                             if let Some(actor) = mine {
