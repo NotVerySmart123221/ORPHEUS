@@ -122,7 +122,46 @@ pub struct ProjectedSnapshot {
     pub(super) emit_events: bool,
 }
 
+fn map_entity_value(value: &mut Value, resolve: &impl Fn(u32) -> Option<u32>) {
+    match value {
+        Value::Entity(id) => {
+            if let Some(alias) = resolve(*id) {
+                *id = alias;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                map_entity_value(item, resolve);
+            }
+        }
+        Value::Map(items) => {
+            for (key, item) in items {
+                map_entity_value(key, resolve);
+                map_entity_value(item, resolve);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl FrozenVolley {
+    /// Compare a captured launch against the peer's projected inputs without
+    /// changing the authoritative memento used by other peers or later retries.
+    pub(crate) fn map_entity_references(&mut self, resolve: impl Fn(u32) -> Option<u32>) {
+        fn state(state: &mut ProjectedState, resolve: &impl Fn(u32) -> Option<u32>) {
+            for value in state.payload.values_mut() {
+                map_entity_value(value, resolve);
+            }
+        }
+        state(&mut self.state, &resolve);
+        for (_, extra) in &mut self.extra_states {
+            state(extra, &resolve);
+        }
+        for (_, value) in &mut self.presentation {
+            map_entity_value(value, &resolve);
+        }
+    }
+
     pub(crate) fn presentation_keys(&self) -> impl Iterator<Item = (u16, u32)> + '_ {
         self.presentation.iter().map(|(variable, _)| {
             let owner = match variable.scope {
@@ -135,6 +174,37 @@ impl FrozenVolley {
 }
 
 impl ProjectedSnapshot {
+    /// Rewrite only typed entity references for this peer. Authoritative VM
+    /// identities and non-entity values are not changed.
+    pub(crate) fn map_entity_references(&mut self, resolve: impl Fn(u32) -> Option<u32>) {
+        for value in self.variables.values.values_mut() {
+            map_entity_value(value, &resolve);
+        }
+        for instance in self.instances.values_mut() {
+            let instance = Arc::make_mut(instance);
+            for value in instance.variables.values.values_mut() {
+                map_entity_value(value, &resolve);
+            }
+            for state in instance.states.values_mut() {
+                for value in state.payload.values_mut() {
+                    map_entity_value(value, &resolve);
+                }
+            }
+        }
+        for action in &mut self.callouts {
+            for value in action.values.values_mut() {
+                map_entity_value(value, &resolve);
+            }
+        }
+    }
+
+    /// Bind the projectile's own script to the same native entity its peer sees.
+    #[allow(dead_code)]
+    pub(crate) fn rebind_entity(&mut self, entity: u32) {
+        let from = self.entity;
+        self.entity = entity;
+        self.map_entity_references(|id| (id == from).then_some(entity));
+    }
     pub(crate) fn scene(entity: u32, values: Variables) -> Self {
         Self {
             entity,

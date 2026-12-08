@@ -561,6 +561,7 @@ pub struct WorldDelivery {
     retiring_nameplate_chunks: HashSet<(u32, u32)>,
     observed_projectiles: observed_projectiles::ObservedProjectiles,
     projectile_references: scripted_projectiles::ProjectileReferences,
+    projectile_position_frames: HashMap<u32, u32>,
     bot_chunk_waited: bool,
     last_sent_remote_movement: Option<u32>,
     gate: Option<u32>,

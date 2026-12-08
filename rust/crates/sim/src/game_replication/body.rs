@@ -385,6 +385,7 @@ impl BodyScript {
         &mut self,
         runtime: &dyn OwnerBodyRuntime,
         created: bool,
+        references: &scripted_projectiles::ProjectileReferences,
     ) -> io::Result<Option<(Record, Option<u32>)>> {
         if !created {
             return Ok(None);
@@ -394,7 +395,8 @@ impl BodyScript {
             .snapshot()
             .ok_or_else(|| invalid("body VM is unavailable"))?;
         let (chunk, kind) = if self.stream.last() == 0 {
-            let snapshot = encoder.project(snapshot, View::Owner).map_err(invalid)?;
+            let mut snapshot = encoder.project(snapshot, View::Owner).map_err(invalid)?;
+            snapshot.map_entity_references(|id| references.resolve(id));
             (
                 encoder
                     .queue_full(&mut self.stream, &snapshot)
@@ -418,7 +420,8 @@ impl BodyScript {
                 .stream
                 .base()
                 .expect("owner delta requires the baseline");
-            let snapshot = encoder.project_next(snapshot, base).map_err(invalid)?;
+            let mut snapshot = encoder.project_next(snapshot, base).map_err(invalid)?;
+            snapshot.map_entity_references(|id| references.resolve(id));
             if same_frame_refresh && &snapshot == self.stream.latest_snapshot().unwrap_or(base) {
                 return Ok(None);
             }

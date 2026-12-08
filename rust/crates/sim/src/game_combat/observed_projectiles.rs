@@ -11,7 +11,7 @@ use crate::{
 
 use super::RoomSimulation;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ObservedShot {
     pub(crate) volley: FrozenVolley,
     pub(crate) definition: u64,

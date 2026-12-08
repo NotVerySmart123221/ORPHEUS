@@ -1,11 +1,18 @@
 //! Moving projectile actors addressed by a second activation of the firing ability.
 
+use std::sync::Arc;
+
+use bevy_ecs::entity::Entity;
+
 use crate::{
     game_clock::TICK_PERIOD,
+    game_projectiles::ProjectileToken,
+    game_replication::BodyId,
     script_graph::{GraphStore, asset_guid, graph_asset_index},
+    static_ray::Vec3,
 };
 
-use super::RoomSimulation;
+use super::{AdmittedFlight, RoomSimulation};
 
 /// Native projectile termination notification. The receiving graph supplies
 /// health/status effects, targets and its own post-impact cleanup.
@@ -130,5 +137,190 @@ impl RoomSimulation {
             .runtime
             .as_mut()
             .is_some_and(|runtime| runtime.bind_projectile_output(instance, variable, wire))
+    }
+
+    pub(super) fn start_projectile_controller(
+        &mut self,
+        owner: BodyId,
+        team: u8,
+        tick: u32,
+        launch: &mut AdmittedFlight,
+    ) {
+        let Some((shot, definition)) = launch.flight.source_volley.zip(launch.flight.definition())
+        else {
+            return;
+        };
+        let Some(state) = self.player_body(owner) else {
+            return;
+        };
+        let yaw = state.mover.pose().yaw;
+        let output = state
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.projectile_output(&shot));
+        let has_termination = self
+            .config()
+            .script_graphs
+            .as_ref()
+            .is_some_and(|(graphs, _)| has_termination_script(graphs, definition));
+        let pull = if has_termination {
+            None
+        } else {
+            self.config()
+                .script_graphs
+                .as_ref()
+                .and_then(|(graphs, _)| FlightPull::from_definition(graphs, definition))
+        };
+        if !has_termination && output.is_none() && pull.is_none() {
+            return;
+        }
+        let Some(wire) = self.spawn_scripted_projectile_actor(
+            owner.entity,
+            team,
+            definition,
+            launch.flight.position(),
+            launch.flight.velocity(),
+            yaw,
+            tick,
+            launch.token,
+            pull,
+        ) else {
+            return;
+        };
+        let bound = output.is_none_or(|variable| {
+            self.bind_player_projectile_output(owner.entity, shot.instance, variable, wire)
+        });
+        if !bound {
+            self.retire_projectile_controller(wire);
+            return;
+        }
+        launch.flight.script_entity = Some(wire);
+        if let Some(presentation) = launch.presentation.as_mut() {
+            Arc::make_mut(presentation).script_actor = Some(wire);
+        }
+        if launch
+            .impact_spawn
+            .is_some_and(|spawn| spawn.definition == definition)
+        {
+            // Keep the persistent entity identity instead of creating a second landed copy.
+            launch.impact_spawn = None;
+        }
+    }
+
+    pub(super) fn position_projectile_controller(&mut self, flight: Entity, _tick: u32) {
+        let Some((wire, point, velocity)) =
+            self.world.get::<AdmittedFlight>(flight).and_then(|active| {
+                Some((
+                    active.flight.script_entity?,
+                    active.flight.position(),
+                    active.flight.velocity(),
+                ))
+            })
+        else {
+            return;
+        };
+        if let Some(mut dep) = self.deployable_mut(wire) {
+            dep.position = point;
+            dep.projectile_velocity = velocity;
+        }
+    }
+
+    pub(super) fn finish_projectile_controller(
+        &mut self,
+        flight: Entity,
+        point: Vec3,
+        impact: bool,
+        expired: bool,
+        _tick: u32,
+    ) -> bool {
+        let Some((wire, velocity)) = self
+            .world
+            .get::<AdmittedFlight>(flight)
+            .and_then(|active| Some((active.flight.script_entity?, active.flight.velocity())))
+        else {
+            return false;
+        };
+        if !impact && !expired {
+            self.retire_projectile_controller(wire);
+            return false;
+        }
+        let mut queued = false;
+        let has_termination = self.deployable(wire).is_some_and(|dep| {
+            self.config()
+                .script_graphs
+                .as_ref()
+                .is_some_and(|(graphs, _)| has_termination_script(graphs, dep.definition))
+        });
+        if let Some(mut dep) = self.deployable_mut(wire) {
+            dep.position = point;
+            dep.projectile_velocity = if impact { [0.0; 3] } else { velocity };
+            dep.projectile_controller_stopped = true;
+            if has_termination {
+                let owner = dep.owner;
+                if let Some(component) = dep.component.as_mut() {
+                    let _ = component.queue_room_message_from(
+                        owner,
+                        crate::script_init::RoomMessage {
+                            id: PROJECTILE_TERMINATED,
+                            parameters: Default::default(),
+                        },
+                    );
+                    queued = true;
+                }
+            }
+            if let Some(pull) = dep.pull.as_mut() {
+                pull.requested = true;
+                let activate = pull.activate;
+                let owner = dep.owner;
+                if let Some(component) = dep.component.as_mut() {
+                    let _ = component.queue_room_message_from(
+                        owner,
+                        crate::script_init::RoomMessage {
+                            id: activate,
+                            parameters: Default::default(),
+                        },
+                    );
+                    queued = true;
+                }
+            }
+        }
+        if !queued {
+            self.retire_projectile_controller(wire);
+        }
+        queued
+    }
+
+    pub fn retire_projectile_controller(&mut self, wire: u32) {
+        if self.remove_deployable_entity(wire).is_some() {
+            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
+            self.events_mut().retired_enemies.push(wire);
+        }
+    }
+
+    pub fn scripted_projectile_positions(
+        &self,
+    ) -> impl Iterator<Item = (u32, u32, ProjectileToken, Vec3)> + '_ {
+        self.iter_deployables().filter_map(|(wire, dep)| {
+            Some((wire, dep.owner, dep.native_projectile_token?, dep.position))
+        })
+    }
+
+    /// A stopped controller can receive a zero-velocity native position state.
+    /// Moving native flights still own their launch motion.
+    pub fn settled_scripted_projectile_positions(
+        &self,
+    ) -> impl Iterator<Item = (u32, u32, ProjectileToken, Vec3, Vec3)> + '_ {
+        self.iter_deployables().filter_map(|(wire, dep)| {
+            if !dep.projectile_controller_stopped {
+                return None;
+            }
+            Some((
+                wire,
+                dep.owner,
+                dep.native_projectile_token?,
+                dep.position,
+                dep.projectile_velocity,
+            ))
+        })
     }
 }

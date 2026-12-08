@@ -105,6 +105,7 @@ impl WorldDelivery {
                 snapshot.stage_practice_nameplates((!bot_dead).then_some(base), can_introduce);
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
+            snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
             let delta = encoder
                 .queue_delta(stream, &snapshot, DeltaKind::Observer { resend: true }, 16)
                 .map_err(invalid)?;
@@ -120,6 +121,7 @@ impl WorldDelivery {
                 snapshot.stage_practice_nameplates(None, false);
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
+            snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
             Some(encoder.queue_full(stream, &snapshot).map_err(invalid)?)
         };
         if let Some(chunk) = chunk {

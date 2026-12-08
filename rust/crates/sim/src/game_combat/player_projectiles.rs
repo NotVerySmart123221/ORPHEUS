@@ -6,7 +6,7 @@ impl RoomSimulation {
         queries: &BotQueries<'_>,
         connection: u32,
         owner: BodyId,
-        launches: Vec<AdmittedFlight>,
+        mut launches: Vec<AdmittedFlight>,
         context: ShotContext,
         visible: impl Fn(u32) -> bool,
     ) -> Result<(Vec<FlightOutcome>, Vec<BotHit>), CombatError> {
@@ -48,6 +48,9 @@ impl RoomSimulation {
                         .record_shot_fired(p_owner, now_secs);
                 }
             }
+        }
+        for launch in &mut launches {
+            self.start_projectile_controller(owner, context.team, context.tick, launch);
         }
         self.spawn_admitted_launches(connection, owner, launches);
         let order = self
@@ -317,6 +320,7 @@ impl RoomSimulation {
             let mut completed_point = None;
             match result {
                 Ok(None) => {
+                    self.position_projectile_controller(entity, context.tick);
                     self.report_rebound_position(entity, context.tick);
                     continue;
                 }
@@ -348,11 +352,19 @@ impl RoomSimulation {
                                 },
                             )
                         {
+                            self.position_projectile_controller(entity, context.tick);
                             self.report_rebound_position(entity, context.tick);
                             continue;
                         }
                         // Absorption ends the original alias without an impact script,
                         // explosion, attachment, knockback, or a manufactured hit.
+                        self.finish_projectile_controller(
+                            entity,
+                            end.point,
+                            false,
+                            false,
+                            context.tick,
+                        );
                         outcomes.push(FlightOutcome::Ended {
                             token,
                             travelled: end.travelled,
@@ -441,6 +453,13 @@ impl RoomSimulation {
                             context.tick,
                         );
                     }
+                    let _ = self.finish_projectile_controller(
+                        entity,
+                        end.point,
+                        end.impact,
+                        end.expired,
+                        context.tick,
+                    );
                     if end.impact || (end.expired && impact_spawn.is_some()) {
                         if let Some(spawn) = impact_spawn {
                             if let Some(actor) = mine {
@@ -776,6 +795,13 @@ impl RoomSimulation {
                         owner.entity, context.tick
                     ));
                     if matches!(error, IndexError::RayTraversalLimit) {
+                        if let Some(wire) = self
+                            .world
+                            .get::<AdmittedFlight>(entity)
+                            .and_then(|active| active.flight.script_entity)
+                        {
+                            self.retire_projectile_controller(wire);
+                        }
                         outcomes.push(FlightOutcome::Failed(token));
                     } else {
                         return Err(error.into());

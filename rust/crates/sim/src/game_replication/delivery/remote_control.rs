@@ -143,6 +143,7 @@ impl WorldDelivery {
         scene: &PreparedScene,
         _tick: u32,
     ) -> io::Result<()> {
+        let references = self.projectile_reference_aliases(scene.simulation());
         let Some(control) = &mut self.temporary_control else {
             return Ok(());
         };
@@ -176,9 +177,10 @@ impl WorldDelivery {
             else {
                 return Ok(());
             };
-            let snapshot = encoder
+            let mut snapshot = encoder
                 .project_next(projection.snapshot, base)
                 .map_err(invalid)?;
+            snapshot.map_entity_references(|id| references.resolve(id));
             if same_frame && &snapshot == control.stream.latest_snapshot().unwrap_or(base) {
                 return Ok(());
             }
@@ -186,9 +188,10 @@ impl WorldDelivery {
                 .queue_delta(&mut control.stream, &snapshot, kind, 16)
                 .map_err(invalid)?
         } else {
-            let snapshot = encoder
+            let mut snapshot = encoder
                 .project(projection.snapshot, View::Owner)
                 .map_err(invalid)?;
+            snapshot.map_entity_references(|id| references.resolve(id));
             Some(
                 encoder
                     .queue_full(&mut control.stream, &snapshot)

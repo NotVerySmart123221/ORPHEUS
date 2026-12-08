@@ -78,6 +78,9 @@ pub(super) enum Delivery {
         id: BodyId,
         token: ProjectileToken,
     },
+    ProjectilePosition {
+        frame: u32,
+    },
     BioticCreate,
     MineActor,
     BioticFrame {
@@ -180,6 +183,7 @@ impl WorldDelivery {
             retiring_nameplate_chunks: HashSet::new(),
             observed_projectiles: Default::default(),
             projectile_references: Default::default(),
+            projectile_position_frames: HashMap::new(),
             bot_chunk_waited: false,
             last_sent_remote_movement: None,
             gate: None,
@@ -247,6 +251,7 @@ impl WorldDelivery {
         self.retiring_nameplate_chunks.clear();
         self.observed_projectiles = Default::default();
         self.projectile_references = Default::default();
+        self.projectile_position_frames.clear();
         self.bot_chunk_waited = false;
         self.last_sent_remote_movement = None;
         self.gate = None;
@@ -680,6 +685,10 @@ impl WorldDelivery {
             Delivery::ProjectileDestroy { id, token } => {
                 self.projectile_destroys.get(&entity) == Some(&(id, token))
             }
+            Delivery::ProjectilePosition { frame } => {
+                self.projectile_scene_ready(entity)
+                    && self.projectile_position_frames.get(&entity) == Some(&frame)
+            }
             Delivery::BioticCreate => self
                 .biotic_views
                 .get(&entity)
@@ -951,7 +960,10 @@ impl WorldDelivery {
                     }
                     (true, Delivery::ProjectileDestroy { .. }) => {
                         self.projectile_destroys.remove(&record.update.entity);
+                        self.projectile_position_frames
+                            .remove(&record.update.entity);
                     }
+                    (true, Delivery::ProjectilePosition { .. }) => {}
                     (true, Delivery::BioticCreate) => {
                         self.biotic_views
                             .get_mut(&record.update.entity)

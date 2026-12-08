@@ -39,13 +39,112 @@ impl ProjectileReferences {
     }
 }
 
-impl super::WorldDelivery {
+use super::*;
+
+impl WorldDelivery {
+    pub(super) fn projectile_reference_aliases(
+        &mut self,
+        simulation: &RoomSimulation,
+    ) -> ProjectileReferences {
+        let active: BTreeMap<_, _> = simulation
+            .scripted_projectile_positions()
+            .map(|(actor, owner, token, _)| {
+                let alias = self
+                    .projectile_script_aliases_for(actor, owner, token)
+                    .into_iter()
+                    .filter(|alias| self.projectile_scene_ready(*alias))
+                    .min()
+                    .unwrap_or(0);
+                (actor, alias)
+            })
+            .collect();
+        if self.projectile_references.refresh(active) {
+            // Alias receipt can change a reference without changing the VM's
+            // revision, so a previously clean observer projection is now stale.
+            for stream in self.scene_views.values_mut() {
+                stream.invalidate_observer_clean();
+            }
+        }
+        self.projectile_references.clone()
+    }
+
+    pub fn retain_scripted_projectiles(&mut self, simulation: &RoomSimulation, tick: u32) {
+        let Some(script) = self.body_script.as_mut() else {
+            return;
+        };
+        let Some(projectiles) = script.projectiles.as_mut() else {
+            return;
+        };
+        for (_, owner, token, _) in simulation.scripted_projectile_positions() {
+            if owner == script.id.entity {
+                projectiles.retain_scripted_flight(token, tick);
+            }
+        }
+    }
+
+    pub(super) fn present_projectile_positions(
+        &mut self,
+        simulation: &RoomSimulation,
+        tick: u32,
+    ) -> io::Result<()> {
+        // Predict the original airborne flight. After contact, authored motion
+        // supplies both pose and velocity; a blank-baseline position alone would
+        // stop that motion in the native consumer.
+        for (actor, owner, token, position, velocity) in
+            simulation.settled_scripted_projectile_positions()
+        {
+            for entity in self.projectile_script_aliases_for(actor, owner, token) {
+                if self.projectile_scene_ready(entity) {
+                    self.projectile_position_frames.insert(entity, tick);
+                    let ch2 = crate::projectile_wire::flight_motion(
+                        tick,
+                        position.map(|v| v as f32),
+                        velocity.map(|v| v as f32),
+                    )
+                    .map_err(io::Error::other)?;
+                    self.push(Record {
+                        update: EntityUpdate {
+                            entity,
+                            ch2: Some(ch2),
+                            ..Default::default()
+                        },
+                        delivery: Delivery::ProjectilePosition { frame: tick },
+                    });
+                }
+            }
+        }
+        self.remove_stale();
+        Ok(())
+    }
+
     pub fn projectile_scene_ready(&self, entity: u32) -> bool {
-        self.observed_projectiles.script_entity_ready(entity)
+        self.body_script
+            .as_ref()
+            .and_then(|script| script.projectiles.as_ref())
+            .is_some_and(|projectiles| projectiles.confirmed_entity(entity))
+            || self.observed_projectiles.script_entity_ready(entity)
     }
 
     pub fn projectile_script_aliases(&self, actor: u32) -> Vec<u32> {
         self.observed_projectiles.script_entities(actor).collect()
+    }
+
+    pub(super) fn projectile_script_aliases_for(
+        &self,
+        actor: u32,
+        owner: u32,
+        token: ProjectileToken,
+    ) -> Vec<u32> {
+        let mut aliases: Vec<u32> = self.observed_projectiles.script_entities(actor).collect();
+        if let Some(projectiles) = self
+            .body_script
+            .as_ref()
+            .filter(|script| script.id.entity == owner)
+            .and_then(|script| script.projectiles.as_ref())
+        {
+            aliases.extend(projectiles.confirmed_entities(token));
+        }
+        aliases
     }
 
     pub fn resolve_projectile_reference(&self, actor: u32) -> Option<u32> {
@@ -101,5 +200,407 @@ mod tests {
             );
             assert_eq!(peer.resolve(creator), None);
         }
+    }
+
+    #[test]
+    fn scripted_projectile_actor_alias_delivery_settlement_and_retirement() {
+        use std::time::Duration;
+
+        use serde_json::json;
+
+        use crate::{
+            bits::{BitReader, BitWriter},
+            collision_cache::CollisionCache,
+            collision_scene::CollisionScene,
+            contact_world::ContactWorld,
+            game_combat::{AdmittedFlight, ObservedShot, PlayerBodyState, ShotContext},
+            game_egress::PacketDelivery,
+            game_projectiles::{OwnerProjectiles, ProjectileLeases},
+            mover::Mover,
+            mover_settings::{MoverCatalog, MoverSettings},
+            projectile_flight::{ProjectileBallistics, ProjectileFlight},
+            scene_assets::BotQueries,
+            script_expr::{Scope, Variable},
+            script_graph::GraphStore,
+            script_init::ShotEvent,
+            script_snapshot_wire::ProjectedSnapshot,
+            script_wire::{Value, Variables},
+            world::Operation,
+        };
+
+        let def_guid: u64 = 0x0400_0000_0000_072c;
+        let term_guid = crate::game_combat::projectile_controllers::PROJECTILE_TERMINATED;
+        let graph = json!({
+            "index": 30,
+            "items": 1,
+            "nodes": [{
+                "pos": 0,
+                "uid": 0,
+                "rid": 0,
+                "remote": -1,
+                "state": null,
+                "class": "STUStatescriptEntryGameMessage",
+                "fields": {
+                    "m_2BBEEAB8": false,
+                    "m_ADEB6E05": false,
+                    "m_gameMessage": {
+                        "m_gameMessage": format!("0x{term_guid:016X}")
+                    }
+                },
+                "server_only": false,
+                "client_only": false
+            }],
+            "states": [],
+            "entries": [0],
+            "remote": [],
+            "sync_vars": [],
+            "unknown_nodes": [],
+            "fields": {},
+            "containers": {},
+            "header": {
+                "m_nodesBitCount": 4,
+                "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4,
+                "m_syncVarsBitCount": 4
+            }
+        });
+        let bundle = json!({
+            "version": 1,
+            "bodies": {},
+            "graphs": [graph],
+            "missing": [],
+            "persistent_projectiles": {
+                (format!("0x{def_guid:016X}")): {
+                    "components": ["STUStatescriptComponent"],
+                    "graphs": [{ "graph": 30, "m_75408640": 0 }]
+                }
+            }
+        });
+        let graphs = Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap());
+
+        let shooter = BodyId {
+            entity: 0xa000_0301,
+            generation: 1,
+        };
+        let launch_tick = 100u32;
+        let mut sim = RoomSimulation::new(Vec::new()).unwrap();
+        sim.set_script_graphs(graphs, 1);
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [0.0, 0.0, 0.0],
+            0,
+            0x08,
+        )
+        .unwrap();
+        sim.spawn_player_body(PlayerBodyState::new(
+            shooter,
+            shooter.entity + 100,
+            0,
+            0,
+            1,
+            mover,
+            None,
+            launch_tick,
+            None,
+        ))
+        .unwrap();
+
+        let shot = ShotEvent {
+            entity: shooter.entity,
+            instance: 2,
+            graph: 0x0580,
+            raw_state: 5,
+            frame: launch_tick,
+            time_ms: u64::from(launch_tick) * crate::script_runtime::FRAME_MS,
+            activation: 1,
+            activation_ms: u64::from(launch_tick) * crate::script_runtime::FRAME_MS,
+            ordinal: 0,
+        };
+        let var = Variable {
+            scope: Scope::Instance,
+            id: 9,
+        };
+        let mut source_snap = ProjectedSnapshot::scene(shooter.entity, Variables::default());
+        source_snap.instances.insert(
+            shot.instance,
+            Arc::new(crate::script_snapshot_wire::ProjectedInstance {
+                graph: shot.graph,
+                start_ms: 0,
+                parent: None,
+                variables: Default::default(),
+                states: BTreeMap::from([(
+                    shot.raw_state,
+                    crate::script_snapshot_wire::ProjectedState {
+                        active: true,
+                        payload: BTreeMap::from([("volleys".to_string(), Value::Integer(1))]),
+                        link: None,
+                        volley: Some(crate::script_snapshot_wire::VolleyActivation {
+                            identity: (shot.activation, shot.activation_ms),
+                            ammo: None,
+                        }),
+                    },
+                )]),
+                events: Vec::new(),
+                revision: 1,
+                variables_revision: 1,
+                time_dependent: false,
+            }),
+        );
+        let volley = source_snap
+            .freeze_volley(shot, vec![(var, Value::Bool(true))])
+            .unwrap();
+        Arc::make_mut(source_snap.instances.get_mut(&shot.instance).unwrap())
+            .variables
+            .values
+            .insert(var.id, Value::Bool(true));
+
+        let leases = ProjectileLeases::new(0, launch_tick, [def_guid]).unwrap();
+        let token = OwnerProjectiles::new(shooter.entity, leases)
+            .admit(shot, def_guid, 10)
+            .unwrap();
+        let mut flight = ProjectileFlight::new(
+            ProjectileBallistics {
+                speed: 20.0,
+                lifetime: 0.032,
+                max_distance: None,
+                terrain_rebound: None,
+                terrain_radius: 0.0,
+                radius: 0.0,
+                definition: Some(def_guid),
+                direct: None,
+                blast: None,
+            },
+            [0.0, 1.5, 0.0],
+            [0.0, 0.0, 1.0],
+            Some(launch_tick),
+        )
+        .unwrap();
+        flight.source_volley = Some(shot);
+
+        let admitted = AdmittedFlight {
+            expiry_volley: None,
+            token,
+            launch_frame: launch_tick,
+            flight,
+            stun: None,
+            hit_effect: None,
+            impact_spawn: None,
+            mine: None,
+            presentation: Some(Arc::new(ObservedShot {
+                volley,
+                definition: def_guid,
+                origin: [0.0, 1.5, 0.0],
+                direction: [0.0, 0.0, 1.0],
+                launched: launch_tick,
+                lifetime_ticks: 10,
+                skip_owner: false,
+                script_actor: None,
+            })),
+        };
+
+        let ground = CollisionScene::movement_probe(
+            &CollisionCache {
+                header: serde_json::from_str(
+                    r#"{"meshes":[],"hulls":0,"models":0,"placements":0,"identifiers":[]}"#,
+                )
+                .unwrap(),
+                meshes: Vec::new(),
+                hulls: Vec::new(),
+                models: Vec::new(),
+                placements: Vec::new(),
+            },
+            &std::collections::BTreeSet::new(),
+        )
+        .unwrap();
+        let movers = MoverCatalog::default();
+        let queries = BotQueries::new(false, &movers, &ground, None);
+        let ctx = |tick: u32| ShotContext {
+            team: 0,
+            tick,
+            quanta: 1,
+            now: Duration::from_millis(u64::from(tick) * crate::script_runtime::FRAME_MS),
+        };
+
+        // 1. Production launch binds scripted projectile actor and publishes Launched with script_actor.
+        sim.advance_projectiles(
+            &queries,
+            1,
+            shooter,
+            vec![admitted],
+            ctx(launch_tick),
+            |_| true,
+        )
+        .unwrap();
+        let active_positions: Vec<_> = sim.scripted_projectile_positions().collect();
+        assert_eq!(
+            active_positions.len(),
+            1,
+            "start_projectile_controller must register scripted projectile actor"
+        );
+        let (actor, pos_owner, pos_token, _) = active_positions[0];
+        assert_eq!(pos_owner, shooter.entity);
+        assert_eq!(pos_token, token);
+
+        let reports = sim.take_projectile_reports();
+        assert_eq!(reports.len(), 1);
+        match &reports[0] {
+            crate::game_combat::ObservedProjectileEvent::Launched { presentation, .. } => {
+                assert_eq!(
+                    presentation.script_actor,
+                    Some(actor),
+                    "Launched presentation must carry the bound scripted actor ID"
+                );
+            }
+            _ => panic!("expected Launched event"),
+        }
+
+        // 2. Observer receives Launched -> pre-ACK reference resolves to 0 (never leaks internal actor).
+        let mut observer = WorldDelivery::new(200);
+        observer.started = Some(launch_tick);
+        observer
+            .bots
+            .insert(shooter.entity, super::BotLifetime::Live);
+        let mut source_stream = BodyStream::new(shooter.entity);
+        source_stream.create_arrived();
+        let chunk = source_stream
+            .full(&BitWriter::new(), source_snap.clone())
+            .unwrap();
+        assert!(source_stream.arrived(chunk.last).advanced);
+        observer.scene_views.insert(shooter.entity, source_stream);
+
+        observer.observe_projectiles(&reports);
+        let pre_ack_refs = observer.projectile_reference_aliases(&sim);
+        assert_eq!(
+            pre_ack_refs.resolve(actor),
+            Some(0),
+            "unconfirmed projectile actor must resolve to 0"
+        );
+
+        let outgoing = |world: &mut WorldDelivery| -> Vec<Arc<Record>> {
+            let (indices, records): (Vec<_>, Vec<_>) = world
+                .ready()
+                .iter()
+                .map(|ready| (ready.index, ready.tracked()))
+                .unzip();
+            world.sent(&indices);
+            records
+        };
+        let ack = |world: &mut WorldDelivery, records: Vec<Arc<Record>>, arrived: bool| {
+            world.acknowledge(
+                DeliveryReport {
+                    requeued_reliable: 0,
+                    owner_correction: None,
+                    packets: vec![PacketDelivery {
+                        sequence: 0,
+                        arrived,
+                        records,
+                    }],
+                },
+                Duration::ZERO,
+            );
+        };
+
+        // 3. Create -> ACK -> Launch -> ACK transitions observer to Phase::Visible with peer-local alias.
+        observer.advance_observed_projectiles(launch_tick).unwrap();
+        let creates = outgoing(&mut observer);
+        assert_eq!(creates.len(), 1);
+        assert!(matches!(
+            creates[0].update.operation,
+            Some(Operation::Create(_))
+        ));
+        let alias = creates[0].update.entity;
+        assert_ne!(
+            alias, actor,
+            "observer alias must be peer-local, not internal actor"
+        );
+        ack(&mut observer, creates, true);
+
+        observer
+            .advance_observed_projectiles(launch_tick + 1)
+            .unwrap();
+        let ready = observer.ready();
+        assert_eq!(ready.len(), 1);
+        let launch_record = ready[0].tracked();
+        let sent = observer
+            .send_frame(
+                launch_tick + 1,
+                Vec::new(),
+                false,
+                None,
+                &mut super::GameEgress::default(),
+                |_| Ok::<_, ()>(1),
+            )
+            .unwrap();
+        assert_eq!(sent.records, [super::RecordSource::Queued(0)]);
+        ack(&mut observer, vec![launch_record], true);
+
+        assert!(observer.projectile_scene_ready(alias));
+        assert_eq!(observer.projectile_script_aliases(actor), vec![alias]);
+
+        // 4. Post-ACK alias resolution rewrites internal actor -> peer-local alias in snapshots.
+        let post_ack_refs = observer.projectile_reference_aliases(&sim);
+        assert_eq!(post_ack_refs.resolve(actor), Some(alias));
+        let mut vars = Variables::default();
+        vars.insert(1, Value::Entity(actor));
+        vars.insert(2, Value::Entity(shooter.entity));
+        let mut projected = ProjectedSnapshot::scene(shooter.entity, vars);
+        projected.map_entity_references(|id| post_ack_refs.resolve(id));
+        assert_eq!(
+            projected.variables.values.get(&1),
+            Some(&Value::Entity(alias))
+        );
+        assert_eq!(
+            projected.variables.values.get(&2),
+            Some(&Value::Entity(shooter.entity))
+        );
+
+        // 5. Flight expires -> finish_projectile_controller settles controller -> present_projectile_positions
+        //    emits ch2 flight_motion to alias, retries on packet loss, and clears cleanly on ACK.
+        let settle_tick = launch_tick + 3;
+        for tick in (launch_tick + 1)..=settle_tick {
+            sim.advance_projectiles(&queries, 1, shooter, Vec::new(), ctx(tick), |_| true)
+                .unwrap();
+        }
+        let settled: Vec<_> = sim.settled_scripted_projectile_positions().collect();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].0, actor);
+
+        observer
+            .present_projectile_positions(&sim, settle_tick)
+            .unwrap();
+        let pos_records = outgoing(&mut observer);
+        assert_eq!(pos_records.len(), 1);
+        assert_eq!(pos_records[0].update.entity, alias);
+        assert!(matches!(
+            pos_records[0].delivery,
+            Delivery::ProjectilePosition { frame } if frame == settle_tick
+        ));
+        let ch2 = pos_records[0]
+            .update
+            .ch2
+            .as_ref()
+            .expect("settled scripted projectile position must carry ch2 flight_motion");
+        let mut reader = BitReader::new(ch2.as_bytes());
+        assert!(!reader.bit().unwrap());
+        assert!(reader.bit().unwrap());
+        assert_eq!(reader.var_b().unwrap(), u32::MAX);
+        assert_eq!(reader.var_b().unwrap(), settle_tick + 1);
+
+        // Packet loss retries the same settled position update.
+        ack(&mut observer, pos_records, false);
+        let retry = outgoing(&mut observer);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].update.entity, alias);
+        ack(&mut observer, retry, true);
+
+        // 6. Retiring the controller clears active alias to 0 while remembering the retired actor.
+        sim.retire_projectile_controller(actor);
+        let retired_refs = observer.projectile_reference_aliases(&sim);
+        assert_eq!(
+            retired_refs.resolve(actor),
+            Some(0),
+            "retired scripted projectile actor must resolve to 0, never leak raw actor ID"
+        );
     }
 }

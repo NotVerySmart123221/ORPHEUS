@@ -1121,6 +1121,8 @@ impl Room {
             .values_mut()
             .filter_map(|member| member.peer.as_mut())
         {
+            peer.world
+                .retain_scripted_projectiles(world.scene.simulation(), tick);
             peer.world.sync_mines(world.scene.simulation())?;
         }
         for cue in player_cues {

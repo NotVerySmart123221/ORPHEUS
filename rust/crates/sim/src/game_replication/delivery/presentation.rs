@@ -20,6 +20,7 @@ impl WorldDelivery {
             return;
         };
         let created = self.created.contains(&id.entity);
+        let references = self.projectile_reference_aliases(simulation);
         let (health, next) = {
             let Some(runtime) = simulation
                 .player_body_mut(id)
@@ -33,7 +34,7 @@ impl WorldDelivery {
                 .body_script
                 .as_mut()
                 .expect("checked body script")
-                .next_record(runtime, created);
+                .next_record(runtime, created, &references);
             (health, next)
         };
         self.publish_owner_health(simulation, id, health);
@@ -1090,6 +1091,7 @@ impl WorldDelivery {
     }
 
     pub fn present_scene_scripts(&mut self, scene: &PreparedScene, tick: u32) -> io::Result<()> {
+        let _ = self.projectile_reference_aliases(scene.simulation());
         if let Some((gate_entity, team)) = scene.simulation().gate_team_entity() {
             let component = (self.gate_team_sent != Some(team)
                 && self.created.contains(&gate_entity))
@@ -1125,6 +1127,7 @@ impl WorldDelivery {
             self.present_static_scene_baseline(baseline)?;
         }
         self.present_temporary_control(scene, tick)?;
+        self.present_projectile_positions(scene.simulation(), tick)?;
         self.advance_observed_projectiles(tick)
     }
 

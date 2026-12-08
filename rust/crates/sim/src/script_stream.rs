@@ -364,6 +364,10 @@ impl<S> BodyStream<S> {
             && self.observer_clean_key == Some((revision, bot_dead, can_introduce))
     }
 
+    pub fn invalidate_observer_clean(&mut self) {
+        self.observer_clean_key = None;
+    }
+
     pub fn mark_observer_clean(&mut self, revision: u64, bot_dead: bool, can_introduce: bool) {
         if self.base.is_some() && self.pending.is_empty() && self.lost_keys.is_empty() {
             self.observer_clean_key = Some((revision, bot_dead, can_introduce));

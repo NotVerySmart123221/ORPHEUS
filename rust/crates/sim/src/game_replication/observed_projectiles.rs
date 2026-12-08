@@ -390,6 +390,15 @@ impl WorldDelivery {
                     }
                 }
                 if let ObservedProjectileEvent::Launched { presentation, .. } = event {
+                    // A very short flight can retire before the next scene
+                    // projection. Remember it even when this owner predicts it.
+                    if let Some(actor) = presentation.script_actor {
+                        if self.projectile_references.remember(actor) {
+                            for stream in self.scene_views.values_mut() {
+                                stream.invalidate_observer_clean();
+                            }
+                        }
+                    }
                     if presentation.skip_owner
                         && local_body == Some(presentation.volley.event.entity)
                     {
@@ -422,6 +431,7 @@ impl WorldDelivery {
                 .base()
                 .map(|(_, base)| (script.id.entity, base))
         });
+        let references = self.projectile_references.clone();
         let tracker = &mut self.observed_projectiles;
         for (&id, view) in &mut tracker.views {
             let mut queue = |update, step| {
@@ -471,7 +481,9 @@ impl WorldDelivery {
                     } else if view.cancelled {
                         true
                     } else {
-                        if base.is_some_and(|base| base.has_volley(&view.shot.volley)) {
+                        let mut expected = view.shot.volley.clone();
+                        expected.map_entity_references(|actor| references.resolve(actor));
+                        if base.is_some_and(|base| base.has_volley(&expected)) {
                             let update = view.launch()?;
                             super::delivery::ensure_script_chunk_fits(
                                 &update,
@@ -541,6 +553,8 @@ impl WorldDelivery {
             if let Some(view) = tracker.views.remove(&id) {
                 for entity in view.entities {
                     tracker.reserved.remove(&entity);
+                    self.scene_views.remove(&entity);
+                    self.projectile_position_frames.remove(&entity);
                 }
             }
         }

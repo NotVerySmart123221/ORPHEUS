@@ -576,6 +576,10 @@ impl RoomSimulation {
                 receiver: self.deployable_graphs().and_then(|(g, _)| {
                     receivers::ReceiverShape::from_definition(&g, spawn.definition)
                 }),
+                native_projectile_token: None,
+                projectile_controller_stopped: false,
+                projectile_velocity: [0.0; 3],
+                pull: None,
                 component,
             },
         );
