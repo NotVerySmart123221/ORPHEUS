@@ -25,6 +25,9 @@ use crate::{
 };
 
 const ABYSS: f64 = 100.0;
+pub fn abyss_floor(lowest: f64) -> f64 {
+    snap(lowest - ABYSS)
+}
 const EPSILON: f64 = 1.1754943508222875e-36;
 
 mod velocity;
@@ -53,6 +56,8 @@ pub struct Mover {
     scripted_motion_frame: Option<u32>,
     owner_move: Option<(MoveToKey, [f64; 3], f64)>,
     owner_move_result: Option<(u32, MoveToKey, MoveOutcome)>,
+    /// measured velocity along the last posed drive; retired when its request leaves
+    owner_drive_velocity: [f64; 3],
     /// Whether the last pose ran the owner-move drive AND moved the pose
     /// (reference: the owner's correction window opens on a committed,
     /// feet-moving drive pose only — a dt-discarded or fully seated drive
@@ -106,6 +111,7 @@ impl Mover {
             scripted_motion_frame: None,
             owner_move: None,
             owner_move_result: None,
+            owner_drive_velocity: [0.0; 3],
             drive_pose_moved: false,
             actor_contact: false,
             corrected_input: false,
@@ -127,6 +133,11 @@ impl Mover {
             #[cfg(any(test, feature = "inspector"))]
             last_contact_normals: Vec::new(),
         })
+    }
+
+    /// immutable placement probe sharing this mover's map and broken-prop state
+    pub fn placement_probe(&self) -> CharacterBody {
+        self.body.fresh_at(self.body.capsule_pose().position)
     }
 
     pub fn pose(&self) -> Movement {
@@ -440,6 +451,7 @@ impl Mover {
         self.script_velocity_changes.clear();
         self.scripted_motion = None;
         self.owner_move = None;
+        self.owner_drive_velocity = [0.0; 3];
         self.move_request = None;
         self.ball_roll_speed = None;
     }
@@ -462,6 +474,14 @@ impl Mover {
     }
 
     pub fn set_owner_move(&mut self, request: Option<(MoveToKey, [f64; 3], f64)>) {
+        if self.owner_move.is_some() && request.is_none() {
+            // fixed-target drive contributes movement only while owned; retire its measured
+            // component while preserving later impulses and perpendicular velocity
+            for axis in 0..3 {
+                self.pose.velocity[axis] -= self.owner_drive_velocity[axis];
+            }
+            self.owner_drive_velocity = [0.0; 3];
+        }
         self.owner_move = request;
     }
 
@@ -1254,7 +1274,7 @@ impl Mover {
         }
         let [px, py, pz] = capsule_end;
         let feet = f64::from(py - lift);
-        let floor = rays.lowest() - ABYSS;
+        let floor = abyss_floor(rays.lowest());
         let feet_raw = [f64::from(px), feet.max(floor), f64::from(pz)];
         self.pose.position = std::array::from_fn(|i| {
             let v = feet_raw[i];
@@ -1381,6 +1401,24 @@ impl Mover {
             } else {
                 0.0
             }
+        });
+        self.owner_drive_velocity = drive.map_or([0.0; 3], |(_, destination, _)| {
+            let delta =
+                std::array::from_fn::<_, 3, _>(|axis| destination[axis] - previous_feet[axis]);
+            let length = distance(delta);
+            if length <= 0.0 {
+                return [0.0; 3];
+            }
+            let axis = delta.map(|value| value / length);
+            let forward = self
+                .pose
+                .velocity
+                .iter()
+                .zip(axis)
+                .map(|(value, axis)| value * axis)
+                .sum::<f64>()
+                .max(0.0);
+            axis.map(|value| value * forward)
         });
         Ok((y, actor_contact, limited.is_some()))
     }

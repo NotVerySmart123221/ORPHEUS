@@ -2020,3 +2020,68 @@ fn owner_move_descent_clamps_to_walkable_ground_and_clears_velocity_on_block() {
         "blocked MoveTo must clear residual sweep velocity"
     );
 }
+
+#[test]
+fn withdrawing_an_airborne_drive_preserves_external_velocity() {
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/genji-authored-dash-v1.json"
+    ))
+    .unwrap();
+    let external: [f64; 3] =
+        serde_json::from_value(case["input"]["external_velocity"].clone()).unwrap();
+    let empty = TriangleIndex::new([]).unwrap();
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(vec![]).unwrap()),
+        [0.0, 5.0, 0.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let key = MoveToKey {
+        instance: 1,
+        raw: 0,
+        activation: 1,
+        start_ms: 0,
+    };
+    mover.set_owner_move(Some((key, [15.0, 5.0, 0.0], 50.0)));
+    mover
+        .step(
+            &empty,
+            Command {
+                frame: 1,
+                ..Default::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(mover.pose.velocity[0] > 49.0);
+    let before = mover.pose.velocity;
+    let drive = mover.owner_drive_velocity;
+    for axis in 0..3 {
+        mover.pose.velocity[axis] += external[axis];
+    }
+    mover.set_owner_move(None);
+    for axis in 0..3 {
+        assert!(
+            (mover.pose.velocity[axis] - (before[axis] - drive[axis] + external[axis])).abs()
+                < 1e-8
+        );
+    }
+    assert!(
+        mover.pose.velocity[0] < 5.0,
+        "the 50m/s dash must not leak into free movement"
+    );
+    let released = mover.pose.velocity;
+    mover.set_owner_move(None);
+    assert_eq!(
+        mover.pose.velocity, released,
+        "withdrawal consumes only one contribution"
+    );
+
+    // a request that never produced a pose owns no measured velocity
+    mover.set_owner_move(Some((key, [15.0, 5.0, 0.0], 50.0)));
+    mover.set_owner_move(None);
+    assert_eq!(mover.pose.velocity, released);
+}
