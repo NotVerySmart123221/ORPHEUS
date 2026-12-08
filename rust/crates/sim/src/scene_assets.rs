@@ -765,7 +765,12 @@ impl SceneAssets {
         simulation.enable_authored_hit_feedback(1.0);
         simulation.enable_authored_elimination_feedback();
         simulation.set_map_guid(map.map_guid);
-        simulation.set_environment(self.environment.for_map(map.map_guid));
+        let mut environment = self.environment.for_map(map.map_guid);
+        environment.ultimate_station = environment
+            .ultimate_station
+            .filter(|station| station.enabled(map.mode_guid));
+        environment.select_health_packs(map.mode_guid);
+        simulation.set_environment(environment);
         if let Some(pvp) = pvp {
             simulation.set_pvp_objective(pvp, custom_mode.is_some());
         }

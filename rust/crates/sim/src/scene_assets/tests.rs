@@ -2172,3 +2172,275 @@ fn prepared_practice_railings_block_player_mover() {
         "all model 0/2 railings must block capsule sweep"
     );
 }
+
+#[test]
+fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
+    use serde_json::json;
+    let map_guid = 0x0800_0000_0000_0688_u64;
+    let mode_a = 0x0230_0000_0000_0018_u64;
+    let mode_b = 0x0230_0000_0000_0014_u64;
+    let env_json = json!({
+        "version": 1,
+        "maps": {
+            format!("0x{map_guid:016X}"): {
+                "lethal_volumes": [],
+                "ultimate_station": {
+                    "mode": format!("0x{mode_a:016X}"),
+                    "position": [51.0, 1.0, 38.7],
+                    "radius": 1.35,
+                    "height": 1.8
+                },
+                "health_packs": [
+                    { "position": [1.0, 0.0, 1.0], "mega": false, "placeable": 100 },
+                    { "position": [2.0, 0.0, 2.0], "mega": true,  "placeable": 101, "modes": [format!("0x{mode_a:016X}")] },
+                    { "position": [3.0, 0.0, 3.0], "mega": false, "placeable": 102, "modes": [format!("0x{mode_b:016X}")] }
+                ]
+            }
+        }
+    });
+    let environment = EnvironmentCatalog::from_json(&env_json.to_string()).unwrap();
+    let mode_entry = json!({
+        "teams": {
+            "0": { "controller": "0x0580000000000001" }
+        }
+    });
+    let node = |pos: usize, class: &str, state: usize, fields: serde_json::Value| {
+        json!({
+            "pos": pos,
+            "uid": pos,
+            "rid": pos,
+            "remote": -1,
+            "state": state,
+            "client_only": false,
+            "server_only": false,
+            "class": class,
+            "fields": fields
+        })
+    };
+    let graph = |index: u32,
+                 nodes: Vec<serde_json::Value>,
+                 states: serde_json::Value,
+                 sync_vars: serde_json::Value| {
+        json!({
+            "index": index,
+            "items": nodes.len(),
+            "nodes": nodes,
+            "entries": [],
+            "states": states,
+            "remote": [],
+            "sync_vars": sync_vars,
+            "containers": {},
+            "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 4,
+                "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4,
+                "m_syncVarsBitCount": 4
+            }
+        })
+    };
+    let subscript = |pos: usize, state: usize, target: &str| {
+        node(
+            pos,
+            "STU_37D754C8",
+            state,
+            json!({ "m_36F7B64C": { "m_36F7B64C": { "m_C974E369": { "m_graph": target } } } }),
+        )
+    };
+    let bundle = json!({
+        "version": 1,
+        "graphs": [
+            graph(
+                1,
+                vec![
+                    node(0, "STU_0E913A0B", 0, json!({ "m_0FC04765": { "m_identifier": 8419 } })),
+                    subscript(1, 1, "0x0580000000000002"),
+                ],
+                json!([0, 1]),
+                json!([[8419, 0, 1]]),
+            ),
+            graph(
+                2,
+                vec![
+                    subscript(0, 0, "0x0580000000000003"),
+                    subscript(1, 1, "0x0580000000000004"),
+                ],
+                json!([0, 1]),
+                json!([]),
+            ),
+            graph(3, vec![], json!([]), json!([[25377, 0, 1]])),
+            graph(4, vec![], json!([]), json!([])),
+            json!({
+                "index": 5,
+                "items": 1,
+                "nodes": [
+                    {
+                        "pos": 0,
+                        "uid": 0,
+                        "rid": 0,
+                        "remote": 0,
+                        "state": 0,
+                        "client_only": false,
+                        "server_only": false,
+                        "class": "STU_9D7BF987",
+                        "fields": { "m_2BBEEAB8": true }
+                    }
+                ],
+                "entries": [],
+                "states": [0],
+                "remote": [0],
+                "sync_vars": [[14206, 0, 1], [14463, 0, 1]],
+                "containers": {},
+                "unknown_nodes": [],
+                "fields": {},
+                "header": {
+                    "m_nodesBitCount": 4,
+                    "m_statesBitCount": 4,
+                    "m_remoteSyncNodesBitCount": 4,
+                    "m_syncVarsBitCount": 4
+                }
+            }),
+        ],
+        "modes": {
+            format!("0x{mode_a:016X}"): mode_entry,
+            format!("0x{mode_b:016X}"): mode_entry
+        },
+        "bodies": {},
+        "missing": []
+    });
+    let collision_dir = std::env::temp_dir().join(format!(
+        "orpheus-prepare-scene-mode-filter-{}",
+        std::process::id()
+    ));
+    let _ = fs::create_dir_all(&collision_dir);
+    let col_path = collision_dir.join(format!("{:04X}.col", map_guid as u32));
+    fs::write(&col_path, b"").unwrap();
+    let empty_cache = crate::collision_cache::CollisionCache {
+        header: serde_json::from_value(json!({
+            "meshes": [],
+            "hulls": 0,
+            "models": 0,
+            "placements": 0,
+            "identifiers": []
+        }))
+        .unwrap(),
+        meshes: vec![],
+        hulls: vec![],
+        models: vec![],
+        placements: vec![],
+    };
+    let empty_scene =
+        Arc::new(CollisionScene::movement_probe(&empty_cache, &BTreeSet::new()).unwrap());
+    let empty_collision = MapCollision {
+        movement_cache: format!("{:04X}.col", map_guid as u32),
+        ground: Arc::clone(&empty_scene),
+        combat_rays: Arc::clone(&empty_scene),
+        combat_sweeps: None,
+        contacts: None,
+    };
+    let stamp = file_stamp(&col_path);
+    let collisions: Vec<(CollisionCacheEntryKey, MapCollision)> = [mode_a, mode_b]
+        .into_iter()
+        .map(|mode| {
+            (
+                CollisionCacheEntryKey {
+                    path: col_path.clone(),
+                    key: CollisionKey {
+                        map: map_guid,
+                        mode,
+                        contacts: true,
+                    },
+                    movement: stamp.clone(),
+                    rays: None,
+                    keys: None,
+                },
+                empty_collision.clone(),
+            )
+        })
+        .collect();
+    let assets = SceneAssets {
+        junkenstein_validation: None,
+        collision: collision_dir.clone(),
+        trace_contacts: false,
+        shared: Arc::new(SharedSceneAssets {
+            environment,
+            status_scripts: crate::status_catalog::StatusScriptsCatalog::empty_shared(),
+            junkenstein_map_world: PathBuf::new(),
+            collisions: Mutex::new(collisions),
+            mode_props: BTreeMap::new(),
+            graphs: Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap()),
+            codecs: None,
+            owner_body_factories: Mutex::default(),
+            bots: BotCatalog::default(),
+            movers: Arc::new(MoverCatalog::default()),
+            hurt_volumes: Arc::new(HurtVolumeCatalog::default()),
+            actor_voice: None,
+            anim_timing: None,
+            stats: Arc::new(StatsCatalog::default()),
+            heroes: Arc::new(HeroCatalog::default()),
+            pools: Arc::new(PoolCatalog::default()),
+            combat_voice: Arc::new(CombatVoiceCatalog::default()),
+            game_params: Arc::default(),
+            skin_resolver: Arc::default(),
+        }),
+    };
+    let make_map = |mode_guid: u64| {
+        let mut map = GameMap::practice_range();
+        map.map_guid = map_guid;
+        map.mode_guid = mode_guid;
+        map
+    };
+
+    let matching = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
+    let matching_packs: Vec<u32> = matching
+        .simulation()
+        .health_pack_placements(1)
+        .into_iter()
+        .map(|(placeable, _)| placeable)
+        .collect();
+    assert_eq!(
+        matching_packs,
+        vec![100, 101],
+        "matching mode must include common and mode-specific health packs only"
+    );
+    let matching_station_creates: Vec<u32> = matching
+        .simulation()
+        .initial_creates()
+        .unwrap()
+        .into_iter()
+        .map(|u| u.entity)
+        .filter(|id| matches!(*id, 0xa000_00e8 | 0xa000_00e9))
+        .collect();
+    assert_eq!(
+        matching_station_creates,
+        vec![0xa000_00e8, 0xa000_00e9],
+        "matching mode must emit ultimate_station visual creates"
+    );
+
+    let other = assets.prepare_scene(make_map(mode_b), None, None).unwrap();
+    let other_packs: Vec<u32> = other
+        .simulation()
+        .health_pack_placements(1)
+        .into_iter()
+        .map(|(placeable, _)| placeable)
+        .collect();
+    assert_eq!(
+        other_packs,
+        vec![100, 102],
+        "non-matching mode must exclude mode_a pack and keep common + mode_b packs"
+    );
+    let other_station_creates: Vec<u32> = other
+        .simulation()
+        .initial_creates()
+        .unwrap()
+        .into_iter()
+        .map(|u| u.entity)
+        .filter(|id| matches!(*id, 0xa000_00e8 | 0xa000_00e9))
+        .collect();
+    assert!(
+        other_station_creates.is_empty(),
+        "non-matching mode must not emit ultimate_station visual creates"
+    );
+    let _ = fs::remove_dir_all(&collision_dir);
+}
