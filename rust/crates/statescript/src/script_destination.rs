@@ -20,11 +20,26 @@ impl IdentifierMap {
     pub(crate) fn capacity(&self) -> usize {
         self.buckets.len()
     }
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (u32, &Value)> {
+    pub fn entries(&self) -> impl Iterator<Item = (u32, &Value)> {
         self.buckets
             .iter()
             .flatten()
             .map(|(key, value)| (*key, value))
+    }
+
+    pub fn get(&self, key: u32) -> Option<&Value> {
+        self.entries()
+            .find_map(|(existing, value)| (existing == key).then_some(value))
+    }
+
+    pub fn set(&mut self, key: u32, value: Value) -> Result<(), &'static str> {
+        let mut cost = 0;
+        *self.field(key, &mut cost)? = value;
+        Ok(())
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.buckets.iter_mut().flatten().map(|(_, value)| value)
     }
 
     pub(crate) fn pairs(&self) -> Vec<(Value, Value)> {

@@ -26,10 +26,11 @@ impl RoomSimulation {
             )
         });
         let deployables = self.iter_deployables().filter_map(|(wire, deployable)| {
-            if deployable
-                .vitals
-                .as_ref()
-                .is_some_and(|vitals| vitals.death().is_some())
+            if deployable.native_projectile_token.is_some()
+                || deployable
+                    .vitals
+                    .as_ref()
+                    .is_some_and(|vitals| vitals.death().is_some())
             {
                 return None;
             }
@@ -82,6 +83,9 @@ impl RoomSimulation {
     #[cfg(test)]
     pub fn deployable_creates(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
         self.iter_deployables().filter_map(|(entity, dep)| {
+            if dep.native_projectile_token.is_some() {
+                return None;
+            }
             entity_create_update_ext(
                 entity,
                 dep.team,

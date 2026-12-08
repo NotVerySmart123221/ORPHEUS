@@ -219,7 +219,9 @@ impl UltimateStationVisual {
     }
 
     fn valid(&self) -> bool {
-        self.definition_guid().is_some() && self.height_offset.is_finite()
+        self.definition_guid()
+            .is_some_and(|guid| (guid >> 48) == 0x0400 && (guid & 0x0000_FFFF_FFFF_FFFF) != 0)
+            && self.height_offset.is_finite()
     }
 }
 
@@ -957,32 +959,50 @@ mod hero_room_tests {
             "legacy station without visuals must inherit shipped Practice Range visuals"
         );
 
-        let nine_visuals: Vec<_> = (0..9)
-            .map(|i| {
-                serde_json::json!({
-                    "definition": format!("0x040000000000{:04X}", i + 1),
-                    "y_offset": 0.0
-                })
-            })
-            .collect();
-        let overflow = serde_json::json!({
-            "version": 1,
-            "maps": {
-                (map_key): {
-                    "lethal_volumes": [],
-                    "ultimate_station": {
-                        "mode": mode_key,
-                        "position": [1.0, 2.0, 3.0],
-                        "radius": 2.5,
-                        "height": 2.5,
-                        "visuals": nine_visuals
+        let make_station = |visuals: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "version": 1,
+                "maps": {
+                    (map_key.clone()): {
+                        "lethal_volumes": [],
+                        "ultimate_station": {
+                            "mode": mode_key.clone(),
+                            "position": [1.0, 2.0, 3.0],
+                            "radius": 2.5,
+                            "height": 2.5,
+                            "visuals": visuals
+                        }
                     }
                 }
-            }
-        });
+            })
+        };
+        let visual_entry = |guid: &str| {
+            serde_json::json!({
+                "definition": guid,
+                "height_offset": 0.0
+            })
+        };
+
+        let eight_visuals: Vec<_> = (0..8)
+            .map(|i| visual_entry(&format!("0x040000000000{:04X}", i + 1)))
+            .collect();
         assert!(
-            EnvironmentCatalog::from_json(&overflow.to_string()).is_err(),
+            EnvironmentCatalog::from_json(&make_station(eight_visuals).to_string()).is_ok(),
+            "up to 8 valid entity-definition visuals must be accepted"
+        );
+
+        let nine_visuals: Vec<_> = (0..9)
+            .map(|i| visual_entry(&format!("0x040000000000{:04X}", i + 1)))
+            .collect();
+        assert!(
+            EnvironmentCatalog::from_json(&make_station(nine_visuals).to_string()).is_err(),
             "more than 8 station visuals must be rejected"
+        );
+
+        let non_entity_guid = vec![visual_entry(&mode_key)];
+        assert!(
+            EnvironmentCatalog::from_json(&make_station(non_entity_guid).to_string()).is_err(),
+            "non-entity GUID must be rejected for station visual definition"
         );
     }
 }

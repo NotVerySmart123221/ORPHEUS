@@ -84,6 +84,44 @@ impl RoomSimulation {
             });
             let context = ShotContext { team, ..context };
             let proj_shooter_owner = self.resolve_player_owner(source).map(|(owner, _)| owner);
+            if let Some((wire, token, travelled)) =
+                self.world.get::<AdmittedFlight>(entity).and_then(|active| {
+                    Some((
+                        active.flight.script_entity?,
+                        active.token,
+                        active.flight.travelled_seconds(),
+                    ))
+                })
+            {
+                if self.deployable(wire).is_none() {
+                    outcomes.push(FlightOutcome::Ended {
+                        token,
+                        travelled,
+                        impact: false,
+                        point: None,
+                    });
+                    self.complete_observed_projectile(entity, context.tick, false, None);
+                    if let Some(server_wire) = self
+                        .world
+                        .get::<ServerProjectileWireComponent>(entity)
+                        .map(|w| w.0)
+                    {
+                        self.events_mut().retired_enemies.push(server_wire);
+                    }
+                    if !self.world.despawn(entity) {
+                        return Err(CombatError::MissingFlight { connection, entity });
+                    }
+                    continue;
+                }
+                if self
+                    .deployable(wire)
+                    .is_some_and(|dep| dep.projectile_controller_stopped)
+                {
+                    // Keep the native alias alive while its stopped controller runs
+                    // the authored post-flight effects and cleanup.
+                    continue;
+                }
+            }
             let (policy, piercing, mine_handoff) = self.world.get::<AdmittedFlight>(entity).map_or(
                 (Default::default(), false, false),
                 |active| {
@@ -426,8 +464,13 @@ impl RoomSimulation {
                             self.spawn_admitted_launches(connection, original_owner, vec![child]);
                         }
                     }
-                    completed_impact = end.impact;
-                    completed_point = Some(end.point);
+                    let authored_continuation = self.finish_projectile_controller(
+                        entity,
+                        end.point,
+                        end.impact,
+                        end.expired,
+                        context.tick,
+                    );
                     if let Some((definition, profile)) = self
                         .world
                         .get::<AdmittedFlight>(entity)
@@ -443,23 +486,37 @@ impl RoomSimulation {
                             ))
                         })
                     {
-                        self.begin_projectile_field(
-                            owner,
-                            context.team,
-                            definition,
-                            profile,
-                            &end,
-                            proj_dir,
-                            context.tick,
-                        );
+                        // A native travelling continuation creates its own actor and
+                        // complete parameterized PlayScript. Do not spawn/damage a
+                        // second manual copy when its termination entry was queued.
+                        if !(authored_continuation
+                            && matches!(
+                                profile,
+                                crate::script_graph::ProjectileField::Travel { .. }
+                            ))
+                        {
+                            self.begin_projectile_field(
+                                owner,
+                                context.team,
+                                definition,
+                                profile,
+                                &end,
+                                proj_dir,
+                                context.tick,
+                            );
+                        }
                     }
-                    let _ = self.finish_projectile_controller(
-                        entity,
-                        end.point,
-                        end.impact,
-                        end.expired,
-                        context.tick,
-                    );
+                    if self
+                        .world
+                        .get::<AdmittedFlight>(entity)
+                        .and_then(|active| active.flight.script_entity)
+                        .and_then(|wire| self.deployable(wire))
+                        .is_some_and(|dep| dep.projectile_controller_stopped)
+                    {
+                        continue;
+                    }
+                    completed_impact = end.impact;
+                    completed_point = Some(end.point);
                     if end.impact || (end.expired && impact_spawn.is_some()) {
                         if let Some(spawn) = impact_spawn {
                             if let Some(actor) = mine {

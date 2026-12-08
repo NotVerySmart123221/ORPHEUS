@@ -140,6 +140,11 @@ fn map_entity_value(value: &mut Value, resolve: &impl Fn(u32) -> Option<u32>) {
                 map_entity_value(item, resolve);
             }
         }
+        Value::IdentifierMap(map) => {
+            for item in map.values_mut() {
+                map_entity_value(item, resolve);
+            }
+        }
         _ => {}
     }
 }

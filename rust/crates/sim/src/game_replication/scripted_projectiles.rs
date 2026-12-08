@@ -442,6 +442,15 @@ mod tests {
         assert_eq!(pos_owner, shooter.entity);
         assert_eq!(pos_token, token);
 
+        // Late-joining peers must never receive a Create for the internal scripted projectile actor.
+        assert!(
+            !sim.initial_creates()
+                .unwrap()
+                .iter()
+                .any(|update| update.entity == actor),
+            "late-join initial_creates must exclude internal scripted projectile actor {actor:08X}"
+        );
+
         let reports = sim.take_projectile_reports();
         assert_eq!(reports.len(), 1);
         match &reports[0] {
@@ -538,12 +547,17 @@ mod tests {
         assert!(observer.projectile_scene_ready(alias));
         assert_eq!(observer.projectile_script_aliases(actor), vec![alias]);
 
-        // 4. Post-ACK alias resolution rewrites internal actor -> peer-local alias in snapshots.
+        // 4. Post-ACK alias resolution rewrites internal actor -> peer-local alias in snapshots
+        //    (including nested IdentifierMap values).
         let post_ack_refs = observer.projectile_reference_aliases(&sim);
         assert_eq!(post_ack_refs.resolve(actor), Some(alias));
+        let mut id_map = crate::script_destination::IdentifierMap::default();
+        id_map.set(7, Value::Entity(actor)).unwrap();
+        id_map.set(8, Value::Entity(shooter.entity)).unwrap();
         let mut vars = Variables::default();
         vars.insert(1, Value::Entity(actor));
         vars.insert(2, Value::Entity(shooter.entity));
+        vars.insert(3, Value::IdentifierMap(id_map));
         let mut projected = ProjectedSnapshot::scene(shooter.entity, vars);
         projected.map_entity_references(|id| post_ack_refs.resolve(id));
         assert_eq!(
@@ -554,17 +568,36 @@ mod tests {
             projected.variables.values.get(&2),
             Some(&Value::Entity(shooter.entity))
         );
+        match projected.variables.values.get(&3) {
+            Some(Value::IdentifierMap(map)) => {
+                assert_eq!(map.get(7), Some(&Value::Entity(alias)));
+                assert_eq!(map.get(8), Some(&Value::Entity(shooter.entity)));
+            }
+            other => panic!("expected IdentifierMap, got {other:?}"),
+        }
 
-        // 5. Flight expires -> finish_projectile_controller settles controller -> present_projectile_positions
+        // 5. Flight expires -> finish_projectile_controller settles controller WITHOUT emitting
+        //    premature Completed while the script actor is still alive; present_projectile_positions
         //    emits ch2 flight_motion to alias, retries on packet loss, and clears cleanly on ACK.
         let settle_tick = launch_tick + 3;
         for tick in (launch_tick + 1)..=settle_tick {
             sim.advance_projectiles(&queries, 1, shooter, Vec::new(), ctx(tick), |_| true)
                 .unwrap();
         }
+        assert!(
+            sim.take_projectile_reports().is_empty(),
+            "flight must not emit Completed while its scripted projectile actor is still alive"
+        );
         let settled: Vec<_> = sim.settled_scripted_projectile_positions().collect();
         assert_eq!(settled.len(), 1);
         assert_eq!(settled[0].0, actor);
+
+        observer.advance_observed_projectiles(settle_tick).unwrap();
+        assert!(
+            outgoing(&mut observer).is_empty(),
+            "observer must keep alias alive while scripted projectile actor is running"
+        );
+        assert!(observer.projectile_scene_ready(alias));
 
         observer
             .present_projectile_positions(&sim, settle_tick)
@@ -594,8 +627,37 @@ mod tests {
         assert_eq!(retry[0].update.entity, alias);
         ack(&mut observer, retry, true);
 
-        // 6. Retiring the controller clears active alias to 0 while remembering the retired actor.
+        // 6. Once the script controller finishes/retires, the next tick emits real Completed ->
+        //    observer sends Destroy for alias -> Destroy ACK clears alias and remembers actor -> 0.
         sim.retire_projectile_controller(actor);
+        let retire_tick = settle_tick + 1;
+        sim.advance_projectiles(&queries, 1, shooter, Vec::new(), ctx(retire_tick), |_| true)
+            .unwrap();
+        let retire_reports = sim.take_projectile_reports();
+        assert!(
+            retire_reports.iter().any(|event| matches!(
+                event,
+                crate::game_combat::ObservedProjectileEvent::Completed { .. }
+            )),
+            "retiring the scripted projectile actor must emit Completed on the next tick"
+        );
+        observer.observe_projectiles(&retire_reports);
+        observer
+            .advance_observed_projectiles(retire_tick + 4)
+            .unwrap();
+        let destroys = outgoing(&mut observer);
+        assert_eq!(destroys.len(), 1);
+        assert_eq!(destroys[0].update.entity, alias);
+        assert!(matches!(
+            destroys[0].update.operation,
+            Some(Operation::Destroy)
+        ));
+        ack(&mut observer, destroys, true);
+        observer
+            .advance_observed_projectiles(retire_tick + 5)
+            .unwrap();
+        assert!(!observer.projectile_scene_ready(alias));
+
         let retired_refs = observer.projectile_reference_aliases(&sim);
         assert_eq!(
             retired_refs.resolve(actor),
