@@ -2,7 +2,6 @@
 
 use super::*;
 
-#[allow(dead_code)]
 impl ProjectileFlight {
     pub(crate) fn combat_owner(&self) -> Option<(u32, u8)> {
         self.deflected_owner

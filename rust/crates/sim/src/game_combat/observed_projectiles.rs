@@ -64,6 +64,13 @@ pub enum ObservedProjectileEvent {
         presentation: Arc<ObservedShot>,
         count: u16,
     },
+    Position {
+        id: u64,
+        ordinal: usize,
+        frame: u32,
+        point: [f32; 3],
+        velocity: [f32; 3],
+    },
     Completed {
         id: u64,
         ordinal: usize,
@@ -211,6 +218,42 @@ impl RoomSimulation {
                 impact,
                 point: point.map(|p| p.map(|v| v as f32)),
             });
+    }
+
+    pub(super) fn report_rebound_position(&mut self, entity: Entity, frame: u32) {
+        if frame % crate::game_clock::SEND_EVERY != 0 {
+            return;
+        }
+        let Some(&ObservedFlight { batch, ordinal }) = self.world.get::<ObservedFlight>(entity)
+        else {
+            return;
+        };
+        let flight = self
+            .world
+            .get::<super::AdmittedFlight>(entity)
+            .map(|active| &active.flight)
+            .or_else(|| {
+                self.world
+                    .get::<EnemyProjectile>(entity)
+                    .map(|active| &active.flight)
+            });
+        let Some(flight) = flight else {
+            return;
+        };
+        if flight.has_rebounded() || flight.combat_owner().is_some() {
+            let point = flight.position().map(|axis| axis as f32);
+            let velocity = flight.velocity().map(|axis| axis as f32);
+            self.services_mut()
+                .projectile_reports
+                .events
+                .push(ObservedProjectileEvent::Position {
+                    id: batch,
+                    ordinal,
+                    frame,
+                    point,
+                    velocity,
+                });
+        }
     }
 
     pub fn take_projectile_reports(&mut self) -> Vec<ObservedProjectileEvent> {

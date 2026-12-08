@@ -953,63 +953,63 @@ impl RoomSimulation {
         let mut impulses = Vec::new();
         let mut candidates = Vec::with_capacity(targets.len());
         for handle in pending {
-            let (prev_pos, seed_source, seed_team) = {
+            let (prev_pos, seed_source, seed_team, incoming) = {
                 let seed = self
                     .world
                     .get::<EnemyProjectile>(handle)
                     .expect("live enemy projectile");
-                (seed.flight.position(), seed.source, seed.team)
+                let (source, team) = seed
+                    .flight
+                    .combat_owner()
+                    .unwrap_or((seed.source, seed.team));
+                (seed.flight.position(), source, team, seed.flight.velocity())
             };
-            let shooter_pose = {
-                let seed = self
-                    .world
-                    .get::<EnemyProjectile>(handle)
-                    .expect("live enemy projectile");
-                if seed.flight.affects_shooter() {
-                    self.actors_index()
-                        .by_wire
-                        .get(&seed.source)
-                        .and_then(|&body| self.world.get::<BotState>(body))
-                        .filter(|state| !state.bot.dead && state.vitals.death().is_none())
-                        .map(|state| {
-                            (
-                                seed.source,
-                                queries
-                                    .hurt_pose(state.bot.spawn.body, queries.target(&state.bot))
-                                    .with_stance(crate::game_hitscan::SkeletalStance {
-                                        yaw: state.bot.yaw.round_ties_even() as i32,
-                                        speed: state.bot.velocity[0].hypot(state.bot.velocity[2]),
-                                        crouched: false,
-                                        head_protected: false,
-                                        posture: crate::game_hitscan::HurtPosture::Standard,
-                                    }),
-                            )
-                        })
-                } else {
-                    None
-                }
-            };
+            let shooter_pose = self
+                .world
+                .get::<EnemyProjectile>(handle)
+                .filter(|seed| seed.flight.affects_shooter())
+                .and_then(|_| {
+                    targets
+                        .iter()
+                        .find(|target| target.wire == seed_source)
+                        .map(|target| (seed_source, target.pose.clone()))
+                });
             candidates.clear();
             candidates.extend(targets.iter().filter_map(|target| {
                 target.hostile_to(seed_source, seed_team, queries.free_for_all())
             }));
-            let mut projectile = self
-                .world
-                .get_mut::<EnemyProjectile>(handle)
-                .expect("live enemy projectile");
-            let blast_radius = projectile.flight.blast_radius();
-            let barrier_damage = projectile.flight.barrier_impact_damage();
-            let advanced = projectile.flight.advance_combat(
-                tick,
-                &candidates,
-                shooter_pose,
-                |origin, direction, reach, radius| {
-                    queries.projectile_wall_readonly(origin, direction, reach, radius)
-                },
-            );
-            let next_pos = match &advanced {
-                Ok(Some(end)) => end.point,
-                _ => projectile.flight.position(),
+            let interceptors: Vec<u32> = candidates
+                .iter()
+                .filter_map(|(wire, _)| {
+                    self.check_player_deflect(*wire, incoming)
+                        .is_some()
+                        .then_some(*wire)
+                })
+                .collect();
+            let (blast_radius, advanced, barrier_damage, next_pos) = {
+                let mut projectile = self
+                    .world
+                    .get_mut::<EnemyProjectile>(handle)
+                    .expect("live enemy projectile");
+                projectile.flight.set_contact_interceptors(interceptors);
+                let blast_radius = projectile.flight.blast_radius();
+                let advanced = projectile.flight.advance_combat_amplified(
+                    tick,
+                    &candidates,
+                    shooter_pose,
+                    |origin, direction, reach, radius| {
+                        queries.projectile_wall_readonly(origin, direction, reach, radius)
+                    },
+                    |_, _, _| Vec::new(),
+                    |_| false,
+                );
+                let barrier_damage = projectile.flight.barrier_impact_damage();
+                let next_pos = advanced
+                    .as_ref()
+                    .ok()
+                    .and_then(|end| end.as_ref())
+                    .map_or_else(|| projectile.flight.position(), |end| end.point);
+                (blast_radius, advanced, barrier_damage, next_pos)
             };
             let step_delta = [
                 next_pos[0] - prev_pos[0],
@@ -1044,6 +1044,38 @@ impl RoomSimulation {
                 self.world.despawn(handle);
                 continue;
             }
+            if let Ok(Some(end)) = &advanced {
+                if let Some((deflector, (reflect, _eye, aim))) = end.contact.and_then(|wire| {
+                    self.check_player_deflect(wire, incoming)
+                        .map(|state| (wire, state))
+                }) {
+                    let team = self.actor_team(deflector).unwrap_or(seed_team);
+                    if reflect
+                        && self.world.get_mut::<EnemyProjectile>(handle).is_some_and(
+                            |mut projectile| {
+                                projectile
+                                    .flight
+                                    .redirect(deflector, team, end.point, aim, tick)
+                            },
+                        )
+                    {
+                        self.report_rebound_position(handle, tick);
+                        continue;
+                    }
+                    self.complete_observed_projectile(handle, tick, false, Some(end.point));
+                    self.world.despawn(handle);
+                    continue;
+                }
+            }
+            let reflected_damage_scale = if self
+                .actors_index()
+                .players_by_wire
+                .contains_key(&seed_source)
+            {
+                self.actor_combat_modifiers(seed_source).0
+            } else {
+                1.0
+            };
             let mut projectile = self
                 .world
                 .get_mut::<EnemyProjectile>(handle)
@@ -1053,6 +1085,7 @@ impl RoomSimulation {
             let mut end_point = None;
             match advanced {
                 Ok(None) => {
+                    self.report_rebound_position(handle, tick);
                     continue;
                 }
                 Ok(Some(end)) => {
@@ -1064,8 +1097,8 @@ impl RoomSimulation {
                         }
                         prop_blast_point = Some(end.point);
                     }
-                    let source = projectile.source;
-                    let team = projectile.team;
+                    let source = seed_source;
+                    let team = seed_team;
                     #[cfg(feature = "inspector")]
                     crate::owner_trace::playtest(format_args!(
                         "npc-projectile event=ended source={source:08x} tick={tick} contact={:?} point={:?} travelled_s={} expired={} impacts={}",
@@ -1088,23 +1121,6 @@ impl RoomSimulation {
                         .and_then(|&body| self.world.get::<BotState>(body))
                         .and_then(|state| state.enemy.as_ref());
                     for impact in end.impacts {
-                        if let Some((reflect, _eye, _aim)) =
-                            self.check_player_deflect(impact.entity, step_delta)
-                        {
-                            if reflect && impact.damage > 0.0 && source != impact.entity {
-                                // Genji Deflect reflects enemy projectile damage back to the shooter.
-                                let reflected_amount = impact.damage;
-                                let mut reflected = impact;
-                                reflected.entity = source;
-                                damage.push(EnemyDamage {
-                                    source: impact.entity,
-                                    target: source,
-                                    impact: Some(reflected),
-                                    amount: reflected_amount,
-                                });
-                            }
-                            continue;
-                        }
                         if let Some(delta) = impact.impulse {
                             impulses.push((impact.entity, delta));
                         }
@@ -1113,9 +1129,14 @@ impl RoomSimulation {
                                 source,
                                 target: impact.entity,
                                 impact: Some(impact),
-                                amount: shooter.map_or(impact.damage, |enemy| {
-                                    enemy.scripts.outgoing_damage(impact.damage, &tags)
-                                }),
+                                amount: if self.actors_index().players_by_wire.contains_key(&source)
+                                {
+                                    impact.damage * reflected_damage_scale
+                                } else {
+                                    shooter.map_or(impact.damage, |enemy| {
+                                        enemy.scripts.outgoing_damage(impact.damage, &tags)
+                                    })
+                                },
                             });
                         }
                     }

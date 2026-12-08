@@ -258,6 +258,30 @@ impl RoomSimulation {
         context: ShotContext,
         visible: impl Fn(u32) -> bool,
     ) -> Result<Option<BotHit>, CombatError> {
+        self.hitscan_with_policy_reflections(
+            queries,
+            shot,
+            policy,
+            context,
+            &visible,
+            8,
+            0.0,
+            crate::game_hitscan::RayAmplification::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hitscan_with_policy_reflections(
+        &mut self,
+        queries: &BotQueries<'_>,
+        shot: PosedHitscan,
+        policy: crate::game_hitscan::HitTargetPolicy,
+        context: ShotContext,
+        visible: &impl Fn(u32) -> bool,
+        reflections_left: u8,
+        path_distance: f64,
+        amplification: crate::game_hitscan::RayAmplification,
+    ) -> Result<Option<BotHit>, CombatError> {
         let shooter_owner = policy
             .affects_enemies
             .then(|| {
@@ -265,10 +289,12 @@ impl RoomSimulation {
                     .map(|(owner, _)| owner)
             })
             .flatten();
-        if let Some(owner) = shooter_owner {
-            self.services_mut()
-                .scoreboard
-                .record_shot_fired(owner, Self::sim_now_secs(context.tick));
+        if reflections_left == 8 {
+            if let Some(owner) = shooter_owner {
+                self.services_mut()
+                    .scoreboard
+                    .record_shot_fired(owner, Self::sim_now_secs(context.tick));
+            }
         }
         let view = ViewFrame::from_command(&shot.command, context.quanta);
         let ray = HitscanShot::with_direction(shot.origin, shot.direction, shot.reach, shot.hit);
@@ -359,7 +385,7 @@ impl RoomSimulation {
         let mut blocking_wall = None;
         let mut last_wall = None;
         let mut breakable_hits = Vec::new();
-        let Some(impact) = ray.resolve_combat(candidates, |origin, direction, reach| {
+        let Some(mut impact) = ray.resolve_combat(candidates, |origin, direction, reach| {
             let weapon_hit = queries.combat_weapon_ray(origin, direction, reach)?;
             breakable_hits = weapon_hit.breakables;
             last_wall = weapon_hit.wall;
@@ -395,12 +421,23 @@ impl RoomSimulation {
             let wall_dist = wall.map_or(ray.reach, |s| s.distance);
             if let Some((b_wire, b_is_pet, b_dist, _)) = barrier_probe {
                 if b_dist <= wall_dist {
-                    let dmg = shot.hit.damage_at(b_dist, false);
+                    let mut impact = Impact {
+                        boost_sources: Default::default(),
+                        tags: shot.hit.tags,
+                        entity: b_wire,
+                        distance: b_dist,
+                        damage: shot.hit.damage_at(path_distance + b_dist, false),
+                        critical: false,
+                        loadout: shot.hit.loadout,
+                        impulse: None,
+                        geometry: None,
+                    };
+                    amplification.apply(&mut impact, false);
                     let (out_dmg, _, _, _, _) = self.actor_combat_modifiers(shot.source);
                     self.damage_barrier_or_deployable(
                         b_wire,
                         b_is_pet,
-                        dmg * out_dmg,
+                        impact.damage * out_dmg,
                         shot.source,
                         context.tick,
                         context.now,
@@ -473,7 +510,49 @@ impl RoomSimulation {
             || (policy.affects_allies
                 && !ffa
                 && self.actor_team(impact.entity) == Some(context.team));
+        if !is_ally_heal && impact.entity != shot.source {
+            if let Some((reflect, _eye, aim)) =
+                self.check_player_deflect(impact.entity, shot.direction)
+            {
+                if !reflect || reflections_left == 0 {
+                    return Ok(None);
+                }
+                let remaining = shot.reach - impact.distance;
+                if remaining <= 0.0 {
+                    return Ok(None);
+                }
+                let source = impact.entity;
+                let point = crate::static_ray::along(ray.origin, ray.direction, impact.distance);
+                let reflected = PosedHitscan {
+                    source,
+                    origin: crate::static_ray::along(point, aim, 0.001),
+                    direction: aim,
+                    reach: remaining,
+                    ..shot
+                };
+                let context = ShotContext {
+                    team: self.actor_team(source).unwrap_or(context.team),
+                    ..context
+                };
+                return self.hitscan_with_policy_reflections(
+                    queries,
+                    reflected,
+                    policy,
+                    context,
+                    visible,
+                    reflections_left - 1,
+                    path_distance + impact.distance,
+                    amplification,
+                );
+            }
+        }
         let is_over_time_dart = self.is_biotic_over_time_status_effect(policy.status_effect);
+        if path_distance > 0.0 {
+            impact.damage = shot
+                .hit
+                .damage_at(path_distance + impact.distance, impact.critical);
+        }
+        amplification.apply(&mut impact, is_ally_heal);
         if is_ally_heal {
             let death = Death {
                 time: context.now.as_secs_f64(),
@@ -537,24 +616,6 @@ impl RoomSimulation {
             .players_by_wire
             .contains_key(&impact.entity)
         {
-            if let Some((reflect, _, _)) = self.check_player_deflect(impact.entity, shot.direction)
-            {
-                if reflect && impact.damage > 0.0 && shot.source != impact.entity {
-                    let death = Death {
-                        time: context.now.as_secs_f64(),
-                        frame: context.tick,
-                        killer: impact.entity,
-                    };
-                    let _ = self.apply_health(
-                        shot.source,
-                        HealthEffect::Damage(impact.damage),
-                        death,
-                        context.now,
-                        None,
-                    );
-                }
-                return Ok(None);
-            }
             return self.apply_player_impact(shot.source, shot.shot_frame, context, &impact);
         }
         self.apply_bot_impact(shot.source, shot.shot_frame, context, &impact)

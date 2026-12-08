@@ -226,7 +226,7 @@ impl ObservedProjectiles {
 
     fn apply(&mut self, event: &ObservedProjectileEvent) {
         match event {
-            ObservedProjectileEvent::Handoff { .. } => {}
+            ObservedProjectileEvent::Handoff { .. } | ObservedProjectileEvent::Position { .. } => {}
             ObservedProjectileEvent::Launched {
                 id,
                 presentation,

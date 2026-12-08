@@ -69,6 +69,18 @@ impl RoomSimulation {
         let mut candidates: Vec<(u32, crate::game_hitscan::HurtPose)> =
             Vec::with_capacity(all_weapon_targets.len());
         for entity in order {
+            let original_owner = owner;
+            let (source, team) = self
+                .world
+                .get::<AdmittedFlight>(entity)
+                .and_then(|active| active.flight.combat_owner())
+                .unwrap_or((owner.entity, context.team));
+            let owner = self.player_handle_for_wire(source).unwrap_or(BodyId {
+                entity: source,
+                ..owner
+            });
+            let context = ShotContext { team, ..context };
+            let proj_shooter_owner = self.resolve_player_owner(source).map(|(owner, _)| owner);
             let (policy, piercing, mine_handoff) = self.world.get::<AdmittedFlight>(entity).map_or(
                 (Default::default(), false, false),
                 |active| {
@@ -117,6 +129,21 @@ impl RoomSimulation {
             } else {
                 None
             };
+            let incoming = self
+                .world
+                .get::<AdmittedFlight>(entity)
+                .map_or([0.0; 3], |active| active.flight.velocity());
+            let interceptors: Vec<u32> = candidates
+                .iter()
+                .filter_map(|(wire, _)| {
+                    let healing = policy.healing
+                        || (policy.affects_allies
+                            && !ffa
+                            && self.actor_team(*wire) == Some(context.team));
+                    (!healing && self.check_player_deflect(*wire, incoming).is_some())
+                        .then_some(*wire)
+                })
+                .collect();
             let check_barriers = !piercing
                 && !mine_handoff
                 && policy.affects_enemies
@@ -161,12 +188,12 @@ impl RoomSimulation {
                     .world
                     .get_mut::<AdmittedFlight>(entity)
                     .ok_or(CombatError::MissingFlight { connection, entity })?;
+                active.flight.set_contact_interceptors(interceptors);
                 let blast_radius = active.flight.blast_radius();
                 let direct_effect = active.flight.direct_effect();
                 let blast_effect = active.flight.blast_effect();
-                let proj_barrier_damage = active.flight.barrier_impact_damage();
                 let proj_dir = active.flight.velocity();
-                let result = active.flight.advance_combat(
+                let result = active.flight.advance_combat_amplified(
                     context.tick,
                     &candidates,
                     shooter,
@@ -185,7 +212,18 @@ impl RoomSimulation {
                         }
                         Ok(world_hit)
                     },
+                    |_, _, _| Vec::new(),
+                    |wire| {
+                        policy.healing
+                            || (policy.affects_allies
+                                && (wire == owner.entity
+                                    || (!ffa
+                                        && all_weapon_targets.iter().any(|target| {
+                                            target.wire == wire && target.team == context.team
+                                        }))))
+                    },
                 );
+                let proj_barrier_damage = active.flight.barrier_impact_damage();
                 let piercing_impacts = active.flight.drain_piercing_impacts();
                 (
                     active.token,
@@ -277,9 +315,66 @@ impl RoomSimulation {
             let mut completed_point = None;
             match result {
                 Ok(None) => {
+                    self.report_rebound_position(entity, context.tick);
                     continue;
                 }
                 Ok(Some(end)) => {
+                    if let Some((deflector, (reflect, _eye, aim))) = end
+                        .contact
+                        .filter(|wire| {
+                            !policy.healing
+                                && !(policy.affects_allies
+                                    && !ffa
+                                    && self.actor_team(*wire) == Some(context.team))
+                        })
+                        .and_then(|wire| {
+                            self.check_player_deflect(wire, proj_dir)
+                                .map(|state| (wire, state))
+                        })
+                    {
+                        let team = self.actor_team(deflector).unwrap_or(context.team);
+                        if reflect
+                            && self.world.get_mut::<AdmittedFlight>(entity).is_some_and(
+                                |mut active| {
+                                    active.flight.redirect(
+                                        deflector,
+                                        team,
+                                        end.point,
+                                        aim,
+                                        context.tick,
+                                    )
+                                },
+                            )
+                        {
+                            self.report_rebound_position(entity, context.tick);
+                            continue;
+                        }
+                        // Absorption ends the original alias without an impact script,
+                        // explosion, attachment, knockback, or a manufactured hit.
+                        outcomes.push(FlightOutcome::Ended {
+                            token,
+                            travelled: end.travelled,
+                            impact: false,
+                            point: None,
+                        });
+                        self.complete_observed_projectile(
+                            entity,
+                            context.tick,
+                            false,
+                            Some(end.point),
+                        );
+                        if let Some(wire) = self
+                            .world
+                            .get::<ServerProjectileWireComponent>(entity)
+                            .map(|w| w.0)
+                        {
+                            self.events_mut().retired_enemies.push(wire);
+                        }
+                        if !self.world.despawn(entity) {
+                            return Err(CombatError::MissingFlight { connection, entity });
+                        }
+                        continue;
+                    }
                     if end.expired && !end.impact && end.contact.is_none() {
                         let children = self
                             .world
@@ -314,7 +409,7 @@ impl RoomSimulation {
                             };
                             self.services_mut().next_continuation_projectile = sequence;
                             child.token = ProjectileToken::continuation(sequence);
-                            self.spawn_admitted_launches(connection, owner, vec![child]);
+                            self.spawn_admitted_launches(connection, original_owner, vec![child]);
                         }
                     }
                     completed_impact = end.impact;
@@ -562,27 +657,6 @@ impl RoomSimulation {
                             .players_by_wire
                             .contains_key(&impact.entity)
                         {
-                            if impact.entity != owner.entity {
-                                if let Some((reflect, _, _)) =
-                                    self.check_player_deflect(impact.entity, proj_dir)
-                                {
-                                    if reflect && impact.damage > 0.0 {
-                                        let death = Death {
-                                            time: context.now.as_secs_f64(),
-                                            frame: context.tick,
-                                            killer: impact.entity,
-                                        };
-                                        let _ = self.apply_health(
-                                            owner.entity,
-                                            HealthEffect::Damage(impact.damage),
-                                            death,
-                                            context.now,
-                                            None,
-                                        );
-                                    }
-                                    continue;
-                                }
-                            }
                             if let Some(hit) = self.apply_player_impact(
                                 owner.entity,
                                 launch_frame,

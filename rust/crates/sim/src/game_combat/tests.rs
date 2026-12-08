@@ -1686,6 +1686,7 @@ fn corpse_health_is_available_after_live_target_selection_excludes_it() {
 }
 
 mod aim_samples;
+mod deflect_trajectory;
 mod encounter_ecs;
 mod faulted_owner_vitals;
 mod junkenstein;

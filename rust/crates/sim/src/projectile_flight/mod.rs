@@ -499,7 +499,6 @@ impl ProjectileFlight {
         self.velocity
     }
 
-    #[allow(dead_code)]
     pub(crate) fn has_rebounded(&self) -> bool {
         self.terrain_rebounds > 0
     }
@@ -642,6 +641,7 @@ impl ProjectileFlight {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn advance_combat<T: Clone + Into<HurtPose>>(
         &mut self,
         tick: u32,
@@ -1198,7 +1198,6 @@ impl ProjectileFlight {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn posed_projectile_origin(
     node: &Node,
     body_position: Vec3,
