@@ -4775,3 +4775,97 @@ fn native_filter_masks_combine_class_and_relation_any_all_and_exclude() {
         );
     }
 }
+
+#[test]
+fn matches_entity_masks_allows_empty_any_mask_with_all_and_exclude() {
+    assert!(matches_entity_masks([0, 0x04, 0x08], 0x04));
+    assert!(!matches_entity_masks([0, 0x04, 0x08], 0x0c));
+    assert!(!matches_entity_masks([0, 0x04, 0x08], 0x01));
+}
+
+#[test]
+fn native_friendship_requires_a_distinct_host_relation_and_preserves_unavailable() {
+    struct Host<'a> {
+        fixture: &'a Json,
+        case: &'a Json,
+    }
+    impl Context for Host<'_> {
+        fn native(&mut self, config: &Json) -> Option<Value> {
+            (config["$"] == "Subject")
+                .then(|| Value::Entity(config["entity"].as_u64().unwrap() as u32))
+        }
+        fn entities_hostile(&mut self, source: u32, target: u32, option: bool) -> Option<bool> {
+            assert_eq!(
+                (source, target, option),
+                (
+                    self.fixture["source"].as_u64().unwrap() as u32,
+                    self.fixture["target"].as_u64().unwrap() as u32,
+                    false
+                )
+            );
+            self.case["hostile"].as_bool()
+        }
+        fn entities_friendly(&mut self, source: u32, target: u32, option: bool) -> Option<bool> {
+            assert_eq!(
+                (source, target, option),
+                (
+                    self.fixture["source"].as_u64().unwrap() as u32,
+                    self.fixture["target"].as_u64().unwrap() as u32,
+                    false
+                )
+            );
+            self.case["friendly"].as_bool()
+        }
+    }
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/native-actor-friendship-v1.json"
+    ))
+    .unwrap();
+    let query = |class| {
+        json!({
+            "$": class,
+            "m_source": {"$": "Subject", "entity": fixture["source"]},
+            "m_target": {"$": "Subject", "entity": fixture["target"]},
+            "m_AFBBE9C3": {"$": "STUConfigVarBool", "m_value": false},
+        })
+    };
+    for case in fixture["cases"].as_array().unwrap() {
+        let expected = case["friendly"]
+            .as_bool()
+            .map(Value::Bool)
+            .ok_or_else(|| EvalError::UnsupportedConfig("STU_53F4CA65".into()));
+        assert_eq!(
+            evaluate(
+                &query("STU_53F4CA65"),
+                &mut Host {
+                    fixture: &fixture,
+                    case
+                }
+            ),
+            expected,
+            "{case}"
+        );
+        assert_eq!(
+            evaluate(
+                &query("STU_A58C1E63"),
+                &mut Host {
+                    fixture: &fixture,
+                    case
+                }
+            ),
+            Ok(Value::Bool(case["hostile"].as_bool().unwrap()))
+        );
+        let mut unknown = query("STU_53F4CA65");
+        unknown["m_unknown"] = Json::Null;
+        assert_eq!(
+            evaluate(
+                &unknown,
+                &mut Host {
+                    fixture: &fixture,
+                    case
+                }
+            ),
+            Err(EvalError::UnsupportedConfig("STU_53F4CA65".into()))
+        );
+    }
+}

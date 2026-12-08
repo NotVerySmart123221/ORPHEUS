@@ -556,6 +556,11 @@ pub trait Context {
         None
     }
 
+    /// native friendly relationship, distinct from hostile negation.
+    fn entities_friendly(&mut self, _source: u32, _target: u32, _option: bool) -> Option<bool> {
+        None
+    }
+
     fn body_on_fire(&mut self, _entity: u32) -> Option<OnFire> {
         None
     }

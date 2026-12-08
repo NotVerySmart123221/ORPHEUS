@@ -777,6 +777,21 @@ impl Context for InstanceContext<'_> {
         }
     }
 
+    fn entities_friendly(&mut self, source: u32, target: u32, option: bool) -> Option<bool> {
+        self.read_native = true;
+        match self
+            .immediate_health_target()
+            .filter(|facts| self.settled_damage && facts.target == target)
+        {
+            Some(facts) => self
+                .world
+                .settled_entities_friendly(self.site, source, facts, option),
+            None => self
+                .world
+                .entities_friendly(self.site, source, target, option),
+        }
+    }
+
     fn body_on_fire(&mut self, entity: u32) -> Option<OnFire> {
         self.read_native = true;
         self.world.body_on_fire(self.site, entity)

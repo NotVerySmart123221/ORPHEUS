@@ -1002,6 +1002,26 @@ pub trait World {
         self.entities_hostile(site, source, target.target, option)
     }
 
+    fn entities_friendly(
+        &self,
+        _site: Site,
+        _source: u32,
+        _target: u32,
+        _option: bool,
+    ) -> Option<bool> {
+        None
+    }
+
+    fn settled_entities_friendly(
+        &self,
+        site: Site,
+        source: u32,
+        target: &HealthTargetFacts,
+        option: bool,
+    ) -> Option<bool> {
+        self.entities_friendly(site, source, target.target, option)
+    }
+
     fn body_on_fire(&mut self, _site: Site, _entity: u32) -> Option<OnFire> {
         None
     }
