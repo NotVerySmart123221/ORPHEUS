@@ -988,6 +988,12 @@ impl RoomSimulation {
                         .then_some(*wire)
                 })
                 .collect();
+            let amp_surfaces = self.amplification_surfaces(
+                seed_source,
+                Some(seed_team),
+                queries.free_for_all(),
+                tick,
+            );
             let (blast_radius, advanced, barrier_damage, next_pos) = {
                 let mut projectile = self
                     .world
@@ -1002,7 +1008,7 @@ impl RoomSimulation {
                     |origin, direction, reach, radius| {
                         queries.projectile_wall_readonly(origin, direction, reach, radius)
                     },
-                    |_, _, _| Vec::new(),
+                    |origin, direction, reach| amp_surfaces.crossings(origin, direction, reach),
                     |_| false,
                 );
                 let barrier_damage = projectile.flight.barrier_impact_damage();

@@ -154,6 +154,8 @@ impl RoomSimulation {
             } else {
                 Vec::new()
             };
+            let amp_surfaces =
+                self.amplification_surfaces(owner.entity, Some(context.team), ffa, context.tick);
             let mut hit_barrier: Option<(u32, bool, f64)> = None;
             let (
                 token,
@@ -212,7 +214,7 @@ impl RoomSimulation {
                         }
                         Ok(world_hit)
                     },
-                    |_, _, _| Vec::new(),
+                    |origin, direction, reach| amp_surfaces.crossings(origin, direction, reach),
                     |wire| {
                         policy.healing
                             || (policy.affects_allies
