@@ -303,6 +303,9 @@ impl RoomSimulation {
         let ffa = queries.free_for_all() || self.mod_friendly_fire();
         #[cfg(not(feature = "lua-mods"))]
         let ffa = queries.free_for_all();
+        let mut amplification = amplification;
+        let surfaces =
+            self.amplification_surfaces(shot.source, Some(context.team), ffa, context.tick);
         let mut candidates = Vec::with_capacity(
             self.actors_index().by_wire.len() + self.actors_index().players_by_wire.len(),
         );
@@ -432,6 +435,9 @@ impl RoomSimulation {
                         impulse: None,
                         geometry: None,
                     };
+                    for crossing in surfaces.crossings(shot.origin, shot.direction, b_dist) {
+                        amplification.cross(crossing);
+                    }
                     amplification.apply(&mut impact, false);
                     let (out_dmg, _, _, _, _) = self.actor_combat_modifiers(shot.source);
                     self.damage_barrier_or_deployable(
@@ -545,6 +551,9 @@ impl RoomSimulation {
                     amplification,
                 );
             }
+        }
+        for crossing in surfaces.crossings(shot.origin, shot.direction, impact.distance) {
+            amplification.cross(crossing);
         }
         let is_over_time_dart = self.is_biotic_over_time_status_effect(policy.status_effect);
         if path_distance > 0.0 {

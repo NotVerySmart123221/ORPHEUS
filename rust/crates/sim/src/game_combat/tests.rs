@@ -5799,6 +5799,7 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
             parent_pet: None,
             ai_fire_cooldown: 0,
             charge_ticks: 0,
+            receiver: None,
             component: None,
         },
     );

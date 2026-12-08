@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
+mod amplification;
 mod proximity;
+mod receivers;
 
 use bevy_ecs::entity::Entity;
 use serde_json::Value as Json;
@@ -120,6 +122,7 @@ pub(super) struct RoomPet {
     pub(super) ai_fire_cooldown: u16,
     /// Opening charge ticks remaining for high-HP autonomous companions (B.O.B.).
     pub(super) charge_ticks: u16,
+    pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
     pub(super) component: Option<Component>,
 }
 
@@ -416,6 +419,7 @@ pub(super) struct RoomDeployable {
     max_ticks: u32,
     armed_effects: Option<crate::script_snapshot_wire::ArmingEffects>,
     observer_baseline: Option<crate::script_snapshot_wire::StaticSceneBaseline>,
+    pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
     pub(super) component: Option<Component>,
 }
 

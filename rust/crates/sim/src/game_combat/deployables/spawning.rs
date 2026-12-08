@@ -235,6 +235,9 @@ impl RoomSimulation {
                 parent_pet: None,
                 ai_fire_cooldown: 16,
                 charge_ticks,
+                receiver: self
+                    .deployable_graphs()
+                    .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
                 component,
             },
         );
@@ -352,6 +355,9 @@ impl RoomSimulation {
                 parent_pet: None,
                 ai_fire_cooldown: 0,
                 charge_ticks: 0,
+                receiver: self
+                    .deployable_graphs()
+                    .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
                 component: Some(component),
             },
         );
@@ -565,6 +571,9 @@ impl RoomSimulation {
                 max_ticks,
                 armed_effects,
                 observer_baseline: None,
+                receiver: self.deployable_graphs().and_then(|(g, _)| {
+                    receivers::ReceiverShape::from_definition(&g, spawn.definition)
+                }),
                 component,
             },
         );
