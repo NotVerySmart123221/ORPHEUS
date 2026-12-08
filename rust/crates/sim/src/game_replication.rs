@@ -107,6 +107,20 @@ pub trait OwnerBodyRuntime: Send + Sync {
     fn into_component(self: Box<Self>) -> Option<crate::script_init::Component> {
         None
     }
+    fn projectile_output(
+        &self,
+        _shot: &crate::script_init::ShotEvent,
+    ) -> Option<crate::script_expr::Variable> {
+        None
+    }
+    fn bind_projectile_output(
+        &mut self,
+        _instance: u16,
+        _var: crate::script_expr::Variable,
+        _entity: u32,
+    ) -> bool {
+        false
+    }
     fn status_script(
         &mut self,
         _op: crate::game_combat::status_scripts::StatusScriptOp<'_>,

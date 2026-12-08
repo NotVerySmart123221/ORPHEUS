@@ -3,10 +3,8 @@
 //! a hero identifier determines eligibility or the amplification amount.
 
 use super::*;
-use crate::room_script_world::{
-    RoomScriptWorld, components::ScriptTagsAndModsComponent,
-};
 use crate::game_hitscan::{DamageTags, RayModifier, SurfaceCrossing};
+use crate::room_script_world::{RoomScriptWorld, components::ScriptTagsAndModsComponent};
 
 const DAMAGE: u64 = 0x0d80_0000_0000_0317;
 const HEAL: u64 = 0x0d80_0000_0000_0319;

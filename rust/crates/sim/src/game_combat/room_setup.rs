@@ -579,7 +579,10 @@ impl RoomSimulation {
                 }
                 let prior_walk = script.walk_request();
                 if let Some((destination, speed)) = prior_walk.filter(|_| {
-                    prior_move.is_none() && !bot.dead && !bot.is_stunned(tick) && !bot.patrol_active()
+                    prior_move.is_none()
+                        && !bot.dead
+                        && !bot.is_stunned(tick)
+                        && !bot.patrol_active()
                 }) {
                     if let Some(contacts) = &contacts {
                         contacts.stage_bot(bot, tick);

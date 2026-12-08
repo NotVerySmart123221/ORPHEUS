@@ -224,6 +224,36 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     fn into_component(self: Box<Self>) -> Option<Component> {
         Some(self.component)
     }
+    fn projectile_output(
+        &self,
+        shot: &crate::script_init::ShotEvent,
+    ) -> Option<crate::script_expr::Variable> {
+        let node = self.component.shot_node(shot)?;
+        crate::script_expr::lvalue(node.field("m_505472EF")?)
+            .ok()
+            .flatten()
+    }
+    fn bind_projectile_output(
+        &mut self,
+        instance: u16,
+        var: crate::script_expr::Variable,
+        entity: u32,
+    ) -> bool {
+        let value = crate::script_wire::Value::Entity(entity);
+        let mut world = crate::room_script_world::RoomScriptWorld {
+            world: &mut self.ecs,
+            subject: self.subject,
+        };
+        match var.scope {
+            crate::script_expr::Scope::Instance => self
+                .component
+                .set_instance_variable(instance, var.id, value, &mut world),
+            crate::script_expr::Scope::Entity => self
+                .component
+                .set_entity_variable(var.id, value, &mut world),
+        }
+        .is_ok()
+    }
     fn set_room_activity(&mut self, activity: OwnerRoomActivity) {
         self.env_mut().room_activity = Some(activity);
     }
