@@ -7,6 +7,180 @@ use crate::{
 };
 
 #[test]
+fn stock_bot_publishes_effective_entity_variables_to_room_frames() {
+    use crate::{
+        game_combat::{
+            status_scripts::StatusScriptOp,
+            tests::{fixture_bots, fixture_ground},
+        },
+        script_entity_state::EntityScriptState,
+        script_graph::RoomSpatialNeeds,
+    };
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/stock-bot-effective-variables-v1.json"
+    ))
+    .unwrap();
+    let input = &fixture["input"];
+    let expected = &fixture["expected"];
+    let root = input["root_graph"].as_u64().unwrap() as u32;
+    let child = input["child_graph"].as_u64().unwrap() as u32;
+    let variable = input["entity_variable"].as_u64().unwrap() as u32;
+    let local = input["local_variable"].as_u64().unwrap() as u32;
+    let base = Value::Float(input["base_value"].as_f64().unwrap());
+    let bound = Value::Float(input["binding_value"].as_f64().unwrap());
+    let var = |id, entity| json!({"$":"STUConfigVarDynamic","m_identifier":id,"m_60DB8F99":entity});
+    let node = |pos, class, state, fields: Json| {
+        json!({
+            "pos":pos,"uid":pos,"rid":pos,"remote":-1,"state":state,
+            "client_only":false,"server_only":false,"class":class,"fields":fields
+        })
+    };
+    let graph = |index, nodes: Vec<Json>, entries: Json, states: Json| {
+        json!({
+            "index":index,"items":nodes.len(),"nodes":nodes,"entries":entries,"states":states,
+            "remote":[],"sync_vars":[],"containers":{},"unknown_nodes":[],"fields":{},
+            "header":{"m_nodesBitCount":4,"m_statesBitCount":4,"m_remoteSyncNodesBitCount":4,"m_syncVarsBitCount":4}
+        })
+    };
+    let bundle = json!({
+        "version":1,"bodies":{},"missing":[],
+        "entities":{"0x02":{"name":"Synthetic bot","weapons":[],"graphs":[{"graph":root,"m_75408640":0}]}},
+        "graphs":[
+            graph(root, vec![], json!([]), json!([])),
+            graph(child, vec![
+                node(0, "STU_BB4AC733", None::<u16>, json!({
+                    "m_B60ABDA4":var(40,false),
+                    "m_params":[{"m_B5051BCE":input["parameter"],"m_out_Var":var(902,false)}],
+                    "m_outPlug":{"$":"Plug","links":[[1,"m_beginPlug"],[2,"m_beginPlug"]],"m_FF3DAF1E":[]}
+                })),
+                node(1, "STUStatescriptStateStack", Some(0), json!({"m_2BBEEAB8":true,"m_out_Var":var(variable,true),"m_value":var(902,false)})),
+                node(2, "STUStatescriptStateStack", Some(1), json!({"m_2BBEEAB8":true,"m_out_Var":var(local,false),"m_value":var(902,false)}))
+            ], json!([0]), json!([1,2]))
+        ]
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    let codecs = Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap());
+    let mut bots = fixture_bots();
+    bots.truncate(1);
+    let wire = bots[0].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.enable_stock_bot_scripts(graphs, codecs, 0);
+    room.enable_spatial_queries(
+        false,
+        Arc::new(fixture_ground()),
+        RoomSpatialNeeds::EntityFacts,
+    );
+    let entity = room.actors_index().by_wire[&wire];
+    {
+        let mut state = room
+            .world
+            .get_mut::<super::super::BotState>(entity)
+            .unwrap();
+        state
+            .stock_script
+            .as_mut()
+            .unwrap()
+            .set_entity_variable(variable, base.clone())
+            .unwrap();
+    }
+    let initial = room.capture_spatial_frame(1).unwrap().unwrap();
+    assert_eq!(
+        initial.actor_variable(wire, variable),
+        Some(Value::Float(expected["base"].as_f64().unwrap()))
+    );
+    let instance = {
+        let mut state = room
+            .world
+            .get_mut::<super::super::BotState>(entity)
+            .unwrap();
+        let script = state.stock_script.as_mut().unwrap();
+        script
+            .status_script(StatusScriptOp::AttachTarget {
+                graph: child,
+                source: wire + 1,
+                parameters: &Variables::from([(0x70, bound.clone())]),
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let active = room.capture_spatial_frame(2).unwrap().unwrap();
+    assert_eq!(
+        active.actor_variable(wire, variable),
+        Some(Value::Float(expected["bound"].as_f64().unwrap()))
+    );
+    assert_eq!(expected.get("local"), Some(&Json::Null));
+    assert_eq!(active.actor_variable(wire, local), Some(Value::Null));
+    assert_eq!(initial.actor_variable(wire, variable), Some(base.clone()));
+    {
+        let mut state = room
+            .world
+            .get_mut::<super::super::BotState>(entity)
+            .unwrap();
+        let script = state.stock_script.as_mut().unwrap();
+        assert_eq!(
+            script
+                .component
+                .snapshot()
+                .unwrap()
+                .variables
+                .get(&variable),
+            Some(&base)
+        );
+        assert_eq!(
+            script
+                .component
+                .snapshot()
+                .unwrap()
+                .resolved_bindings
+                .get(&(instance, local)),
+            Some(&bound)
+        );
+        script
+            .status_script(StatusScriptOp::Detach {
+                graph: child,
+                instance,
+            })
+            .unwrap();
+    }
+    let detached = room.capture_spatial_frame(3).unwrap().unwrap();
+    assert_eq!(
+        detached.actor_variable(wire, variable),
+        Some(Value::Float(expected["detached"].as_f64().unwrap()))
+    );
+    assert_eq!(active.actor_variable(wire, variable), Some(bound));
+    {
+        let mut state = room
+            .world
+            .get_mut::<super::super::BotState>(entity)
+            .unwrap();
+        state.stock_script.as_mut().unwrap().faulted = true;
+    }
+    let unavailable = room.capture_spatial_frame(4).unwrap().unwrap();
+    assert!(matches!(
+        unavailable
+            .actor_script_states()
+            .find(|(id, _)| *id == wire)
+            .unwrap()
+            .1,
+        EntityScriptState::Unavailable
+    ));
+    assert_eq!(
+        unavailable
+            .actor_script_states()
+            .find(|(id, _)| *id == wire)
+            .unwrap()
+            .1
+            .read(variable),
+        None
+    );
+    assert_eq!(
+        unavailable.actor_variable(wire, variable),
+        Some(Value::Null)
+    );
+}
+
+#[test]
 fn stock_bot_criteria_uses_shared_cue_delivery_to_living_allies() {
     use std::time::Duration;
 

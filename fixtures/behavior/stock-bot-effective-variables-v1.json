@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "build": 104319,
+  "scope": "Synthetic stock bot entity binding publication at a room frame boundary",
+  "input": {
+    "root_graph": 6101,
+    "child_graph": 6102,
+    "parameter": "0x0A40000000000070",
+    "entity_variable": 901,
+    "local_variable": 903,
+    "base_value": 7.0,
+    "binding_value": 22.5
+  },
+  "expected": {
+    "base": 7.0,
+    "bound": 22.5,
+    "detached": 7.0,
+    "local": null
+  }
+}

@@ -619,7 +619,9 @@ impl StockBotScript {
         use crate::script_entity_state::EntityScriptState;
         self.projection()
             .map_or(EntityScriptState::Unavailable, |projection| {
-                EntityScriptState::Running(Arc::new(projection.snapshot.variables.clone()))
+                EntityScriptState::Running(Arc::new(
+                    projection.snapshot.effective_entity_variables(),
+                ))
             })
     }
 
