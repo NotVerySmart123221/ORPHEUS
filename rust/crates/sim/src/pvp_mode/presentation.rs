@@ -1219,6 +1219,30 @@ pub(crate) fn door(
     Ok(out)
 }
 
+pub fn spawn_room_visual(
+    graphs: &GraphStore,
+    visual: &crate::map_environment::SpawnRoomVisual,
+) -> io::Result<ProjectedSnapshot> {
+    let config = &bindings().room_visuals;
+    let (graph, state, entity) = match visual.graph {
+        0x00f6 => (
+            room_sign_graph(graphs)?,
+            config.show_sign,
+            Variables::from([(0x0786, Value::Bool(false))]),
+        ),
+        0x0d73 => (room_overlay_graph(graphs)?, config.show, Variables::new()),
+        _ => return Err(invalid("unknown spawn room visibility graph")),
+    };
+    let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | visual.placeable, entity);
+    let values = Variables::from([
+        (0x0877, Value::Bool(visual.hidden[0])),
+        (0x0878, Value::Bool(visual.hidden[1])),
+    ]);
+    out.mount(1, graph, None, values, [plain(state)])
+        .map_err(invalid)?;
+    Ok(out)
+}
+
 pub(crate) fn room_visual(
     graphs: &GraphStore,
     entry: &BarrierEntry,

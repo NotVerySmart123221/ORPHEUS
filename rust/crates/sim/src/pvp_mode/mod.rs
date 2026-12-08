@@ -24,6 +24,7 @@ pub use crate::pvp_rules::{
     SETTING_CONTROL_VALID_POINTS, SETTING_PAYLOAD_SPEED, SETTING_START_MODE, SETUP_SECONDS,
     START_IMMEDIATELY, START_MANUALLY, START_WHEN_FULL, SettingRow, hud_clock_seconds,
 };
+pub use presentation::spawn_room_visual;
 pub use runtime::*;
 
 pub fn active_spawn_candidates(spawns: &[(u8, Option<u32>)]) -> [Vec<u32>; 2] {
