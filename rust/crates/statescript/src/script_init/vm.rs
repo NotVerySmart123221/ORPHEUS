@@ -45,6 +45,7 @@ mod eval_routing;
 mod message_state;
 mod messaging;
 mod nodes;
+mod observation;
 mod retail_catalog;
 mod static_trace;
 mod switches_lifecycle;

@@ -173,6 +173,7 @@ pub(super) struct Evaluator {
 }
 
 mod config_vars;
+mod entity_filter;
 mod spatial_bytecode;
 
 impl Evaluator {

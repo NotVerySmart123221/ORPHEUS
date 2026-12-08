@@ -1135,17 +1135,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.world
                     .entities_hostile(site, site.entity, candidate, false)
             });
-            let native = relationships.iter().any(|&mask| mask != 0)
-                && flags.is_some()
-                && masks.is_some()
-                && hostile.is_some();
-            if native {
+            if let (true, Some(flags), Some(masks), Some(hostile)) = (
+                relationships.iter().any(|&mask| mask != 0),
+                flags,
+                masks,
+                hostile,
+            ) {
                 if relationships.iter().any(|&mask| mask & !7 != 0)
                     || !script_expr::matches_native_filter_masks(
-                        flags.unwrap(),
-                        masks.unwrap(),
+                        flags,
+                        masks,
                         relationships,
-                        hostile.unwrap(),
+                        hostile,
                         candidate == site.entity,
                     )
                 {
