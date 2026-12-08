@@ -322,12 +322,13 @@ impl BodyScript {
         } else {
             flight
         };
-        let flight = flight
+        let mut flight = flight
             .with_target_policy(projectile.target_policy)
             .with_piercing(projectile.piercing)
             .with_post_bounce_fuse(projectile.post_bounce_fuse)
             .with_sticky_delay(projectile.sticky_delay)
             .with_effects(projectile.direct_effect, projectile.blast_effect);
+        flight.source_volley = Some(projectile.shot);
         let token = if projectile.predicted {
             let Some((projectiles, def)) = self.projectiles.as_mut().zip(definition) else {
                 #[cfg(feature = "inspector")]
@@ -360,6 +361,7 @@ impl BodyScript {
                 projectile.direction
             ));
             launches.push(AdmittedFlight {
+                expiry_volley: projectile.expiry_volley,
                 token,
                 launch_frame: projectile.shot.frame,
                 flight,

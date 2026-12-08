@@ -2473,6 +2473,7 @@ fn admitted_owner_projectile_preserves_gravity_and_expiry_blast() {
     let launches = &mut simulation.player_body_mut(id).unwrap().launches;
     script.launch_projectile(
         PosedProjectile {
+            expiry_volley: None,
             stun: crate::game_combat::Stun::from_seconds(0.8),
             hit_effect: Some(crate::script_init::Site {
                 entity: id.entity,
@@ -2589,6 +2590,7 @@ fn room_flight_outcomes_release_only_the_current_owner_alias() {
         let launches = &mut simulation.player_body_mut(id).unwrap().launches;
         script.launch_projectile(
             PosedProjectile {
+                expiry_volley: None,
                 stun: None,
                 hit_effect: None,
                 gravity: None,
@@ -2664,6 +2666,7 @@ fn room_flight_outcomes_release_only_the_current_owner_alias() {
                 token,
                 travelled: 34.25 * TICK_PERIOD.as_secs_f64(),
                 impact: true,
+                point: None,
             }
         } else {
             FlightOutcome::Failed(token)
@@ -3583,6 +3586,7 @@ fn fixture_projectile_flight(
         )
         .unwrap();
     let posed = PosedProjectile {
+        expiry_volley: None,
         stun: None,
         hit_effect: None,
         gravity: None,
@@ -3630,6 +3634,7 @@ fn fixture_projectile_flight(
     let flight =
         ProjectileFlight::new(posed.ballistics, posed.origin, posed.direction, None).unwrap();
     AdmittedFlight {
+        expiry_volley: None,
         token,
         launch_frame: posed.shot.frame,
         flight,

@@ -25,7 +25,85 @@ pub(crate) fn projectile_pattern(
     position: u16,
     evaluate: &mut impl FnMut(&Json) -> Result<Value, ShotConfigError>,
 ) -> Option<ProjectilePattern> {
-    let ballistics = ProjectileBallistics::from_fields(fields, &mut *evaluate).ok()??;
+    projectile_pattern_with_critical(fields, forward, shot, position, 1.0, evaluate)
+}
+
+/// Conservative 104319 transition profile observed on a naturally expiring carrier.
+/// The individual trigger meanings are not recovered. Additional non-null settings
+/// remain unsupported; they must not turn another authored transition into expiry.
+pub(crate) fn projectile_expiry_pattern(
+    transition: &Json,
+    forward: [f64; 3],
+    shot: &script_init::ShotEvent,
+    position: u16,
+    default_critical: f64,
+    evaluate: &mut impl FnMut(&Json) -> Result<Value, ShotConfigError>,
+) -> Option<ProjectilePattern> {
+    if !known_projectile_expiry_profile_104319(transition) {
+        return None;
+    }
+    projectile_pattern_with_critical(
+        &transition["m_volley"],
+        forward,
+        shot,
+        position,
+        default_critical,
+        evaluate,
+    )
+}
+
+fn known_projectile_expiry_profile_104319(transition: &Json) -> bool {
+    let Some(fields) = transition.as_object() else {
+        return false;
+    };
+    if transition["$"] != "STU_DB5FDC79" {
+        return false;
+    }
+    let flag_literal = &transition["m_756187FA"];
+    if flag_literal["$"] != "STUConfigVarBool"
+        || !(flag_literal["m_value"].as_bool() == Some(true)
+            || flag_literal["m_value"].as_i64() == Some(1))
+    {
+        return false;
+    }
+    for name in ["m_0E10C877", "m_774BACB7"] {
+        let literal = &transition[name];
+        if literal["$"] != "STUConfigVarInt" || literal["m_value"].as_i64() != Some(180) {
+            return false;
+        }
+    }
+    for name in ["m_756187FA", "m_0E10C877", "m_774BACB7"] {
+        let literal = &transition[name];
+        if !literal["m_EE729DCB"].is_null() && literal["m_EE729DCB"].as_i64() != Some(0) {
+            return false;
+        }
+        if !literal.as_object().is_some_and(|members| {
+            members.iter().all(|(key, value)| {
+                matches!(key.as_str(), "$" | "m_value" | "m_EE729DCB") || value.is_null()
+            })
+        }) {
+            return false;
+        }
+    }
+    fields.iter().all(|(key, value)| {
+        matches!(
+            key.as_str(),
+            "$" | "m_volley" | "m_756187FA" | "m_0E10C877" | "m_774BACB7"
+        ) || value.is_null()
+    })
+}
+
+pub(crate) fn projectile_pattern_with_critical(
+    fields: &Json,
+    forward: [f64; 3],
+    shot: &script_init::ShotEvent,
+    position: u16,
+    default_critical: f64,
+    evaluate: &mut impl FnMut(&Json) -> Result<Value, ShotConfigError>,
+) -> Option<ProjectilePattern> {
+    let ballistics =
+        ProjectileBallistics::from_fields_with_critical(fields, default_critical, &mut *evaluate)
+            .ok()??;
     let launch = &fields["m_5EC1EB38"];
     let directions = match launch["$"].as_str()? {
         "STU_613BDDB0" => crate::weapon_spread::authored_ring_directions(
@@ -39,6 +117,7 @@ pub(crate) fn projectile_pattern(
         _ => return None,
     };
     Some(ProjectilePattern {
+        forward,
         ballistics,
         gravity: authored_gravity(fields, &mut *evaluate).ok()?,
         directions,

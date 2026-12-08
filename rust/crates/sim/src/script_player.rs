@@ -4,6 +4,7 @@ use orpheus_core::parse_guid;
 mod charge;
 mod lifecycle;
 mod owner_walk;
+mod shots;
 
 #[cfg(test)]
 mod tests;

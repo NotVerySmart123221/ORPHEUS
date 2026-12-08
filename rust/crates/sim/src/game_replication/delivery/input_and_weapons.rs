@@ -838,9 +838,16 @@ impl WorldDelivery {
                     token,
                     travelled,
                     impact,
+                    point,
                 } => {
                     let travelled = (travelled / TICK_PERIOD.as_secs_f64()).ceil() as u32;
-                    projectiles.flight_ended(token, travelled, tick, impact);
+                    projectiles.flight_ended_at(
+                        token,
+                        travelled,
+                        tick,
+                        impact,
+                        point.map(|point| point.map(|axis| axis as f32)),
+                    );
                 }
                 FlightOutcome::Failed(token) => projectiles.cancel(token, &mut deliveries),
                 FlightOutcome::Handoff(token, actor) => {

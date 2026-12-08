@@ -501,6 +501,7 @@ fn exercise_final_blow_effect(projectile: bool) {
                     1,
                     id,
                     vec![AdmittedFlight {
+                        expiry_volley: None,
                         token,
                         launch_frame: context.tick,
                         flight,

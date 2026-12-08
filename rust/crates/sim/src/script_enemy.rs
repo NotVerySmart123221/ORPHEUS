@@ -98,7 +98,9 @@ pub struct EnemyProjectile {
     pub split: Option<ProjectilePattern>,
 }
 
+#[derive(Clone)]
 pub struct ProjectilePattern {
+    forward: [f64; 3],
     ballistics: ProjectileBallistics,
     gravity: Option<f32>,
     directions: Vec<[f64; 3]>,
@@ -106,6 +108,50 @@ pub struct ProjectilePattern {
 }
 
 impl ProjectilePattern {
+    /// Reorient the frozen authored spread if the carrier was redirected.
+    pub(crate) fn launch_continuation(
+        self,
+        origin: [f64; 3],
+        forward: [f64; 3],
+        frame: u32,
+    ) -> impl Iterator<Item = ProjectileFlight> {
+        let basis = |f: [f64; 3]| {
+            let cross = |[a, b, c]: [f64; 3], [x, y, z]: [f64; 3]| {
+                [b * z - c * y, c * x - a * z, a * y - b * x]
+            };
+            let length = crate::static_ray::norm(f);
+            if !length.is_finite() || length <= 0.0 {
+                return None;
+            }
+            let f = f.map(|v| v / length);
+            let r = cross(f, [0.0, 1.0, 0.0]);
+            let length = crate::static_ray::norm(r);
+            let r = if length == 0.0 {
+                [1.0, 0.0, 0.0]
+            } else {
+                r.map(|v| v / length)
+            };
+            Some([r, cross(r, f), f])
+        };
+        let old = basis(self.forward);
+        let new = basis(forward);
+        self.directions.into_iter().filter_map(move |direction| {
+            let old = old?;
+            let new = new?;
+            let local: [f64; 3] = std::array::from_fn(|i| {
+                old[i].into_iter().zip(direction).map(|(a, b)| a * b).sum()
+            });
+            let direction: [f64; 3] =
+                std::array::from_fn(|i| (0..3).map(|j| new[j][i] * local[j]).sum());
+            let mut flight =
+                ProjectileFlight::new(self.ballistics.clone(), origin, direction, Some(frame))?;
+            if let Some(gravity) = self.gravity {
+                flight = flight.with_gravity(gravity);
+            }
+            Some(flight)
+        })
+    }
+
     pub fn definition_and_lifetime(&self) -> Option<(u64, f64)> {
         Some((self.ballistics.definition?, self.ballistics.lifetime))
     }
@@ -341,10 +387,10 @@ impl EnemyScripts {
 
 mod policy;
 mod weapons;
-pub(crate) use weapons::projectile_pattern;
+pub(crate) use weapons::{projectile_expiry_pattern, projectile_pattern};
 
 #[cfg(test)]
-pub(crate) use weapons::fixture;
+pub(crate) use weapons::{fixture, projectile_pattern_with_critical};
 
 #[cfg(test)]
 mod tests;

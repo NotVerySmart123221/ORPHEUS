@@ -22,6 +22,8 @@ use crate::{
 };
 
 mod charge_receiver;
+mod launch_origin;
+mod projectile_expiry_profile;
 mod shield_presentation;
 
 #[test]

@@ -1689,6 +1689,7 @@ mod aim_samples;
 mod encounter_ecs;
 mod faulted_owner_vitals;
 mod junkenstein;
+mod projectile_expiry;
 mod settled_bonus;
 mod swept_displacement;
 
@@ -2747,6 +2748,7 @@ pub(super) fn flight_fixture(owner: BodyId, speed: f64) -> AdmittedFlight {
     )
     .unwrap();
     AdmittedFlight {
+        expiry_volley: None,
         token,
         launch_frame: 0,
         flight,
@@ -3222,7 +3224,12 @@ fn projectile_flights_keep_peer_generation_and_report_terminal_outcomes() {
     assert!(hits.is_empty());
     assert!(matches!(
         outcomes.as_slice(),
-        [FlightOutcome::Ended { token: observed, travelled, impact: false }]
+        [FlightOutcome::Ended {
+            token: observed,
+            travelled,
+            impact: false,
+            point: None,
+        }]
             if *observed == token && (*travelled - 0.04).abs() < 1e-12
     ));
     assert!(
@@ -4816,6 +4823,7 @@ fn live_room_interactive_props_authored_blast_breakables_and_pvp_objective() {
             1,
             owner,
             vec![AdmittedFlight {
+                expiry_volley: None,
                 token: crate::game_projectiles::ProjectileToken::server_only(1),
                 launch_frame: 4,
                 flight,

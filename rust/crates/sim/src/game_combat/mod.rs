@@ -220,6 +220,7 @@ impl Stun {
 }
 
 pub struct PosedProjectile {
+    pub expiry_volley: Option<crate::script_enemy::ProjectilePattern>,
     pub stun: Option<Stun>,
     pub hit_effect: Option<crate::script_init::Site>,
     pub gravity: Option<f32>,
@@ -337,6 +338,7 @@ pub(crate) use script_requests::{RoomScriptRequest, RoomScriptRequests};
 
 #[derive(Component)]
 pub struct AdmittedFlight {
+    pub expiry_volley: Option<crate::script_enemy::ProjectilePattern>,
     pub stun: Option<Stun>,
     pub hit_effect: Option<crate::script_init::Site>,
     pub token: ProjectileToken,
@@ -359,6 +361,7 @@ pub enum FlightOutcome {
         token: ProjectileToken,
         travelled: f64,
         impact: bool,
+        point: Option<Vec3>,
     },
     Failed(ProjectileToken),
     /// World-contact deployment and the actor that replaces this flight.
@@ -393,6 +396,7 @@ pub const DAMAGEABLE_BODY_MASK: u64 = 1 << 6;
 mod combat_settlement;
 mod ecs_actors;
 mod message_state;
+mod player_projectiles;
 mod room_setup;
 mod spatial;
 pub(crate) use spatial::hardpoint_position_fallback;

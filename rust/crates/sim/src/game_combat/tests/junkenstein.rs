@@ -307,6 +307,7 @@ pub(super) fn normal_encounter_first_reaper_finishes_intro_and_pursues_live_defe
                 flight
             };
             admitted.push(AdmittedFlight {
+                expiry_volley: None,
                 token,
                 launch_frame: projectile.shot.frame,
                 flight,

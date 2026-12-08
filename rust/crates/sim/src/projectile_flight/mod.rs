@@ -79,6 +79,7 @@ impl ProjectileBallistics {
         Self::from_fields_with_critical(&node.fields, default_critical, evaluate)
     }
 
+    #[cfg(test)]
     pub(crate) fn from_fields(
         fields: &Json,
         evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
@@ -86,7 +87,7 @@ impl ProjectileBallistics {
         Self::from_fields_with_critical(fields, 1.0, evaluate)
     }
 
-    fn from_fields_with_critical(
+    pub(crate) fn from_fields_with_critical(
         fields: &Json,
         default_critical: f64,
         mut evaluate: impl FnMut(&Json) -> Result<Value, EvalError>,
@@ -400,7 +401,6 @@ pub struct ProjectileFlight {
     hit_actors: Vec<u32>,
     piercing_impacts: Vec<Impact>,
     target_policy: HitTargetPolicy,
-    #[allow(dead_code)]
     pub(crate) source_volley: Option<crate::script_init::ShotEvent>,
     #[allow(dead_code)]
     pub(crate) script_entity: Option<u32>,
@@ -478,8 +478,9 @@ impl ProjectileFlight {
         self.position
     }
 
-    #[allow(dead_code)]
     pub(crate) fn inherit_continuation(&mut self, parent: &Self) {
+        self.source_volley = parent.source_volley;
+        self.target_policy = parent.target_policy;
         self.amplification = parent.amplification.clone();
         self.deflected_owner = parent.deflected_owner;
     }
