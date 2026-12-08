@@ -238,6 +238,7 @@ impl RoomSimulation {
                 receiver: self
                     .deployable_graphs()
                     .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
+                control_mover: None,
                 component,
             },
         );
@@ -358,6 +359,7 @@ impl RoomSimulation {
                 receiver: self
                     .deployable_graphs()
                     .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
+                control_mover: None,
                 component: Some(component),
             },
         );

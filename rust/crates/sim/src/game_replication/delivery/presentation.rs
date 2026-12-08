@@ -1124,6 +1124,7 @@ impl WorldDelivery {
         for baseline in scene.simulation().deployable_baselines() {
             self.present_static_scene_baseline(baseline)?;
         }
+        self.present_temporary_control(scene, tick)?;
         self.advance_observed_projectiles(tick)
     }
 

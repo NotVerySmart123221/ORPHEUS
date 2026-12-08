@@ -224,6 +224,63 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     fn into_component(self: Box<Self>) -> Option<Component> {
         Some(self.component)
     }
+    fn temporary_control(&mut self) -> Option<crate::game_replication::TemporaryControl> {
+        if self.vitals().is_some_and(|v| v.death().is_some()) {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for (&instance, branch) in &self.component.snapshot()?.instances {
+            for (&raw, state) in branch.states.iter().filter(|(_, state)| state.active) {
+                let Some(node) = self
+                    .env()
+                    .graphs
+                    .graph(branch.graph)
+                    .and_then(|graph| graph.state(usize::from(raw)))
+                else {
+                    continue;
+                };
+                if node.class == "STU_CA861E44" {
+                    candidates.push((
+                        crate::script_init::MoveToKey {
+                            instance,
+                            raw,
+                            activation: state.activation,
+                            start_ms: state.start_ms,
+                        },
+                        node.field("m_C98661CF")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                    ));
+                }
+            }
+        }
+        let mut requests = Vec::new();
+        for (key, config) in candidates {
+            let evaluated = {
+                let mut world = crate::room_script_world::RoomScriptWorld {
+                    world: &mut self.ecs,
+                    subject: self.subject,
+                };
+                self.component
+                    .evaluate_state_config(key.instance, key.raw, &config, &mut world)
+            };
+            if let Ok(crate::script_wire::Value::Entity(target)) = evaluated {
+                let is_controllable_pet = self
+                    .ecs
+                    .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(
+                        self.subject,
+                    )
+                    .is_some_and(|tags| {
+                        !tags.spawned_possessables.contains_key(&target)
+                            && tags.pet_positions.contains_key(&target)
+                    });
+                if is_controllable_pet {
+                    requests.push(crate::game_replication::TemporaryControl { key, target });
+                }
+            }
+        }
+        (requests.len() == 1).then(|| requests.pop()).flatten()
+    }
     fn projectile_output(
         &self,
         shot: &crate::script_init::ShotEvent,

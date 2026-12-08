@@ -15,6 +15,7 @@ use std::{
 mod amplification;
 mod proximity;
 mod receivers;
+mod remote_control;
 
 use bevy_ecs::entity::Entity;
 use serde_json::Value as Json;
@@ -124,6 +125,7 @@ pub(super) struct RoomPet {
     /// Opening charge ticks remaining for high-HP autonomous companions (B.O.B.).
     pub(super) charge_ticks: u16,
     pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
+    pub(super) control_mover: Option<crate::mover::Mover>,
     pub(super) component: Option<Component>,
 }
 

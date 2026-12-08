@@ -101,6 +101,12 @@ struct BotControllerState {
 /// A running owner VM and the authored data used to encode its snapshots.
 /// A supported modifier projection is required before the mover can correct
 /// the owner's prediction, even if the current set of modifiers is empty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TemporaryControl {
+    pub key: crate::script_init::MoveToKey,
+    pub target: u32,
+}
+
 pub trait OwnerBodyRuntime: Send + Sync {
     /// Detach the live StateScript `Component` when transferring an alternate
     /// possessable entity out of player control into an unpossessed room entity.
@@ -280,6 +286,9 @@ pub trait OwnerBodyRuntime: Send + Sync {
     }
     fn take_started_abilities(&mut self) -> u64 {
         0
+    }
+    fn temporary_control(&mut self) -> Option<TemporaryControl> {
+        None
     }
     fn pet_owner(&self) -> Option<u32> {
         None
@@ -474,6 +483,14 @@ struct PendingOwnerCorrection {
     retry: bool,
 }
 
+struct TemporaryControlDelivery {
+    source: BodyId,
+    lease: TemporaryControl,
+    active: bool,
+    possession_acked: bool,
+    stream: BodyStream<ProjectedSnapshot>,
+}
+
 pub struct WorldDelivery {
     owner: u32,
     queued: Vec<Arc<Record>>,
@@ -533,6 +550,7 @@ pub struct WorldDelivery {
     remote_players: HashMap<u32, (BodyId, BotLifetime)>,
     input: InputQueue,
     pub body_script: Option<BodyScript>,
+    temporary_control: Option<TemporaryControlDelivery>,
     detached_motion: Option<(BodyId, CorrectionHistory)>,
     pending_owner_correction: Option<PendingOwnerCorrection>,
     #[cfg(any(test, feature = "test-support"))]

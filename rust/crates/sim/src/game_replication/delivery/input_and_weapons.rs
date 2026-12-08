@@ -1074,6 +1074,7 @@ impl WorldDelivery {
                 command.buttons |= injected;
             }
         }
+        let command = self.drive_temporary_control(scene, command, frame_us, budget)?;
         let needs_deadeye = scene.simulation().player_body(id).and_then(|state| {
             state
                 .runtime

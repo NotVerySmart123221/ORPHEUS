@@ -1,4 +1,5 @@
 mod control;
+mod remote_control;
 
 use super::{body::*, *};
 
@@ -39,6 +40,15 @@ pub(super) enum Delivery {
     ParticipantDestroy,
     CreateBody(BodyId),
     Possession(BodyId),
+    TemporaryPossession {
+        source: BodyId,
+        target: u32,
+    },
+    TemporaryControlScript {
+        source: BodyId,
+        target: u32,
+        last: u32,
+    },
     DestroyBody(BodyId),
     BodyScript {
         #[cfg(any(test, feature = "test-support"))]
@@ -159,6 +169,7 @@ impl WorldDelivery {
             remote_players: HashMap::new(),
             input: InputQueue::default(),
             body_script: None,
+            temporary_control: None,
             detached_motion: None,
             pending_owner_correction: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -227,6 +238,7 @@ impl WorldDelivery {
         self.encounter_outcome_queued = false;
         self.gate_team_sent = None;
         self.body_script = None;
+        self.temporary_control = None;
         self.detached_motion = None;
         self.pending_owner_correction = None;
         self.projectile_destroys.clear();
@@ -640,6 +652,21 @@ impl WorldDelivery {
                 self.bodies.get(&id.entity) == Some(&(id.generation, Lifetime::Retiring))
             }
             Delivery::Possession(id) => self.body.is_some_and(|body| body.id == id),
+            Delivery::TemporaryPossession { source, target } => {
+                self.temporary_control.as_ref().is_some_and(|control| {
+                    control.source == source
+                        && (if control.active {
+                            control.lease.target
+                        } else {
+                            control.source.entity
+                        }) == target
+                })
+            }
+            Delivery::TemporaryControlScript { source, target, .. } => {
+                self.temporary_control.as_ref().is_some_and(|control| {
+                    control.active && control.source == source && control.lease.target == target
+                })
+            }
             Delivery::BodyScript { id, .. } => self
                 .body_script
                 .as_ref()
@@ -737,6 +764,46 @@ impl WorldDelivery {
                         }
                         if delivery.retry {
                             retry.push(record);
+                        }
+                    }
+                    (arrived, Delivery::TemporaryPossession { source, target }) => {
+                        if let Some(control) = self.temporary_control.as_mut().filter(|c| {
+                            c.source == source
+                                && (if c.active {
+                                    c.lease.target
+                                } else {
+                                    c.source.entity
+                                }) == target
+                        }) {
+                            if arrived {
+                                if control.active {
+                                    control.possession_acked = true;
+                                } else {
+                                    self.temporary_control = None;
+                                }
+                            } else {
+                                self.queue_temporary_possession();
+                            }
+                        }
+                    }
+                    (
+                        arrived,
+                        Delivery::TemporaryControlScript {
+                            source,
+                            target,
+                            last,
+                        },
+                    ) => {
+                        if let Some(control) = self
+                            .temporary_control
+                            .as_mut()
+                            .filter(|c| c.active && c.source == source && c.lease.target == target)
+                        {
+                            if arrived {
+                                control.stream.arrived(last);
+                            } else {
+                                control.stream.lost(last);
+                            }
                         }
                     }
                     (arrived, Delivery::BodyScript { last, .. }) => {
@@ -1064,6 +1131,25 @@ impl WorldDelivery {
                     Delivery::DestroyBody(_) | Delivery::Script { close: true, .. } if !bound => {
                         return None;
                     }
+                    Delivery::TemporaryPossession { target, .. }
+                        if !self.created.contains(&target) =>
+                    {
+                        return None;
+                    }
+                    Delivery::TemporaryControlScript {
+                        source,
+                        target,
+                        last,
+                    } if !self.temporary_control.as_ref().is_some_and(|control| {
+                        control.active
+                            && control.possession_acked
+                            && control.source == source
+                            && control.lease.target == target
+                            && control.stream.ready_to_send(last)
+                    }) =>
+                    {
+                        return None;
+                    }
                     Delivery::BodyScript {
                         id, last, delta, ..
                     } if (delta && !bound)
@@ -1103,6 +1189,21 @@ impl WorldDelivery {
             if let Delivery::SceneScript { last } = record.delivery {
                 if let Some(stream) = self.scene_views.get_mut(&record.update.entity) {
                     stream.sent(last);
+                }
+            }
+        }
+        if let Some(control) = &mut self.temporary_control {
+            for &index in indexes {
+                if let Delivery::TemporaryControlScript {
+                    source,
+                    target,
+                    last,
+                } = self.queued[index].delivery
+                {
+                    if control.active && control.source == source && control.lease.target == target
+                    {
+                        control.stream.sent(last);
+                    }
                 }
             }
         }
