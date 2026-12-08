@@ -34,7 +34,7 @@
     "team_profile": "0x0D60000000000356",
     "min_distance": 2.0
   },
-  "observation": "Command movement applies measured owner velocity for one tick before scripted motion is aborted.",
+  "observation": "Ordinary posed command release applies the current collision-aware drive before VM abort. An unposed command-gap boundary cancels before the next pose and retires only the measured drive contribution; independent external velocity remains a separate contract.",
   "provenance": {
     "wall_mask": "synthetic authored collision class; the movement filter and sweep query both use this class.", "wall_geometry": "a 0.2 m solid box (front face at x=0.9), not a zero-thickness plate: a sustained capsule drive has no fixed point on a bare plate and slowly tunnels it; solid geometry seats at face minus capsule radius minus solver skin and the drive terminals Blocked.",
     "peer_spacing": "0.67 m is just below the two-width capsule diameter.",
@@ -48,7 +48,7 @@
     {"name": "blocked-by-authoritative-wall", "outcome": "blocked", "wall": true},
     {"name": "blocked-by-live-teammate", "outcome": "blocked", "wall": false, "team": 0},
     {"name": "arrived-past-live-opponent", "outcome": "arrived", "wall": false, "team": 1},
-    {"name": "scope-exit-before-pose-inherits-velocity", "outcome": "cancelled"},
+    {"name": "scope-exit-before-pose-retires-drive-velocity", "outcome": "cancelled", "before_drive_velocity_positive": true, "after_drive_velocity_x": 0.0},
     {"name": "completion-invalidated-by-later-release", "outcome": "blocked"},
     {"name": "retired-generation-cannot-drive-replacement", "outcome": "replacement-inactive"}
   ]

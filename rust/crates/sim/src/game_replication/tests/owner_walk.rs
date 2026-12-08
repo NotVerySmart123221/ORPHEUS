@@ -2204,7 +2204,17 @@ fn owner_move_to_arrival_and_obstructions_use_the_production_pose() {
 }
 
 #[test]
-fn owner_move_to_gap_exit_cancels_before_next_pose_and_inherits_velocity() {
+fn owner_move_to_gap_exit_cancels_before_next_pose_and_retires_drive_velocity() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/native-owner-move-to-v1.json"
+    ))
+    .unwrap();
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "scope-exit-before-pose-retires-drive-velocity")
+        .unwrap();
     let mut h = Harness::new(7, false, None);
     h.step(SECONDARY);
     h.step(SECONDARY);
@@ -2219,7 +2229,15 @@ fn owner_move_to_gap_exit_cancels_before_next_pose_and_inherits_velocity() {
     assert!(h.active(3));
     assert!(!h.player().mover.scripted_motion_at(h.frame));
     assert!(h.player().mover.owner_move_result(h.frame).is_none());
-    assert!(after.velocity[0] > 0.0 && before.velocity[0] > 0.0);
+    assert!(
+        before.velocity[0] > 0.0,
+        "the earlier pose must have produced drive velocity"
+    );
+    assert_eq!(
+        after.velocity[0],
+        case["after_drive_velocity_x"].as_f64().unwrap(),
+        "an unposed scope release must retire the drive before free movement"
+    );
     assert!(after.position[0] < before.position[0] + 0.16);
     h.step(SECONDARY);
     let new = h.state(1).unwrap();
