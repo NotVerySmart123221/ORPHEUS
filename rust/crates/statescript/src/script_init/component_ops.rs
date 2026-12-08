@@ -1012,13 +1012,18 @@ impl Component {
                 .collect();
             let now_ms = vm.machine.now_ms;
             for key in keys {
-                if let Some(state) = vm.state_mut(key) {
-                    if let Some(cd) = &mut state.ability_cooldown {
-                        cd.current = 0.0;
-                        cd.last_ms = now_ms;
-                    }
+                if let Some(target) = vm.state(key).and_then(|state| state.linked_variable) {
+                    // writing through the slot cancels the old expiry and preserves the link
+                    // that re-arms the next authored cooldown.
+                    vm.write(target, Value::Float(0.0))?;
+                } else if let Some(cd) = vm
+                    .state_mut(key)
+                    .and_then(|state| state.ability_cooldown.as_mut())
+                {
+                    cd.current = 0.0;
+                    cd.last_ms = now_ms;
+                    vm.machine.snapshot_dirty = true;
                 }
-                vm.finish_cooldown(key)?;
                 reset += 1;
             }
             vm.run()

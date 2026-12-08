@@ -28,9 +28,11 @@ use crate::{
 };
 
 mod charge_compatibility;
+mod raycast_receiver;
 mod store;
 mod view_targets;
 
+pub use raycast_receiver::{RaycastReceiver, RaycastReceiverOverride};
 pub use store::*;
 use store::{RuntimeClientState, invalid, node_flag, optional_graph_index, truthy};
 
