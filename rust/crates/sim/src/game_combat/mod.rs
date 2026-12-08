@@ -395,6 +395,7 @@ mod ecs_actors;
 mod message_state;
 mod room_setup;
 mod spatial;
+pub(crate) use spatial::hardpoint_position_fallback;
 mod spatial_queries;
 mod tick_pipeline;
 

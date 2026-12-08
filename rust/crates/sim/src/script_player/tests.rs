@@ -6799,3 +6799,64 @@ fn corpse_retirement_on_alternate_body_queues_swap_to_primary() {
     );
     assert_eq!(runtime.tags_mods().pending_body_swap, Some(primary));
 }
+
+#[test]
+fn body_world_hardpoint_provider_preserves_selected_frame_and_body_yaw() {
+    let frame_case: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/hardpoint-frame-v1.json"
+    ))
+    .unwrap();
+    let mut fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/pet-model-attachment-v1.json"
+    ))
+    .unwrap();
+    let body_key = fixture["parent_definition"].as_str().unwrap().to_string();
+    let hp = frame_case["hardpoint"].as_str().unwrap();
+    fixture["bundle"]["bodies"][&body_key]["model_hardpoints"] = serde_json::json!([{
+        "skin": "0x0000000000000000",
+        "hardpoints": [hp],
+        "reference_positions": {(hp): [11, 12, 13]},
+        "reference_frames": {(hp): frame_case["frame"]}
+    }]);
+    let graphs =
+        crate::script_graph::GraphStore::from_json(fixture["bundle"].to_string().as_bytes())
+            .unwrap();
+    let definition = orpheus_core::parse_guid(&body_key).unwrap();
+    let model = graphs.bodies()[&definition].model_geometry(0).unwrap();
+    let point = orpheus_core::parse_guid(hp).unwrap();
+    for case in frame_case["body_transforms"].as_array().unwrap() {
+        let (factory, spawn) = fixture_body_factory();
+        let mut body = factory.start(spawn).unwrap();
+        body.pose_mut().position = serde_json::from_value(case["position"].clone()).unwrap();
+        body.pose_mut().movement.yaw = case["yaw"].as_i64().unwrap() as i32;
+        body.pose_mut().model_hardpoints = Some(Arc::clone(&model));
+        let expected: [f64; 16] = serde_json::from_value(case["expected"].clone()).unwrap();
+        let actual = body
+            .script_world()
+            .body_hardpoint_frame(spawn.entity, point)
+            .unwrap();
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-10)
+        );
+        let site = Site {
+            entity: spawn.entity,
+            instance: 1,
+            graph: 42,
+            node: None,
+        };
+        for class in ["STU_FC99C77E", "STU_EE66D6C3", "STU_24087C9E"] {
+            let configured = serde_json::json!({
+                "$": class,
+                "m_entity": {"$": "STU_B5A0CAF0"},
+                "m_hardPoint": {"$": "STUConfigVarHardPoint", "m_hardPoint": hp}
+            });
+            assert!(
+                body.script_world().native(site, &configured).is_none(),
+                "configured hardpoints must reach the shared evaluator"
+            );
+        }
+    }
+}

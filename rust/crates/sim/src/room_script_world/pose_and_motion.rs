@@ -638,16 +638,88 @@ impl RoomScriptWorld<'_> {
         self.spatial_frame()?.actor_eye_position(entity)
     }
 
+    pub(super) fn ecs_body_hardpoint_frame(
+        &self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 16]> {
+        let sub = self.subject_comp()?;
+        if entity != sub.entity {
+            return self
+                .spatial_frame()?
+                .actor_hardpoint_frame(self.graphs(), entity, hardpoint);
+        }
+        if self
+            .vitals_comp()
+            .is_some_and(|v| v.vitals.death().is_some())
+        {
+            return None;
+        }
+        let pose = self.pose()?;
+        let model = pose.model_hardpoints.as_deref()?;
+        let local = if hardpoint == 0 || !model.contains(&hardpoint) {
+            crate::script_expr::IDENTITY_FRAME
+        } else {
+            model.reference_frame(hardpoint)?
+        };
+        let forward = if self.owner_input().is_some() {
+            Some(crate::game_hitscan::direction_for_angles(
+                pose.movement.yaw,
+                0,
+            ))
+        } else {
+            self.ecs_forward(entity)
+        };
+        crate::script_expr::body_space_frame(pose.position, forward, local)
+    }
+
+    pub(super) fn ecs_body_hardpoint_fallback_position(
+        &self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 3]> {
+        let sub = self.subject_comp()?;
+        if entity != sub.entity {
+            return self.spatial_frame()?.actor_hardpoint_fallback_position(
+                self.graphs(),
+                entity,
+                hardpoint,
+            );
+        }
+        if self
+            .vitals_comp()
+            .is_some_and(|v| v.vitals.death().is_some())
+            || self
+                .spatial_frame()
+                .is_some_and(|frame| frame.is_retired(entity))
+        {
+            return None;
+        }
+        let pose = self.pose()?;
+        crate::game_combat::hardpoint_position_fallback(
+            self.graphs(),
+            sub.body_definition,
+            hardpoint,
+            pose.position,
+        )
+    }
+
     pub(super) fn ecs_body_hardpoint_position(
         &self,
         entity: u32,
         hardpoint: u64,
     ) -> Option<[f64; 3]> {
         let sub = self.subject_comp()?;
-        if entity != sub.entity
-            || self
-                .vitals_comp()
-                .is_some_and(|v| v.vitals.death().is_some())
+        if entity != sub.entity {
+            return self.spatial_frame()?.actor_hardpoint_position(
+                self.graphs(),
+                entity,
+                hardpoint,
+            );
+        }
+        if self
+            .vitals_comp()
+            .is_some_and(|v| v.vitals.death().is_some())
         {
             return None;
         }
@@ -663,6 +735,17 @@ impl RoomScriptWorld<'_> {
         let position = pose.position;
         let forward = self.ecs_forward(entity);
         crate::script_expr::body_space_point(position, forward, local)
+    }
+
+    pub(super) fn ecs_native_model_animation_lifecycle(&self, site: Site) -> bool {
+        self.owner_input().is_none()
+            && self.subject_comp().is_some_and(|sub| {
+                site.entity == sub.entity
+                    && self
+                        .graphs()
+                        .persistent_projectile(sub.body_definition)
+                        .is_some_and(|template| template.components.contains("STUModelComponent"))
+            })
     }
 
     pub(super) fn ecs_body_bone_point(

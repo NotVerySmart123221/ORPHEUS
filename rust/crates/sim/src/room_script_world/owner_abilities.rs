@@ -736,6 +736,7 @@ impl RoomScriptWorld<'_> {
         let pose = self.pose()?;
         let is_owner = self.is_owner_site(site);
         if is_owner
+            && config.get("m_hardPoint").is_none_or(Json::is_null)
             && config
                 .get("m_entity")
                 .is_some_and(|entity| native_shape(entity, "STU_B5A0CAF0", None))

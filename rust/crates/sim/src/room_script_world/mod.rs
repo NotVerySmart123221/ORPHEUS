@@ -676,6 +676,12 @@ impl World for RoomScriptWorld<'_> {
     fn body_hardpoint_position(&self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
         self.ecs_body_hardpoint_position(entity, hardpoint)
     }
+    fn body_hardpoint_frame(&self, entity: u32, hardpoint: u64) -> Option<[f64; 16]> {
+        self.ecs_body_hardpoint_frame(entity, hardpoint)
+    }
+    fn body_hardpoint_fallback_position(&self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
+        self.ecs_body_hardpoint_fallback_position(entity, hardpoint)
+    }
     fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
         self.ecs_body_bone_point(entity, bone, local)
     }
@@ -954,6 +960,9 @@ impl World for RoomScriptWorld<'_> {
     }
     fn actor_voice_available(&self, site: Site) -> bool {
         self.ecs_actor_voice_available(site)
+    }
+    fn native_model_animation_lifecycle(&self, site: Site) -> bool {
+        self.ecs_native_model_animation_lifecycle(site)
     }
     fn animation_duration(
         &mut self,
