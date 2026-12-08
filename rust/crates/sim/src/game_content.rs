@@ -220,6 +220,20 @@ impl GameMap {
             .and_then(|spawns| spawn_point(spawns, team, number))
             .or_else(|| self.spawn_point(team, number))
     }
+
+    pub fn spawns_for_stage(&self, team: u8, stage: usize) -> &[Spawn] {
+        self.payload_route
+            .as_ref()
+            .map(|route| &route.later_spawns)
+            .or_else(|| {
+                self.capture_course
+                    .as_ref()
+                    .map(|course| &course.later_spawns)
+            })
+            .and_then(|spawns| spawns.get(stage.checked_sub(1)?))
+            .filter(|spawns| spawns.iter().any(|spawn| spawn.team == Some(team)))
+            .map_or(self.spawns.as_slice(), Vec::as_slice)
+    }
 }
 
 fn spawn_point(spawns: &[Spawn], team: u8, number: usize) -> Option<([f64; 3], f64)> {
