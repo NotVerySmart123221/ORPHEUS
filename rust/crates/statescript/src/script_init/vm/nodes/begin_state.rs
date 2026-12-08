@@ -222,12 +222,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Option<Option<StateKind>> {
         let kind = match node.class.as_str() {
             "STUStatescriptStateCreateEntity" => {
-                // Echo Duplicate (`m_AA26E7DD` -> `STU_0AC15F78` referencing target entity).
+                // authored creation source is a body selector (resolves controller-to-body relation)
                 let copy_spec = field(&node.fields, "m_AA26E7DD");
                 if copy_spec.get("$").and_then(Json::as_str) == Some("STU_0AC15F78") {
-                    if let Some(Value::Entity(target)) =
-                        self.evaluate(id, node, field(copy_spec, "m_entity"), None)
-                    {
+                    if let Some(Value::Entity(target)) = self.evaluate(id, node, copy_spec, None) {
                         if crate::script_expr::valid_entity(target) {
                             let site = self.site(id, node);
                             let _ = self.world.duplicate_target_entity(site, target);

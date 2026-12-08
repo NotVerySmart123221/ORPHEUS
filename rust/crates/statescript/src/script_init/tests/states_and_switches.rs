@@ -2896,3 +2896,64 @@ fn track_b2_nodes_and_states_execute_generically() {
     assert_eq!(snapshot.variables[&501], Value::Integer(7));
     assert_eq!(snapshot.variables[&502], Value::Bool(true));
 }
+
+#[test]
+fn create_entity_resolves_the_authored_body_selector_before_copying() {
+    use crate::script_expr::EntityRelation;
+    struct CopyWorld {
+        copied: Vec<u32>,
+    }
+    impl World for CopyWorld {
+        fn position(&mut self, _: u32) -> Option<[f64; 3]> {
+            None
+        }
+        fn entity_variable(&mut self, _: u32, _: u32) -> Option<Value> {
+            None
+        }
+        fn related_entity(
+            &mut self,
+            _: Site,
+            relation: EntityRelation,
+            entity: u32,
+        ) -> Option<u32> {
+            (relation == EntityRelation::PossessedBody && entity == 0xa000_1234)
+                .then_some(0xa000_5678)
+        }
+        fn duplicate_target_entity(&mut self, _: Site, target: u32) -> bool {
+            self.copied.push(target);
+            true
+        }
+    }
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/targeted-ultimate-cycles-v1.json"
+    ))
+    .unwrap();
+    let creation = fixture["duplicate"]["creation"].clone();
+    let mut world = CopyWorld { copied: Vec::new() };
+    let graphs = Arc::new(store(vec![graph(
+        311,
+        vec![
+            node(
+                0,
+                "STUStatescriptEntry",
+                None,
+                json!({"m_outPlug":plug(&[(1,"m_beginPlug")],&[])}),
+            ),
+            node(1, "STUStatescriptStateCreateEntity", Some(0), creation),
+        ],
+        json!([1]),
+        json!([0]),
+    )]));
+    let component = Component::start(
+        graphs,
+        17,
+        Variables::from([(536, Value::Entity(0xa000_1234))]),
+        vec![Root::new(23, 311)],
+        0,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert!(component.snapshot().unwrap().diagnostics.is_empty());
+    assert_eq!(world.copied, vec![0xa000_5678]);
+}

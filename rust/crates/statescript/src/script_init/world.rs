@@ -1088,6 +1088,11 @@ pub trait World {
         false
     }
 
+    /// opt in a persistent model host to native animation state lifecycle (`m_2DEAE6A9` hold)
+    fn native_model_animation_lifecycle(&self, _site: Site) -> bool {
+        false
+    }
+
     /// Resolve an animation duration in seconds when `m_playOverDuration` is omitted.
     fn animation_duration(
         &mut self,
