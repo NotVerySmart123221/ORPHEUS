@@ -328,6 +328,17 @@ pub(crate) fn build_npc_ecs_world(
     (ecs, subject)
 }
 
+impl EnemyScripts {
+    pub fn receive_authored_entity_message(
+        &mut self,
+        sender: u32,
+        message: crate::script_init::RoomMessage,
+    ) -> Result<usize, InitFault> {
+        self.body
+            .queue_authored_entity_message_from(sender, message)
+    }
+}
+
 mod policy;
 mod weapons;
 pub(crate) use weapons::projectile_pattern;

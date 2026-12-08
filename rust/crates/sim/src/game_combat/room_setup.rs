@@ -680,6 +680,7 @@ impl RoomSimulation {
         world.insert_resource(RoomEventsOutboxResource::default());
         world.insert_resource(RoomServicesResource::default());
         world.insert_resource(mine_room::MineTrackerResource::default());
+        world.insert_resource(message_state::PersistentMessageRegistry::default());
         Ok(Self { world })
     }
 

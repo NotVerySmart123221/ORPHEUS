@@ -907,6 +907,37 @@ impl World for RoomScriptWorld<'_> {
     fn room_body_generation(&self, wire: u32) -> Option<u64> {
         self.ecs_room_body_generation(wire)
     }
+    fn persistent_message_policy(
+        &self,
+        site: Site,
+    ) -> Option<crate::script_init::PersistentMessagePolicy> {
+        self.ecs_persistent_message_policy(site)
+    }
+    fn persistent_message_identity(&self, entity: u32) -> Option<u64> {
+        self.ecs_persistent_message_identity(entity)
+    }
+    fn publish_persistent_message(
+        &mut self,
+        site: Site,
+        sender: crate::script_init::PersistentMessageSender,
+    ) -> bool {
+        self.ecs_publish_persistent_message(site, sender)
+    }
+    fn clear_persistent_message(
+        &mut self,
+        site: Site,
+        token: crate::script_init::PersistentMessageToken,
+    ) -> bool {
+        self.ecs_clear_persistent_message(site, token)
+    }
+    fn persistent_message_candidates(
+        &self,
+        site: Site,
+        topic: u32,
+        flags: u32,
+    ) -> Option<Vec<crate::script_init::PersistentMessageSender>> {
+        self.ecs_persistent_message_candidates(site, topic, flags)
+    }
     fn queue_room_message(&mut self, site: Site, target: u32, message: RoomMessage) -> bool {
         self.ecs_queue_room_message(site, target, message)
     }

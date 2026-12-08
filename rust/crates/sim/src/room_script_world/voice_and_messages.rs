@@ -64,7 +64,100 @@ impl RoomScriptWorld<'_> {
                 });
             return true;
         }
-        false
+        let Some(sub) = self.subject_comp() else {
+            return false;
+        };
+        if source.entity != sub.entity || sub.dead {
+            return false;
+        }
+        let frame = self.env().spatial_frame.clone();
+        let Some(frame) = frame.as_deref() else {
+            return false;
+        };
+        if frame.is_retired(target) {
+            return true;
+        }
+        let Some(outbox) = self.requests_mut() else {
+            return false;
+        };
+        outbox.script_requests.queue_authored_message(
+            frame,
+            target,
+            crate::script_init::RoomMessage {
+                id: message,
+                parameters: parameters.clone(),
+            },
+        )
+    }
+
+    fn persistent_message_site_owned(&self, site: Site) -> bool {
+        if self.owner_input().is_some() {
+            self.is_owner_site(site)
+        } else {
+            self.subject_comp().is_some_and(|s| site.entity == s.entity)
+        }
+    }
+
+    pub(super) fn ecs_persistent_message_policy(
+        &self,
+        site: Site,
+    ) -> Option<crate::script_init::PersistentMessagePolicy> {
+        self.persistent_message_site_owned(site)
+            .then_some(crate::script_init::PersistentMessagePolicy::DEDICATED_SERVER)
+    }
+
+    pub(super) fn ecs_persistent_message_identity(&self, entity: u32) -> Option<u64> {
+        let frame = self.spatial_frame()?;
+        (!frame.is_retired(entity))
+            .then(|| frame.body_generation(entity))
+            .flatten()
+    }
+
+    pub(super) fn ecs_publish_persistent_message(
+        &mut self,
+        site: Site,
+        sender: crate::script_init::PersistentMessageSender,
+    ) -> bool {
+        if !self.persistent_message_site_owned(site) || sender.token.site != site {
+            return false;
+        }
+        let frame = self.env().spatial_frame.clone();
+        match (frame.as_deref(), self.requests_mut()) {
+            (Some(frame), Some(outbox)) => outbox
+                .script_requests
+                .publish_persistent_message(frame, sender),
+            _ => false,
+        }
+    }
+
+    pub(super) fn ecs_clear_persistent_message(
+        &mut self,
+        site: Site,
+        token: crate::script_init::PersistentMessageToken,
+    ) -> bool {
+        if !self.persistent_message_site_owned(site) || token.site != site {
+            return false;
+        }
+        let frame = self.env().spatial_frame.clone();
+        match (frame.as_deref(), self.requests_mut()) {
+            (Some(frame), Some(outbox)) => outbox
+                .script_requests
+                .clear_persistent_message(frame, token),
+            _ => false,
+        }
+    }
+
+    pub(super) fn ecs_persistent_message_candidates(
+        &self,
+        site: Site,
+        topic: u32,
+        flags: u32,
+    ) -> Option<Vec<crate::script_init::PersistentMessageSender>> {
+        self.persistent_message_site_owned(site).then(|| {
+            self.spatial_frame()
+                .map(|frame| frame.message_state_candidates(site, topic, flags))
+                .unwrap_or_default()
+        })
     }
 
     pub(super) fn ecs_route_game_message(

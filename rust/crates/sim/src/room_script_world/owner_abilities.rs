@@ -567,7 +567,7 @@ impl RoomScriptWorld<'_> {
         }
         if valid_entity(target) {
             if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                let _ = outbox.script_requests.queue_message(
+                let _ = outbox.script_requests.queue_authored_message(
                     frame,
                     target,
                     RoomMessage {

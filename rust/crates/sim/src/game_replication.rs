@@ -156,6 +156,13 @@ pub trait OwnerBodyRuntime: Send + Sync {
         sender: u32,
         message: RoomMessage,
     ) -> Result<usize, InitFault>;
+    fn receive_authored_entity_message(
+        &mut self,
+        _sender: u32,
+        _message: RoomMessage,
+    ) -> Result<usize, InitFault> {
+        Ok(0)
+    }
     fn set_entity_variable(
         &mut self,
         _variable: u32,

@@ -4388,6 +4388,7 @@ fn spatial_frame_honors_weapon_terrain_category() {
             },
         )]),
         player_wires: HashMap::new(),
+        persistent_messages: Vec::new(),
         ground,
         breakables: None,
         actor_voice: None,

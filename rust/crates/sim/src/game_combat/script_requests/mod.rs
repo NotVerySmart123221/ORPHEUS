@@ -239,7 +239,11 @@ impl RoomScriptRequest {
             ScriptEffect::Health(_) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
                 target.health
             }
-            ScriptEffect::Message(_) | ScriptEffect::SetEntityVariable { .. } => target.messages,
+            ScriptEffect::Message(_)
+            | ScriptEffect::AuthoredMessage(_)
+            | ScriptEffect::PublishPersistentMessage(_)
+            | ScriptEffect::ClearPersistentMessage(_)
+            | ScriptEffect::SetEntityVariable { .. } => target.messages,
             ScriptEffect::Play { .. }
             | ScriptEffect::AttachAuraStatus { .. }
             | ScriptEffect::DetachAuraStatus { .. } => {
@@ -272,6 +276,9 @@ enum ScriptEffect {
         impulse: Option<Vec3>,
     },
     Message(RoomMessage),
+    AuthoredMessage(RoomMessage),
+    PublishPersistentMessage(crate::script_init::PersistentMessageSender),
+    ClearPersistentMessage(crate::script_init::PersistentMessageToken),
     Play {
         caller: crate::script_init::Site,
         request: crate::script_init::PlayScript,
@@ -535,6 +542,50 @@ impl RoomScriptRequests {
             return false;
         }
         self.queue(frame, wire, ScriptEffect::Message(message))
+    }
+
+    pub fn queue_authored_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        message: RoomMessage,
+    ) -> bool {
+        message.id != 0 && self.queue(frame, wire, ScriptEffect::AuthoredMessage(message))
+    }
+
+    pub fn publish_persistent_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        sender: crate::script_init::PersistentMessageSender,
+    ) -> bool {
+        let site = sender.token.site;
+        if frame.is_retired(site.entity)
+            || frame.body_generation(site.entity) != Some(sender.token.generation)
+        {
+            return false;
+        }
+        self.queue(
+            frame,
+            site.entity,
+            ScriptEffect::PublishPersistentMessage(sender),
+        )
+    }
+
+    pub fn clear_persistent_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        token: crate::script_init::PersistentMessageToken,
+    ) -> bool {
+        if frame.is_retired(token.site.entity)
+            || frame.body_generation(token.site.entity) != Some(token.generation)
+        {
+            return false;
+        }
+        self.queue(
+            frame,
+            token.site.entity,
+            ScriptEffect::ClearPersistentMessage(token),
+        )
     }
 
     pub fn queue_broadcast_others(

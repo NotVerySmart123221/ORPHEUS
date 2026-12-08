@@ -641,6 +641,18 @@ impl StockBotScript {
         }
     }
 
+    pub(in super::super::super) fn receive_authored_entity_message(
+        &mut self,
+        sender: u32,
+        message: RoomMessage,
+    ) {
+        if self.accepts_room_messages() {
+            let _ = self
+                .component
+                .queue_authored_entity_message_from(sender, message);
+        }
+    }
+
     pub(in super::super::super) fn set_entity_variable(
         &mut self,
         variable: u32,

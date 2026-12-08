@@ -349,6 +349,15 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         self.component.queue_room_message_from(sender, message)
     }
 
+    fn receive_authored_entity_message(
+        &mut self,
+        sender: u32,
+        message: RoomMessage,
+    ) -> Result<usize, InitFault> {
+        self.component
+            .queue_authored_entity_message_from(sender, message)
+    }
+
     fn set_entity_variable(&mut self, variable: u32, value: Value) -> Result<(), InitFault> {
         self.component.set_entity_variable(
             variable,

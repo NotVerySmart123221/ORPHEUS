@@ -185,6 +185,7 @@ fn request_frame(bodies: &[(u32, bool, bool)]) -> RoomSpatialFrame {
             .map(|(index, &(wire, health, messages))| (wire, target(index, health, messages)))
             .collect(),
         player_wires: HashMap::new(),
+        persistent_messages: Vec::new(),
         ground: Arc::new(fixture_ground()),
         breakables: None,
         actor_voice: None,

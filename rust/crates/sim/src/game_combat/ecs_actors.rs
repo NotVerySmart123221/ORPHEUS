@@ -932,6 +932,10 @@ impl RoomSimulation {
             dead_positions,
             dead_voice,
             player_wires,
+            persistent_messages: self
+                .world
+                .resource::<message_state::PersistentMessageRegistry>()
+                .snapshot(),
             ground: Arc::clone(&queries.ground),
             breakables: queries.breakables.as_ref().map(Arc::clone),
             actor_voice,

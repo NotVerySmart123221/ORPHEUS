@@ -375,6 +375,7 @@ pub struct RoomSpatialFrame {
     dead_positions: HashMap<u32, Vec3>,
     dead_voice: HashMap<u32, script_requests::DeathVoiceBody>,
     player_wires: HashMap<u32, u32>,
+    persistent_messages: Vec<crate::script_init::PersistentMessageSender>,
     ground: Arc<CollisionScene>,
     breakables: Option<Arc<crate::collision_scene::BreakableState>>,
     actor_voice: Option<Arc<ActorVoiceCatalog>>,
@@ -391,6 +392,7 @@ pub const DAMAGEABLE_BODY_MASK: u64 = 1 << 6;
 
 mod combat_settlement;
 mod ecs_actors;
+mod message_state;
 mod room_setup;
 mod spatial;
 mod spatial_queries;
