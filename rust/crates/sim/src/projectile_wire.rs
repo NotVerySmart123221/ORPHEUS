@@ -32,6 +32,24 @@ pub fn release(frame: u32, impacts: u32) -> Result<BitWriter, BitError> {
 
 /// Release a projectile with a specific authoritative impact/end position.
 pub fn release_at(frame: u32, position: [f32; 3], impacts: u32) -> Result<BitWriter, BitError> {
+    state_at(frame, position, None, Some(impacts))
+}
+
+/// Publish an authoritative mid-flight position and velocity update (e.g. rebound/deflect).
+pub fn flight_motion(
+    frame: u32,
+    position: [f32; 3],
+    velocity: [f32; 3],
+) -> Result<BitWriter, BitError> {
+    state_at(frame, position, Some(velocity), None)
+}
+
+fn state_at(
+    frame: u32,
+    position: [f32; 3],
+    velocity: Option<[f32; 3]>,
+    impacts: Option<u32>,
+) -> Result<BitWriter, BitError> {
     let mut out = BitWriter::new();
     out.bit(false); // no shot events
     out.bit(true); // one projectile state
@@ -46,15 +64,28 @@ pub fn release_at(frame: u32, position: [f32; 3], impacts: u32) -> Result<BitWri
     for coord in pos {
         out.f32(coord);
     }
-    out.bits(0, 5)?; // unchanged velocity, +88 and three lists
-    out.bit(true); // impact count
-    if impacts < 16 {
-        out.bit(true);
-        out.bits(u64::from(impacts), 4)?;
-    } else {
-        out.bit(false);
-        out.bit(impacts < 256);
-        out.bits(u64::from(impacts), if impacts < 256 { 8 } else { 32 })?;
+    out.bit(velocity.is_some());
+    if let Some(velocity) = velocity {
+        let velocity = if velocity.into_iter().all(f32::is_finite) {
+            velocity
+        } else {
+            [0.0; 3]
+        };
+        for axis in velocity {
+            out.f32(axis);
+        }
+    }
+    out.bits(0, 4)?; // unchanged +88 and three lists
+    out.bit(impacts.is_some());
+    if let Some(impacts) = impacts {
+        if impacts < 16 {
+            out.bit(true);
+            out.bits(u64::from(impacts), 4)?;
+        } else {
+            out.bit(false);
+            out.bit(impacts < 256);
+            out.bits(u64::from(impacts), if impacts < 256 { 8 } else { 32 })?;
+        }
     }
     out.bits(0, 6)?; // the remaining fields match the blank state
     Ok(out)

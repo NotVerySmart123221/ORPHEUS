@@ -25,6 +25,7 @@ const MAX_ENTITIES: usize = 256;
 pub(super) enum ProjectileDelivery {
     Create(u32),
     Launch,
+    Position(u32, u32),
     Destroy(u32),
 }
 
@@ -54,6 +55,7 @@ struct ProjectileView {
     pending: HashSet<u32>,
     phase: Phase,
     flights: Vec<Flight>,
+    positions: BTreeMap<u32, (u32, [f32; 3], [f32; 3], bool)>,
     cancelled: bool,
 }
 
@@ -69,6 +71,10 @@ impl ProjectileView {
                 self.pending.contains(&entity)
             }
             (Phase::Launching { .. }, ProjectileDelivery::Launch) => true,
+            (Phase::Visible { .. }, ProjectileDelivery::Position(entity, frame)) => self
+                .positions
+                .get(&entity)
+                .is_some_and(|(sample, _, _, _)| *sample == frame),
             _ => false,
         }
     }
@@ -213,6 +219,15 @@ impl ObservedProjectiles {
                     view.phase = Phase::Visible { sent_at };
                 }
             }
+            ProjectileDelivery::Position(entity, frame) => {
+                if view
+                    .positions
+                    .get(&entity)
+                    .is_some_and(|(sample, _, _, _)| *sample == frame)
+                {
+                    view.positions.remove(&entity);
+                }
+            }
         }
     }
 
@@ -243,7 +258,21 @@ impl ObservedProjectiles {
 
     fn apply(&mut self, event: &ObservedProjectileEvent) {
         match event {
-            ObservedProjectileEvent::Handoff { .. } | ObservedProjectileEvent::Position { .. } => {}
+            ObservedProjectileEvent::Handoff { .. } => {}
+            ObservedProjectileEvent::Position {
+                id,
+                ordinal,
+                frame,
+                point,
+                velocity,
+            } => {
+                if let Some(view) = self.views.get_mut(id) {
+                    if matches!(view.flights.get(*ordinal), Some(Flight::Active)) {
+                        view.positions
+                            .insert(view.entities[*ordinal], (*frame, *point, *velocity, false));
+                    }
+                }
+            }
             ObservedProjectileEvent::Launched {
                 id,
                 presentation,
@@ -275,6 +304,7 @@ impl ObservedProjectiles {
                         pending: HashSet::new(),
                         phase: Phase::AwaitingSource,
                         flights: vec![Flight::Active; usize::from(*count)],
+                        positions: BTreeMap::new(),
                         cancelled: false,
                     },
                 );
@@ -286,16 +316,15 @@ impl ObservedProjectiles {
                 impact,
                 point,
             } => {
-                if let Some(flight @ Flight::Active) = self
-                    .views
-                    .get_mut(id)
-                    .and_then(|view| view.flights.get_mut(*ordinal))
-                {
-                    *flight = Flight::Finished {
-                        frame: *frame,
-                        impact: *impact,
-                        point: *point,
-                    };
+                if let Some(view) = self.views.get_mut(id) {
+                    if let Some(flight @ Flight::Active) = view.flights.get_mut(*ordinal) {
+                        *flight = Flight::Finished {
+                            frame: *frame,
+                            impact: *impact,
+                            point: *point,
+                        };
+                        view.positions.remove(&view.entities[*ordinal]);
+                    }
                 }
             }
         }
@@ -457,6 +486,22 @@ impl WorldDelivery {
                                 })))
                 }
                 Phase::Visible { sent_at } => {
+                    for (&entity, (frame, point, velocity, queued)) in &mut view.positions {
+                        if !*queued {
+                            queue(
+                                EntityUpdate {
+                                    entity,
+                                    ch2: Some(
+                                        projectile_wire::flight_motion(*frame, *point, *velocity)
+                                            .map_err(io::Error::other)?,
+                                    ),
+                                    ..Default::default()
+                                },
+                                ProjectileDelivery::Position(entity, *frame),
+                            );
+                            *queued = true;
+                        }
+                    }
                     // The client can start tracing the projectile on receipt,
                     // before this room processes the packet acknowledgement.
                     // Align retirement to SEND_EVERY boundaries so a projectile
@@ -1084,5 +1129,180 @@ mod tests {
             ch2_frame > 108 + 1000,
             "ch2 release_at frame must be in the future (got {ch2_frame})"
         );
+    }
+
+    #[test]
+    fn reflected_projectile_position_handles_loss_stale_ack_and_completion() {
+        let input = Input {
+            source: 0xa000_0301,
+            graph: 0x0580,
+            instance: 2,
+            state: 5,
+            activation: 1,
+            presentation_variable: 9,
+            presentation_value: true,
+            launch: 100,
+            early_contact_ticks: 0,
+            flight_ticks: 60,
+            count: 1,
+        };
+        let mut snap = project(&input, 1);
+        let event = ShotEvent {
+            entity: input.source,
+            instance: input.instance,
+            raw_state: input.state,
+            graph: input.graph,
+            frame: input.launch,
+            time_ms: u64::from(input.launch) * crate::script_runtime::FRAME_MS,
+            activation: input.activation,
+            activation_ms: u64::from(input.launch) * crate::script_runtime::FRAME_MS,
+            ordinal: 0,
+        };
+        let var = Variable {
+            scope: Scope::Instance,
+            id: input.presentation_variable,
+        };
+        let volley = snap
+            .freeze_volley(event, vec![(var, Value::Bool(true))])
+            .unwrap();
+        std::sync::Arc::make_mut(snap.instances.get_mut(&input.instance).unwrap())
+            .variables
+            .values
+            .insert(var.id, Value::Bool(true));
+
+        let mut world = WorldDelivery::new(104);
+        world.started = Some(100);
+        world
+            .bots
+            .insert(input.source, super::super::BotLifetime::Live);
+        let mut source = BodyStream::new(input.source);
+        source.create_arrived();
+        let chunk = source.full(&BitWriter::new(), snap).unwrap();
+        assert!(source.arrived(chunk.last).advanced);
+        world.scene_views.insert(input.source, source);
+
+        // 1. Launch -> Create ACK -> Launch ACK (now Phase::Visible).
+        world.observe_projectiles(&[ObservedProjectileEvent::Launched {
+            id: 42,
+            presentation: Arc::new(ObservedShot {
+                volley,
+                definition: 0x0400_0000_0000_1476,
+                origin: [0.0, 1.5, 0.0],
+                direction: [0.0, 0.0, 1.0],
+                launched: 100,
+                lifetime_ticks: 60,
+                skip_owner: false,
+                script_actor: None,
+            }),
+            count: 1,
+        }]);
+        world.advance_observed_projectiles(100).unwrap();
+        let creates = outgoing(&mut world);
+        assert_eq!(creates.len(), 1);
+        let projectile_entity = creates[0].update.entity;
+        acknowledge(&mut world, creates, true);
+        world.advance_observed_projectiles(102).unwrap();
+        let launch_rec = send_launch(&mut world, 102, 1);
+        acknowledge(&mut world, vec![launch_rec], true);
+
+        // 2. Deflect #1 -> motion update -> packet loss -> retry same trajectory.
+        world.observe_projectiles(&[ObservedProjectileEvent::Position {
+            id: 42,
+            ordinal: 0,
+            frame: 108,
+            point: [0.0, 1.5, 4.0],
+            velocity: [0.0, 0.0, -35.0],
+        }]);
+        world.advance_observed_projectiles(108).unwrap();
+        let pos_108 = outgoing(&mut world);
+        assert_eq!(pos_108.len(), 1);
+        assert_eq!(pos_108[0].update.entity, projectile_entity);
+        assert!(matches!(
+            pos_108[0].delivery,
+            Delivery::ObservedProjectile {
+                id: 42,
+                step: ProjectileDelivery::Position(ent, 108)
+            } if ent == projectile_entity
+        ));
+        let ch2 = pos_108[0]
+            .update
+            .ch2
+            .as_ref()
+            .expect("deflect position must carry ch2 flight_motion");
+        let mut reader = BitReader::new(ch2.as_bytes());
+        assert!(!reader.bit().unwrap()); // no shot events
+        assert!(reader.bit().unwrap()); // one projectile state
+        assert_eq!(reader.var_b().unwrap(), u32::MAX); // NO_BASELINE
+        assert_eq!(reader.var_b().unwrap(), 109); // frame + 1
+
+        // Packet lost -> must re-queue frame 108.
+        acknowledge(&mut world, pos_108, false);
+        let retry_108 = outgoing(&mut world);
+        assert_eq!(retry_108.len(), 1);
+        assert!(matches!(
+            retry_108[0].delivery,
+            Delivery::ObservedProjectile {
+                id: 42,
+                step: ProjectileDelivery::Position(ent, 108)
+            } if ent == projectile_entity
+        ));
+
+        // 3. Newer deflect #2 (frame 110) arrives before retry_108 ACK.
+        //    Stale ACK for frame 108 must NOT clear frame 110.
+        world.observe_projectiles(&[ObservedProjectileEvent::Position {
+            id: 42,
+            ordinal: 0,
+            frame: 110,
+            point: [1.0, 1.5, 2.0],
+            velocity: [20.0, 0.0, -25.0],
+        }]);
+        acknowledge(&mut world, retry_108, true);
+        world.advance_observed_projectiles(110).unwrap();
+        let pos_110 = outgoing(&mut world);
+        assert_eq!(pos_110.len(), 1);
+        assert!(matches!(
+            pos_110[0].delivery,
+            Delivery::ObservedProjectile {
+                id: 42,
+                step: ProjectileDelivery::Position(ent, 110)
+            } if ent == projectile_entity
+        ));
+        acknowledge(&mut world, pos_110, true);
+        // Once ACKed, no duplicate resends on subsequent ticks.
+        world.advance_observed_projectiles(111).unwrap();
+        assert!(outgoing(&mut world).is_empty());
+
+        // 4. Deflect #3 (frame 112) sent, then Completed arrives at frame 114,
+        //    then frame 112 is reported lost -> stale frame 112 must NOT be retried;
+        //    observer receives Destroy instead.
+        world.observe_projectiles(&[ObservedProjectileEvent::Position {
+            id: 42,
+            ordinal: 0,
+            frame: 112,
+            point: [2.0, 1.5, 0.0],
+            velocity: [20.0, 0.0, -25.0],
+        }]);
+        world.advance_observed_projectiles(112).unwrap();
+        let pos_112 = outgoing(&mut world);
+        assert_eq!(pos_112.len(), 1);
+        world.observe_projectiles(&[ObservedProjectileEvent::Completed {
+            id: 42,
+            ordinal: 0,
+            frame: 114,
+            impact: true,
+            point: Some([3.0, 1.5, -2.0]),
+        }]);
+        acknowledge(&mut world, pos_112, false);
+        assert!(
+            outgoing(&mut world).is_empty(),
+            "lost stale position must not be retried after Completed"
+        );
+        world.advance_observed_projectiles(114).unwrap();
+        let destroys = outgoing(&mut world);
+        assert_eq!(destroys.len(), 1);
+        assert!(matches!(
+            destroys[0].update.operation,
+            Some(Operation::Destroy)
+        ));
     }
 }
