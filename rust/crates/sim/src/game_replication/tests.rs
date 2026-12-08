@@ -41,6 +41,9 @@ pub(crate) mod practice_observation;
 mod wheel_input;
 
 fn pick_hero(entity: u32, hero: u64) -> Message {
+    let mut parameters = vec![0, 0, 0, 0, 1, 0xc1, 0x5d, 0x40, 0x0a, 0x0c, 1, 0xff, 4];
+    parameters.extend_from_slice(&hero.to_le_bytes());
+    parameters.extend_from_slice(&[0; 8]);
     Message {
         id: CLIENT_GAME_MESSAGE,
         fields: Fields::from([
@@ -48,7 +51,7 @@ fn pick_hero(entity: u32, hero: u64) -> Message {
                 0x78,
                 Value::Struct(Fields::from([(0, Value::Unsigned(u64::from(entity)))])),
             ),
-            (0x80, Value::Blob(hero.to_le_bytes().to_vec())),
+            (0x80, Value::Blob(parameters)),
             (0xa8, Value::Unsigned(PICK_HERO)),
             (0xb0, Value::Signed(3)),
         ]),

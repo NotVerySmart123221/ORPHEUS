@@ -504,6 +504,34 @@ impl WorldDelivery {
         }
     }
 
+    pub fn queue_game_message_with_heroes(
+        &mut self,
+        heroes: &crate::game_heroes::HeroCatalog,
+        tick: u32,
+        received: Duration,
+        message: Message,
+    ) {
+        if let Some(report) = ClientGameMessage::read(&message).and_then(ClientWheelUse::read) {
+            if let Some(body) = self
+                .active_body_id()
+                .filter(|&id| id.entity == report.entity && self.owner_body_ready(id))
+            {
+                self.input.push(InputWork::WheelUse { body, report });
+            }
+            return;
+        }
+        if self.can_handle_game_message() {
+            self.queue_deferred_hero_pick(tick);
+            self.input.push(InputWork::Message {
+                message,
+                tick,
+                received,
+            });
+        } else {
+            self.defer_hero_pick(heroes, received, message);
+        }
+    }
+
     pub fn queue_wheel_action(
         &mut self,
         simulation: &RoomSimulation,

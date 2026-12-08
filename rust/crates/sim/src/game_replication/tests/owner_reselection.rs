@@ -2,6 +2,146 @@ use super::*;
 use crate::game_heroes::HeroCatalog;
 
 #[test]
+fn deferred_hero_pick_keeps_the_latest_valid_owner_choice() {
+    #[derive(serde::Deserialize)]
+    struct Pick {
+        controller: u32,
+        hero: u64,
+    }
+    #[derive(serde::Deserialize)]
+    struct Contract {
+        catalog: serde_json::Value,
+        before_controller_ack: Vec<Pick>,
+        selected: u64,
+    }
+    let contract: Contract = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/deferred-hero-pick-v1.json"
+    ))
+    .unwrap();
+
+    for role in [None, Some(1)] {
+        let mut scene = PreparedScene::fixture_for_owner_admission(
+            HeroCatalog::from_json(&contract.catalog.to_string()).unwrap(),
+        );
+        let card = PlayerCard {
+            role,
+            ..Default::default()
+        };
+        let viewer = PlayerAppearance {
+            entity: OWNER,
+            slot: 0,
+            team: 0,
+            card: &card,
+        };
+        let mut world = WorldDelivery::new(OWNER);
+        world.started = Some(FIRST_TICK);
+        for pick in &contract.before_controller_ack {
+            world.queue_game_message_with_heroes(
+                scene.heroes(),
+                FIRST_TICK,
+                Duration::ZERO,
+                pick_hero(pick.controller, pick.hero),
+            );
+        }
+        assert!(!world.has_input_work());
+        assert!(world.active_body_id().is_none());
+        world.created.insert(OWNER);
+        world.present(&scene, FIRST_TICK + 5).unwrap();
+        assert!(world.controller_skins, "initial Practice Range selection");
+        assert_eq!(
+            world
+                .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 8)
+                .unwrap(),
+            (1, false)
+        );
+        assert_eq!(
+            world.body.map(|body| body.hero),
+            role.is_none().then_some(contract.selected)
+        );
+        if role.is_none() {
+            let close = world
+                .controller_pending
+                .expect("first pick awaits the opening frame");
+            assert!(
+                !close.select_open && !close.skins,
+                "first possession must enable the H binding"
+            );
+        }
+        world.present(&scene, FIRST_TICK + 6).unwrap();
+        assert!(!world.has_input_work());
+    }
+}
+
+#[test]
+fn deferred_hero_pick_respects_seat_ack_and_expires_on_a_new_team_or_world() {
+    let heroes = serde_json::json!({
+        format!("0x{SOLDIER:016X}"): {"name":"Synthetic", "class":"Damage", "body":"0x0400000000002F01"},
+    });
+    let mut scene = PreparedScene::fixture_for_owner_admission(
+        HeroCatalog::from_json(&heroes.to_string()).unwrap(),
+    );
+    let mut world = WorldDelivery::new(OWNER);
+    let choose = |world: &mut WorldDelivery, scene: &PreparedScene, hero| {
+        world.queue_game_message_with_heroes(
+            scene.heroes(),
+            FIRST_TICK,
+            Duration::ZERO,
+            pick_hero(OWNER, hero),
+        );
+    };
+    choose(&mut world, &scene, SOLDIER);
+    assert!(world.deferred_hero_pick.is_none());
+    world.started = Some(FIRST_TICK);
+    world.created.insert(OWNER);
+    world.present(&scene, FIRST_TICK).unwrap();
+    world.queue_player_seat(
+        crate::match_scene::player_seat_update(OWNER, 0, 0, false, false).unwrap(),
+    );
+    choose(&mut world, &scene, SOLDIER);
+    assert!(!world.has_input_work());
+    choose(&mut world, &scene, 0);
+    assert!(world.deferred_hero_pick.is_none());
+    choose(&mut world, &scene, SOLDIER);
+    let seat = world
+        .ready()
+        .into_iter()
+        .find(|r| matches!(r.record.delivery, Delivery::PlayerSeat { .. }))
+        .unwrap();
+    let record = seat.tracked();
+    world.sent(&[seat.index]);
+    world.acknowledge(outcome(Arc::clone(&record), false), Duration::ZERO);
+    assert!(!world.has_input_work());
+    let retry = world
+        .ready()
+        .into_iter()
+        .find(|r| matches!(r.record.delivery, Delivery::PlayerSeat { .. }))
+        .unwrap();
+    world.sent(&[retry.index]);
+    world.presentation_due = false;
+    world.acknowledge(outcome(record, true), Duration::ZERO);
+    assert!(world.presentation_due);
+    world.present(&scene, FIRST_TICK + 2).unwrap();
+    assert!(world.has_input_work());
+    world.change_viewer_team(1, scene.simulation_mut());
+    assert!(!world.has_input_work());
+    world.queue_player_seat(
+        crate::match_scene::player_seat_update(OWNER, 1, 0, false, true).unwrap(),
+    );
+    choose(&mut world, &scene, SOLDIER);
+    world.change_viewer_team(
+        crate::room_primitives::SPECTATOR_TEAM,
+        scene.simulation_mut(),
+    );
+    choose(&mut world, &scene, SOLDIER);
+    assert!(world.deferred_hero_pick.is_none());
+    world.change_viewer_team(0, scene.simulation_mut());
+    choose(&mut world, &scene, SOLDIER);
+    assert!(world.deferred_hero_pick.is_some());
+    world.clear();
+    assert!(world.deferred_hero_pick.is_none());
+}
+
+#[test]
 fn same_hero_pick_retries_a_halted_script() {
     #[derive(serde::Deserialize)]
     struct Contract {

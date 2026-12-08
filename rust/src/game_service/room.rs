@@ -769,8 +769,15 @@ impl Room {
                         MessageKind::MapLoaded => {
                             loading.mark_loaded(now);
                         }
-                        MessageKind::GameMessage if room.world.is_some() => {
-                            world.queue_game_message(tick, now, message);
+                        MessageKind::GameMessage => {
+                            if let Some(world_state) = &room.world {
+                                world.queue_game_message_with_heroes(
+                                    world_state.scene.heroes(),
+                                    tick,
+                                    now,
+                                    message,
+                                );
+                            }
                         }
                         MessageKind::WheelAction => {
                             if let Some(world_state) = &room.world {

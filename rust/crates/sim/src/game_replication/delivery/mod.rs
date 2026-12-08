@@ -845,6 +845,12 @@ impl WorldDelivery {
                     }
                     (true, Delivery::PlayerSeat { .. }) => {
                         self.team_updates.remove(&record.update.entity);
+                        if record.update.entity == self.owner
+                            && (self.deferred_hero_pick.is_some()
+                                || self.controller_pending.is_some())
+                        {
+                            self.presentation_due = true;
+                        }
                     }
                     (true, Delivery::ObservedProjectile { id, step }) => {
                         self.observed_projectiles.arrived(id, step);

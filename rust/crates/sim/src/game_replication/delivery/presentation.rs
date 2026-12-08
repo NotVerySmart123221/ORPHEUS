@@ -232,6 +232,9 @@ impl WorldDelivery {
             self.custom_mode_view = scene.custom_mode_view();
         }
         self.presentation_due = self.controller.latest_data() == 0 || self.mode.latest_data() == 0;
+        if self.can_handle_game_message() {
+            self.queue_deferred_hero_pick(tick);
+        }
         Ok(())
     }
 
