@@ -506,15 +506,6 @@ impl RoomSimulation {
                             );
                         }
                     }
-                    if self
-                        .world
-                        .get::<AdmittedFlight>(entity)
-                        .and_then(|active| active.flight.script_entity)
-                        .and_then(|wire| self.deployable(wire))
-                        .is_some_and(|dep| dep.projectile_controller_stopped)
-                    {
-                        continue;
-                    }
                     completed_impact = end.impact;
                     completed_point = Some(end.point);
                     if end.impact || (end.expired && impact_spawn.is_some()) {
@@ -835,6 +826,18 @@ impl RoomSimulation {
                             }
                             hits.push(hit);
                         }
+                    }
+                    // Settle impact and expiry effects before retaining the flight:
+                    // stopped controllers skip future simulation ticks, so any
+                    // unprocessed consequences would otherwise be lost forever.
+                    if self
+                        .world
+                        .get::<AdmittedFlight>(entity)
+                        .and_then(|active| active.flight.script_entity)
+                        .and_then(|wire| self.deployable(wire))
+                        .is_some_and(|dep| dep.projectile_controller_stopped)
+                    {
+                        continue;
                     }
                     outcomes.push(FlightOutcome::Ended {
                         token,

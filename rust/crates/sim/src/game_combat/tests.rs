@@ -2850,6 +2850,140 @@ fn owner_splash_uses_the_same_calibrated_shape_as_other_targets() {
 }
 
 #[test]
+fn retained_scripted_projectile_applies_terminal_hit_once() {
+    use crate::{
+        contact_world::ContactWorld,
+        mover_settings::{MoverCatalog, MoverSettings},
+        script_graph::GraphStore,
+    };
+    use serde_json::{Value as Json, json};
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/scripted-projectile-impact-once-v1.json"
+    ))
+    .unwrap();
+    let definition = 0x0400_0000_0000_072c_u64;
+    let termination = crate::game_combat::projectile_controllers::PROJECTILE_TERMINATED;
+    let graph = json!({
+        "index": 30, "items": 1,
+        "nodes": [{
+            "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+            "class": "STUStatescriptEntryGameMessage",
+            "fields": {"m_2BBEEAB8": false, "m_ADEB6E05": false,
+                "m_gameMessage": {"m_gameMessage": format!("0x{termination:016X}")}},
+            "server_only": false, "client_only": false
+        }],
+        "states": [], "entries": [0], "remote": [], "sync_vars": [],
+        "unknown_nodes": [], "fields": {}, "containers": {},
+        "header": {"m_nodesBitCount": 4, "m_statesBitCount": 4,
+            "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4}
+    });
+    let bundle = json!({
+        "version": 1, "bodies": {}, "graphs": [graph], "missing": [],
+        "persistent_projectiles": {(format!("0x{definition:016X}")): {
+            "components": ["STUStatescriptComponent"],
+            "graphs": [{"graph": 30, "m_75408640": 0}]
+        }}
+    });
+    let graphs = Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap());
+    let bots = fixture_bots();
+    let target = bots[0].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.set_script_graphs(graphs, 1);
+    let owner = BodyId {
+        entity: 0xa000_0101,
+        generation: 1,
+    };
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 0.0],
+        0,
+        0x08,
+    )
+    .unwrap();
+    room.spawn_player_body(PlayerBodyState::new(
+        owner,
+        owner.entity + 100,
+        0,
+        0,
+        1,
+        mover,
+        None,
+        FIXTURE_CONTEXT.tick,
+        None,
+    ))
+    .unwrap();
+    let mut launch = flight_fixture(owner, 100.0);
+    launch.flight = ProjectileFlight::new(
+        ProjectileBallistics {
+            speed: 100.0,
+            lifetime: 1.0,
+            max_distance: None,
+            terrain_rebound: None,
+            terrain_radius: 0.0,
+            radius: 0.0,
+            definition: Some(definition),
+            direct: Some(HitDefinition {
+                tags: crate::game_hitscan::DamageTags::EMPTY,
+                amount: fixture["input"]["direct_damage"].as_f64().unwrap(),
+                loadout: None,
+                critical: 1.0,
+                falloff: None,
+            }),
+            blast: None,
+        },
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        Some(FIXTURE_CONTEXT.tick),
+    )
+    .unwrap();
+    launch.flight.source_volley = Some(ShotEvent {
+        entity: owner.entity,
+        instance: 1,
+        graph: 42,
+        raw_state: 0,
+        frame: FIXTURE_CONTEXT.tick,
+        time_ms: 0,
+        activation: 1,
+        activation_ms: 0,
+        ordinal: 0,
+    });
+    let ground = fixture_ground();
+    let movers = MoverCatalog::default();
+    let queries = BotQueries::new(false, &movers, &ground, None);
+    let (_, mut hits) = room
+        .advance_projectiles(&queries, 7, owner, vec![launch], FIXTURE_CONTEXT, |_| true)
+        .unwrap();
+    for offset in 1..=4 {
+        let context = ShotContext {
+            tick: FIXTURE_CONTEXT.tick + offset,
+            ..FIXTURE_CONTEXT
+        };
+        let (_, next_hits) = room
+            .advance_projectiles(&queries, 7, owner, Vec::new(), context, |_| true)
+            .unwrap();
+        hits.extend(next_hits);
+    }
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].damage.target_facts.target, target);
+    let expected = fixture["expected"]["target_health_after_hit"]
+        .as_f64()
+        .unwrap();
+    assert_eq!(state(&room, target).unwrap().vitals.total(), expected);
+    assert_eq!(room.settled_scripted_projectile_positions().count(), 1);
+    let next = ShotContext {
+        tick: FIXTURE_CONTEXT.tick + 5,
+        ..FIXTURE_CONTEXT
+    };
+    let (_, hits) = room
+        .advance_projectiles(&queries, 7, owner, Vec::new(), next, |_| true)
+        .unwrap();
+    assert!(hits.is_empty());
+    assert_eq!(state(&room, target).unwrap().vitals.total(), expected);
+}
+
+#[test]
 fn projectile_stun_applies_only_to_surviving_hits_and_expires_exclusively() {
     use crate::{
         collision_cache::{CollisionCache, Mesh, Triangle},

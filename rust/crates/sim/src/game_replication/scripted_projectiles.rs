@@ -215,7 +215,7 @@ mod tests {
             contact_world::ContactWorld,
             game_combat::{AdmittedFlight, ObservedShot, PlayerBodyState, ShotContext},
             game_egress::PacketDelivery,
-            game_projectiles::{OwnerProjectiles, ProjectileLeases},
+            game_projectiles::{ImpactSpawn, OwnerProjectiles, ProjectileLeases},
             mover::Mover,
             mover_settings::{MoverCatalog, MoverSettings},
             projectile_flight::{ProjectileBallistics, ProjectileFlight},
@@ -228,6 +228,19 @@ mod tests {
             world::Operation,
         };
 
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/scripted-projectile-impact-once-v1.json"
+        ))
+        .unwrap();
+        let impact_spawn_definition = u64::from_str_radix(
+            fixture["input"]["impact_spawn_definition"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("0x"),
+            16,
+        )
+        .unwrap();
+        let expected_spawns = fixture["expected"]["impact_spawns"].as_u64().unwrap() as usize;
         let def_guid: u64 = 0x0400_0000_0000_072c;
         let term_guid = crate::game_combat::projectile_controllers::PROJECTILE_TERMINATED;
         let graph = json!({
@@ -385,7 +398,10 @@ mod tests {
             flight,
             stun: None,
             hit_effect: None,
-            impact_spawn: None,
+            impact_spawn: Some(ImpactSpawn {
+                definition: impact_spawn_definition,
+                on_spawn_graph: None,
+            }),
             mine: None,
             presentation: Some(Arc::new(ObservedShot {
                 volley,
@@ -584,6 +600,21 @@ mod tests {
             sim.advance_projectiles(&queries, 1, shooter, Vec::new(), ctx(tick), |_| true)
                 .unwrap();
         }
+        let count_impact_spawns = |sim: &RoomSimulation| {
+            sim.initial_creates()
+                .unwrap()
+                .iter()
+                .filter(|update| matches!(
+                    &update.operation,
+                    Some(Operation::Create(create)) if create.definition == impact_spawn_definition
+                ))
+                .count()
+        };
+        assert_eq!(
+            count_impact_spawns(&sim),
+            expected_spawns,
+            "expiry must create the distinct impact entity while the controller is retained"
+        );
         assert!(
             sim.take_projectile_reports().is_empty(),
             "flight must not emit Completed while its scripted projectile actor is still alive"
@@ -633,6 +664,7 @@ mod tests {
         let retire_tick = settle_tick + 1;
         sim.advance_projectiles(&queries, 1, shooter, Vec::new(), ctx(retire_tick), |_| true)
             .unwrap();
+        assert_eq!(count_impact_spawns(&sim), expected_spawns);
         let retire_reports = sim.take_projectile_reports();
         assert!(
             retire_reports.iter().any(|event| matches!(

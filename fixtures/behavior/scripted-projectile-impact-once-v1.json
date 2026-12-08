@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "build": 104319,
+  "scope": "Synthetic expiry with a retained scripted projectile controller and a distinct impact-spawn definition",
+  "input": {
+    "impact_spawn_definition": "0x040000000000072D",
+    "direct_damage": 25.0
+  },
+  "expected": {
+    "impact_spawns": 1,
+    "target_health_after_hit": 75.0
+  }
+}
