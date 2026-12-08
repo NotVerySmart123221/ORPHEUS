@@ -252,9 +252,10 @@ pub(crate) fn entity_masks(filter: &Json) -> Option<[u64; 3]> {
     ])
 }
 
+/// an empty `any` mask names no required bit; `all` and `exclude` still apply.
 pub(crate) fn matches_entity_masks([any, all, exclude]: [u64; 3], flags: u64) -> bool {
     (any | all | exclude) == 0
-        || ((any == ANY_ENTITY_MASK || flags & any != 0)
+        || ((any == 0 || any == ANY_ENTITY_MASK || flags & any != 0)
             && flags & all == all
             && flags & exclude == 0)
 }

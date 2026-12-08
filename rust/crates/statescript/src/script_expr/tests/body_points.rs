@@ -86,3 +86,21 @@ fn a_bone_query_passes_the_full_guid_and_local_point_to_the_host() {
         Ok(Value::Vector([19.0, 21.0, -4.0]))
     );
 }
+
+#[test]
+fn projectile_anchor_reads_the_live_actor_and_keeps_unavailable_explicit() {
+    let query =
+        json!({"$":"STU_0F9E2904","m_81A364DE":{"$":"STUConfigVarDynamic","m_identifier":1}});
+    assert_eq!(
+        evaluate(&query, &mut Pose(Value::Entity(TARGET))),
+        Ok(Value::Vector([0.0; 3]))
+    );
+    assert_eq!(
+        evaluate(&query, &mut Pose(Value::Entity(42))),
+        Err(EvalError::UnavailableEntityPosition(42))
+    );
+    assert_eq!(
+        evaluate(&query, &mut Pose(Value::Entity(0))),
+        Err(EvalError::UnavailableEntityPosition(0))
+    );
+}

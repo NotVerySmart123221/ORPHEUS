@@ -599,7 +599,7 @@ impl Evaluator {
                 // The retail classes share a native evaluator that writes a typed false.
                 Value::Bool(false)
             }
-            "STU_A58C1E63" => {
+            "STU_A58C1E63" | "STU_53F4CA65" => {
                 if !native_fields(config, &["m_source", "m_target", "m_AFBBE9C3"]) {
                     return Err(EvalError::UnsupportedConfig(class.into()));
                 }
@@ -624,15 +624,20 @@ impl Evaluator {
                     nested,
                     Value::Bool(false),
                 )?;
-                Value::Bool(
-                    context
-                        .entities_hostile(
-                            entity_scalar(&source),
-                            entity_scalar(&target),
-                            truthy(&option),
-                        )
-                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
-                )
+                let relation = if class == "STU_53F4CA65" {
+                    context.entities_friendly(
+                        entity_scalar(&source),
+                        entity_scalar(&target),
+                        truthy(&option),
+                    )
+                } else {
+                    context.entities_hostile(
+                        entity_scalar(&source),
+                        entity_scalar(&target),
+                        truthy(&option),
+                    )
+                };
+                Value::Bool(relation.ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?)
             }
             "STU_00707E1E" => {
                 if !native_shape(config, class, Some("m_00903303")) {
