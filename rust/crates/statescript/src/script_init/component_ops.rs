@@ -694,8 +694,28 @@ impl Component {
         tags: HitTags,
         frame: Option<u32>,
     ) -> Result<usize, InitFault> {
+        self.queue_body_death_with_sources(killer, critical, loadout, tags, &[], frame)
+    }
+
+    /// Body death subscribers bind killing hit tags (`0x3d`) and boost sources (`0x3e7`).
+    pub fn queue_body_death_with_sources(
+        &mut self,
+        killer: u32,
+        critical: bool,
+        loadout: Option<u64>,
+        tags: HitTags,
+        sources: &[u32],
+        frame: Option<u32>,
+    ) -> Result<usize, InitFault> {
         if self.halted {
             return Err(InitFault::Halted);
+        }
+        let mut credited = Vec::new();
+        for &source in sources.iter().take(8) {
+            if script_expr::valid_entity(source) && source != killer && !credited.contains(&source)
+            {
+                credited.push(source);
+            }
         }
         let parameters = Variables::from([
             (0x12, Value::Entity(killer)),
@@ -705,7 +725,10 @@ impl Component {
             ),
             (0x95, Value::Bool(critical)),
             (0x3e6, loadout.map_or(Value::Null, Value::Asset)),
-            (0x3e7, Value::Array(Vec::new())),
+            (
+                0x3e7,
+                Value::Array(credited.into_iter().map(Value::Entity).collect()),
+            ),
         ]);
         let due_ms = frame
             .map(frame_start)

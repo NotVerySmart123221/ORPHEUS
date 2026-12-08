@@ -2052,6 +2052,7 @@ fn boss_controller_mismatch_is_rejected_before_room_allocation() {
 
 pub(super) fn fixture_impact(entity: u32, damage: f64) -> Impact {
     Impact {
+        boost_sources: Default::default(),
         tags: crate::game_hitscan::DamageTags::EMPTY,
         entity,
         distance: 1.0,
@@ -4975,6 +4976,7 @@ fn live_room_lua_mods_apply_rules_hooks_actions_and_hot_reload() {
 
     // Bodyshot on bot -> Headshot-Only mod reduces damage to 0.0!
     let bodyshot = Impact {
+        boost_sources: Default::default(),
         entity: bot_entity,
         distance: 1.0,
         damage: 60.0,
@@ -5005,6 +5007,7 @@ fn live_room_lua_mods_apply_rules_hooks_actions_and_hot_reload() {
 
     // Headshot on bot (100 damage -> kill!) -> kills bot, heals attacker +25 HP (150 -> 175), broadcasts kill!
     let headshot = Impact {
+        boost_sources: Default::default(),
         entity: bot_entity,
         distance: 1.0,
         damage: 100.0,

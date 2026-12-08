@@ -46,6 +46,7 @@ impl RoomSimulation {
                 now,
             };
             let impact = Impact {
+                boost_sources: Default::default(),
                 tags: settlement.tags,
                 entity: settlement.target,
                 distance: settlement.distance,

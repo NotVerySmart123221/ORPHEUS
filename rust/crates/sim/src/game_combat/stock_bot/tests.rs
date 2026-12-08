@@ -558,6 +558,7 @@ fn prepared_stock_death_delivers_critical_and_normal_kills_with_the_pulse() {
                     now,
                 },
                 &Impact {
+                    boost_sources: Default::default(),
                     tags: DamageTags::EMPTY,
                     entity: target,
                     distance: 1.0,

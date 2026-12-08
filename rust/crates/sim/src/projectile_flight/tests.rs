@@ -964,3 +964,33 @@ fn projectile_definition_maps_explicit_null_stu_to_none_and_rejects_malformed_ze
         Err(EvalError::MalformedConfig("projectile entity definition"))
     ));
 }
+
+#[test]
+fn terrain_response_applies_authored_directional_loss_and_retention() {
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/projectile-directional-rebound-v1.json"
+    ))
+    .unwrap();
+    for case in contract["input"]["cases"].as_array().unwrap() {
+        let mut config = case["config"].clone();
+        config["$"] = Json::from("STU_3FE1A93B");
+        config["m_D9EFD182"] = serde_json::json!({"$": "STUConfigVarBool", "m_value": true});
+        config["m_360294F0"] = serde_json::json!({"$": "STUConfigVarInt", "m_value": 50});
+        let response = TerrainRebound::from_authored(Some(&config), &mut |value| {
+            crate::script_expr::evaluate(value, &mut crate::script_expr::EmptyContext)
+        })
+        .unwrap()
+        .unwrap();
+        let incident: Vec3 = serde_json::from_value(case["incident"].clone()).unwrap();
+        let normal: Vec3 = serde_json::from_value(case["normal"].clone()).unwrap();
+        let expected: Vec3 = serde_json::from_value(case["expected"].clone()).unwrap();
+        let actual = response.reflect(incident, normal);
+        for axis in 0..3 {
+            assert!(
+                (actual[axis] - expected[axis]).abs() < 1e-6,
+                "{}: {actual:?} != {expected:?}",
+                case["name"]
+            );
+        }
+    }
+}

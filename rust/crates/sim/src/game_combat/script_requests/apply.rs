@@ -186,6 +186,7 @@ impl RoomSimulation {
                         .sample_health_body(request.wire)
                         .and_then(|body| body.health_target_facts(&self.world));
                     let contact_impact = crate::game_hitscan::Impact {
+                        boost_sources: Default::default(),
                         tags,
                         entity: request.wire,
                         distance: 0.0,

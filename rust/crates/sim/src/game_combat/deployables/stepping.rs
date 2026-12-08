@@ -109,6 +109,7 @@ impl RoomSimulation {
                         .as_ref()
                         .and_then(|force| force.delta(center, position, distance, true, 1.0));
                     let impact = crate::game_hitscan::Impact {
+                        boost_sources: Default::default(),
                         tags: hit.tags,
                         entity,
                         distance,
