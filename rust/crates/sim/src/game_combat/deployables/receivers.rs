@@ -200,17 +200,50 @@ mod tests {
                 .get::<crate::game_combat::deployables::RoomPet>(pet_entity)
                 .unwrap();
             assert!(pet.component.is_none(), "receiver must not depend on a VM");
+            let hit =
+                cast(&room, 1, false).expect("native lower edge must intercept regardless of HP");
+            assert_eq!((hit.0, hit.1, hit.2), (wire, true, 5.));
+            assert!(cast(&room, 0, false).is_none(), "allied shots must pass");
             assert!(
-                pet.receiver.is_some(),
-                "receiver shape must be loaded from definition"
+                cast(&room, 0, true).is_some(),
+                "FFA must use ordinary hostile admission"
             );
-            let _ = (
-                cast,
-                &ImpactSpawn {
-                    definition: 0,
+            room.damage_barrier_or_deployable(
+                wire,
+                true,
+                health,
+                0xa000_0201,
+                2,
+                std::time::Duration::ZERO,
+            );
+            assert!(
+                cast(&room, 1, false).is_none(),
+                "a destroyed mesh must stop intercepting"
+            );
+        }
+        for (definition, blocks) in [(0x0400_0000_0000_7103, true), (0x0400_0000_0000_7104, false)] {
+            let mut room = RoomSimulation::new(Vec::new()).unwrap();
+            room.config_mut().script_graphs = Some((Arc::clone(&graphs), 0));
+            room.spawn_impact_deployable(
+                0xa000_0101,
+                0,
+                ImpactSpawn {
+                    definition,
                     on_spawn_graph: None,
                 },
-                &Vitals::new(1.0, 0.0, 0.0),
+                [0., 3., 5.],
+                0,
+                1,
+            );
+            let dep_entity = *room.actors_index().deployable_entities.values().next().unwrap();
+            room.world
+                .get_mut::<crate::game_combat::deployables::RoomDeployable>(dep_entity)
+                .unwrap()
+                .vitals = Some(Vitals::new(900., 0., 0.));
+            assert_eq!(
+                cast(&room, 1, false).is_some(),
+                blocks,
+                "default response must not be inferred from this object's HP"
             );
         }
     }

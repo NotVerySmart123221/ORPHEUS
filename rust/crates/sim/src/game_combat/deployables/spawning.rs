@@ -655,6 +655,7 @@ impl RoomSimulation {
                 position: pet.position,
                 yaw: pet.yaw,
                 local_offset: pet.local_offset,
+                receiver: pet.receiver.clone(),
             });
         }
         for (wire, dep) in self.iter_deployables() {
@@ -675,6 +676,7 @@ impl RoomSimulation {
                 position: dep.position,
                 yaw: dep.yaw,
                 local_offset: None,
+                receiver: dep.receiver.clone(),
             });
         }
         out
@@ -708,7 +710,21 @@ impl RoomSimulation {
             if !entry.solid_wall && !ffa && attacker_team == Some(entry.team) {
                 continue;
             }
-            let hit = if entry.is_pet && entry.attached_barrier {
+            let hit = if let Some(receiver) = &entry.receiver {
+                if !receiver.policy.has_default_response() {
+                    continue;
+                }
+                let position = if entry.is_pet && entry.attached_barrier {
+                    receivers::attached_origin(
+                        entry.position,
+                        entry.yaw,
+                        entry.local_offset.unwrap_or([0.0; 3]),
+                    )
+                } else {
+                    entry.position
+                };
+                receiver.cast(position, entry.yaw, 0, origin, direction, max_dist)
+            } else if entry.is_pet && entry.attached_barrier {
                 // Oriented barrier panel in front of the owner (e.g. Reinhardt / Brigitte shields).
                 let yaw = f64::from(entry.yaw) * std::f64::consts::TAU / 65_536.0;
                 let (sin_y, cos_y) = yaw.sin_cos();

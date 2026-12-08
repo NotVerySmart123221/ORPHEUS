@@ -86,7 +86,7 @@ pub fn extract_play_script_stun_ticks(graphs: &GraphStore, request: &PlayScript)
     Stun::from_seconds(seconds).map(|stun| stun.ticks)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct BarrierProbeEntry {
     pub(super) wire: u32,
     pub(super) is_pet: bool,
@@ -98,6 +98,7 @@ pub struct BarrierProbeEntry {
     pub(super) position: Vec3,
     pub(super) yaw: i32,
     pub(super) local_offset: Option<Vec3>,
+    pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
 }
 
 #[derive(bevy_ecs::component::Component)]
