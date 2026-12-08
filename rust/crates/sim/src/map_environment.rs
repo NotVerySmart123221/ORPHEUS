@@ -203,6 +203,28 @@ impl HeroRoom {
     }
 }
 
+/// Visual prop entry for the synthetic server-side Practice Range ultimate station
+/// (convenience feature, not authored CASC map content).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UltimateStationVisual {
+    definition: String,
+    #[serde(default)]
+    pub(crate) height_offset: f64,
+}
+
+impl UltimateStationVisual {
+    pub(crate) fn definition_guid(&self) -> Option<u64> {
+        parse_guid(&self.definition)
+    }
+
+    fn valid(&self) -> bool {
+        self.definition_guid().is_some() && self.height_offset.is_finite()
+    }
+}
+
+/// Synthetic server-side convenience station that refills ultimate charge on entry.
+/// Configured in `map_environment_defaults.json` rather than authored CASC map data.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UltimateStation {
@@ -210,6 +232,8 @@ pub struct UltimateStation {
     pub(crate) position: [f64; 3],
     radius: f64,
     height: f64,
+    #[serde(default)]
+    pub(crate) visuals: Vec<UltimateStationVisual>,
 }
 
 impl UltimateStation {
@@ -358,6 +382,13 @@ impl EnvironmentCatalog {
                     configured
                         .ultimate_station
                         .clone_from(&shipped.ultimate_station);
+                } else if let (Some(station), Some(shipped_station)) = (
+                    configured.ultimate_station.as_mut(),
+                    shipped.ultimate_station.as_ref(),
+                ) {
+                    if station.visuals.is_empty() {
+                        station.visuals.clone_from(&shipped_station.visuals);
+                    }
                 }
                 for (&mode, &delay) in &shipped.player_respawns {
                     configured.player_respawns.entry(mode).or_insert(delay);
@@ -432,12 +463,13 @@ impl EnvironmentCatalog {
                     || station.radius <= 0.0
                     || !station.height.is_finite()
                     || station.height <= 0.0
+                    || !station.visuals.iter().all(UltimateStationVisual::valid)
                 {
                     return Err(invalid(format!("invalid ultimate station for map {key:?}")));
                 }
             }
             for visual in &data.spawn_room_visuals {
-                if !matches!(visual.graph, 0x00f6 | 0x0d73)
+                if visual.graph == 0
                     || visual.placeable >= crate::room_primitives::MAP_ENTITY_BIT
                     || !placements.insert(visual.placeable)
                     || visual

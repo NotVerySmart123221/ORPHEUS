@@ -2188,7 +2188,11 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
                     "mode": format!("0x{mode_a:016X}"),
                     "position": [51.0, 1.0, 38.7],
                     "radius": 1.35,
-                    "height": 1.8
+                    "height": 1.8,
+                    "visuals": [
+                        { "definition": "0x0400000000007701", "height_offset": 0.0 },
+                        { "definition": "0x0400000000007702", "height_offset": 1.5 }
+                    ]
                 },
                 "health_packs": [
                     { "position": [1.0, 0.0, 1.0], "mega": false, "placeable": 100 },
@@ -2404,18 +2408,25 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         vec![100, 101],
         "matching mode must include common and mode-specific health packs only"
     );
-    let matching_station_creates: Vec<u32> = matching
+    let matching_station_creates: Vec<(u32, u64)> = matching
         .simulation()
         .initial_creates()
         .unwrap()
         .into_iter()
-        .map(|u| u.entity)
-        .filter(|id| matches!(*id, 0xa000_00e8 | 0xa000_00e9))
+        .filter_map(|u| match (u.entity, u.operation) {
+            (id @ (0xa000_00e8 | 0xa000_00e9), Some(crate::world::Operation::Create(c))) => {
+                Some((id, c.definition))
+            }
+            _ => None,
+        })
         .collect();
     assert_eq!(
         matching_station_creates,
-        vec![0xa000_00e8, 0xa000_00e9],
-        "matching mode must emit ultimate_station visual creates"
+        vec![
+            (0xa000_00e8, 0x0400_0000_0000_7701),
+            (0xa000_00e9, 0x0400_0000_0000_7702),
+        ],
+        "matching mode must emit configured ultimate_station visual definitions verbatim"
     );
 
     let other = assets.prepare_scene(make_map(mode_b), None, None).unwrap();

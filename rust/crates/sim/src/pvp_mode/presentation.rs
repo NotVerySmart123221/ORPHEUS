@@ -219,16 +219,20 @@ fn room_barrier_graph(graphs: &GraphStore) -> io::Result<&Graph> {
     })
 }
 
+fn is_room_overlay_graph(g: &Graph) -> bool {
+    has_sync(g, 0x0878) && has_sync(g, 12961) && has_sync(g, 12962)
+}
+
+fn is_room_sign_graph(g: &Graph) -> bool {
+    has_sync(g, 0x0877) && has_sync(g, 0x0878) && !has_sync(g, 12961) && g.states.len() == 5
+}
+
 fn room_overlay_graph(graphs: &GraphStore) -> io::Result<&Graph> {
-    resolve_graph(graphs, "room overlay", |g| {
-        has_sync(g, 0x0878) && has_sync(g, 12961) && has_sync(g, 12962)
-    })
+    resolve_graph(graphs, "room overlay", is_room_overlay_graph)
 }
 
 fn room_sign_graph(graphs: &GraphStore) -> io::Result<&Graph> {
-    resolve_graph(graphs, "room restricted sign", |g| {
-        has_sync(g, 0x0877) && has_sync(g, 0x0878) && !has_sync(g, 12961) && g.states.len() == 5
-    })
+    resolve_graph(graphs, "room restricted sign", is_room_sign_graph)
 }
 
 fn gate_impact_graph(graphs: &GraphStore) -> io::Result<&Graph> {
@@ -1224,14 +1228,17 @@ pub fn spawn_room_visual(
     visual: &crate::map_environment::SpawnRoomVisual,
 ) -> io::Result<ProjectedSnapshot> {
     let config = &bindings().room_visuals;
-    let (graph, state, entity) = match visual.graph {
-        0x00f6 => (
-            room_sign_graph(graphs)?,
+    let graph = graphs
+        .graph(visual.graph)
+        .ok_or_else(|| invalid("missing spawn room visibility graph"))?;
+    let (state, entity) = match (is_room_sign_graph(graph), is_room_overlay_graph(graph)) {
+        (true, false) => (
             config.show_sign,
             Variables::from([(0x0786, Value::Bool(false))]),
         ),
-        0x0d73 => (room_overlay_graph(graphs)?, config.show, Variables::new()),
-        _ => return Err(invalid("unknown spawn room visibility graph")),
+        (false, true) => (config.show, Variables::new()),
+        (true, true) => return Err(invalid("ambiguous spawn room visibility graph")),
+        (false, false) => return Err(invalid("unsupported spawn room visibility graph")),
     };
     let mut out = ProjectedSnapshot::scene(MAP_ENTITY_BIT | visual.placeable, entity);
     let values = Variables::from([

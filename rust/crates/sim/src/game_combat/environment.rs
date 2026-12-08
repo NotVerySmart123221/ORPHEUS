@@ -18,24 +18,26 @@ impl RoomSimulation {
         let Some(station) = &self.config().environment.ultimate_station else {
             return Vec::new();
         };
-        // Static room IDs below the first player's allocation. Both models are from
-        // 104319: the supply pedestal and the visual shell of Baptiste's field device.
-        [
-            (0xa000_00e8, 0x0400_0000_0000_0fc2, 0.0),
-            (0xa000_00e9, 0x0400_0000_0000_29a8, 1.2),
-        ]
-        .into_iter()
-        .map(|(entity, definition, above)| {
-            let mut create = Create::new(definition, vec![]);
-            let [x, y, z] = station.position;
-            create.position = [x as f32, (y + above) as f32, z as f32];
-            EntityUpdate {
-                entity,
-                operation: Some(Operation::Create(Box::new(create))),
-                ..Default::default()
-            }
-        })
-        .collect()
+        // Static room IDs below the first player's allocation for the synthetic
+        // Practice Range convenience station; entity definitions come from config.
+        const STATION_ENTITY_BASE: u32 = 0xa000_00e8;
+        station
+            .visuals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, visual)| {
+                let definition = visual.definition_guid()?;
+                let entity = STATION_ENTITY_BASE.checked_add(index as u32)?;
+                let mut create = Create::new(definition, vec![]);
+                let [x, y, z] = station.position;
+                create.position = [x as f32, (y + visual.height_offset) as f32, z as f32];
+                Some(EntityUpdate {
+                    entity,
+                    operation: Some(Operation::Create(Box::new(create))),
+                    ..Default::default()
+                })
+            })
+            .collect()
     }
 
     fn step_ultimate_station(&mut self) {

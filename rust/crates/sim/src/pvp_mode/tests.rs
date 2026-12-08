@@ -1202,3 +1202,88 @@ fn from_game_map_auto_mounts_all_four_pvp_modes() {
     ));
     assert!(PvpObjectiveRuntime::from_game_map(&GameMap::practice_range()).is_none());
 }
+
+#[test]
+fn spawn_room_visual_resolves_role_semantically_and_rejects_unknown_graphs() {
+    use crate::map_environment::SpawnRoomVisual;
+    use crate::script_graph::GraphStore;
+    use serde_json::json;
+
+    let node = |pos: usize, state: usize| {
+        json!({
+            "pos": pos,
+            "uid": pos,
+            "rid": pos,
+            "remote": pos,
+            "state": state,
+            "client_only": false,
+            "server_only": false,
+            "class": "STUStatescriptState",
+            "fields": { "m_2BBEEAB8": true }
+        })
+    };
+    let make_graph = |index: u32, count: usize, sync_vars: serde_json::Value| {
+        let nodes: Vec<_> = (0..count).map(|i| node(i, i)).collect();
+        let slots: Vec<usize> = (0..count).collect();
+        json!({
+            "index": index,
+            "items": count,
+            "nodes": nodes,
+            "entries": [],
+            "states": slots,
+            "remote": slots,
+            "sync_vars": sync_vars,
+            "containers": {},
+            "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 4,
+                "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4,
+                "m_syncVarsBitCount": 4
+            }
+        })
+    };
+    let bundle = json!({
+        "version": 1,
+        "graphs": [
+            // Arbitrary non-0x00f6 sign graph: sync 0x0877, 0x0878, !12961, 5 states
+            make_graph(9001, 5, json!([[0x0877, 0, 1], [0x0878, 0, 1]])),
+            // Arbitrary non-0x0d73 overlay graph: sync 0x0878, 12961, 12962
+            make_graph(9002, 4, json!([[0x0877, 0, 1], [0x0878, 0, 1], [12961, 0, 1], [12962, 0, 1]])),
+            // Unsupported graph
+            make_graph(9003, 2, json!([[1111, 0, 1]])),
+        ],
+        "bodies": {},
+        "missing": []
+    });
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+    let visual = |graph: u32| -> SpawnRoomVisual {
+        serde_json::from_value(json!({
+            "placeable": 55,
+            "graph": graph,
+            "hidden": [true, false]
+        }))
+        .unwrap()
+    };
+
+    let sign = super::spawn_room_visual(&graphs, &visual(9001)).unwrap();
+    assert_eq!(
+        sign.variables.values.get(&0x0786),
+        Some(&crate::script_wire::Value::Bool(false)),
+        "sign visual must suppress sign branch via 0x0786=false"
+    );
+    let overlay = super::spawn_room_visual(&graphs, &visual(9002)).unwrap();
+    assert!(
+        overlay.variables.values.is_empty(),
+        "overlay visual must not set sign-only 0x0786 variable"
+    );
+    assert!(
+        super::spawn_room_visual(&graphs, &visual(9999)).is_err(),
+        "missing graph must return an explicit error"
+    );
+    assert!(
+        super::spawn_room_visual(&graphs, &visual(9003)).is_err(),
+        "unsupported graph must return an explicit error"
+    );
+}
