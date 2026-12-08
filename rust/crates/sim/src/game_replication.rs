@@ -278,6 +278,12 @@ pub trait OwnerBodyRuntime: Send + Sync {
     fn take_body_swap(&mut self) -> Option<u64> {
         None
     }
+    fn take_started_abilities(&mut self) -> u64 {
+        0
+    }
+    fn pet_owner(&self) -> Option<u32> {
+        None
+    }
 
     fn deflect_state(&self) -> Option<crate::script_init::DeflectState> {
         None
@@ -555,6 +561,7 @@ struct ObjectiveView {
 mod body;
 mod delivery;
 mod observed_projectiles;
+mod scripted_projectiles;
 
 pub use body::validate_body_baselines;
 use body::{BioticView, BodyScript, InputQueue};

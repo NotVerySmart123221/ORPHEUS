@@ -224,6 +224,25 @@ impl ObservedProjectiles {
         }
     }
 
+    #[allow(dead_code)]
+    pub(super) fn script_entities(&self, actor: u32) -> impl Iterator<Item = u32> + '_ {
+        self.views
+            .values()
+            .filter(move |view| {
+                view.shot.script_actor == Some(actor) && matches!(view.phase, Phase::Visible { .. })
+            })
+            .flat_map(|view| view.entities.iter().copied())
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn script_entity_ready(&self, entity: u32) -> bool {
+        self.views.values().any(|view| {
+            view.shot.script_actor.is_some()
+                && matches!(view.phase, Phase::Visible { .. })
+                && view.entities.contains(&entity)
+        })
+    }
+
     fn apply(&mut self, event: &ObservedProjectileEvent) {
         match event {
             ObservedProjectileEvent::Handoff { .. } | ObservedProjectileEvent::Position { .. } => {}
@@ -343,6 +362,10 @@ impl WorldDelivery {
                 self.observed_projectiles.apply(event);
             }
         }
+    }
+
+    pub fn is_server_projectile_copy(entity: u32) -> bool {
+        (FIRST_ENTITY..END_ENTITY).contains(&entity)
     }
 
     pub(super) fn advance_observed_projectiles(&mut self, tick: u32) -> io::Result<()> {
@@ -690,6 +713,7 @@ mod tests {
                 launched: launch,
                 lifetime_ticks: 30,
                 skip_owner: false,
+                script_actor: None,
             }),
             count: input.count,
         }]);
@@ -929,6 +953,7 @@ mod tests {
                     launched: 100,
                     lifetime_ticks: 10,
                     skip_owner: false,
+                    script_actor: None,
                 }),
                 count: 1,
             },
@@ -1019,6 +1044,7 @@ mod tests {
                     launched: 100,
                     lifetime_ticks: 60,
                     skip_owner: false,
+                    script_actor: None,
                 }),
                 count: 1,
             },

@@ -20,6 +20,7 @@ pub struct ObservedShot {
     pub(crate) launched: u32,
     pub(crate) lifetime_ticks: u32,
     pub(crate) skip_owner: bool,
+    pub(crate) script_actor: Option<u32>,
 }
 
 impl ObservedShot {
@@ -39,6 +40,7 @@ impl ObservedShot {
             launched,
             lifetime_ticks: (lifetime / TICK_PERIOD.as_secs_f64()).ceil() as u32,
             skip_owner: false,
+            script_actor: None,
         }
     }
 

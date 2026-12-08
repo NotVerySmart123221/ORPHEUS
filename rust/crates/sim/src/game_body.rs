@@ -60,6 +60,15 @@ pub fn yaw_rotation(yaw: f64) -> [f32; 4] {
 /// Capture the ordered components, skin and pose once so budget probes and
 /// reliable retries serialize the same entity lifetime.
 pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalog) -> EntityUpdate {
+    body_create_with_pet_owner(input, view, pools, None)
+}
+
+pub fn body_create_with_pet_owner(
+    input: BodyCreate<'_>,
+    view: BodyView<'_>,
+    pools: &PoolCatalog,
+    pet_owner: Option<u32>,
+) -> EntityUpdate {
     let health = input.vitals.map_or_else(
         || pools.body_pools(input.hero.guid).vitals().component(),
         Vitals::component,
@@ -75,6 +84,12 @@ pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalo
             fields: vec![Some(ComponentValue::Id(input.hero.guid))],
         },
     ];
+    if let Some(owner) = pet_owner {
+        components.push(Component {
+            index: 72,
+            fields: vec![Some(ComponentValue::Entity(owner))],
+        });
+    }
     let (movement, frame_lead) = match view {
         BodyView::Owner { pose, leases } => {
             if !leases.is_empty() {
