@@ -31,6 +31,7 @@ pub mod progress;
 pub mod prop_shapes;
 pub mod pve_voice;
 pub mod queues;
+pub mod raycast_receivers;
 pub mod resource_keys;
 pub mod spawners;
 pub mod status_scripts;
