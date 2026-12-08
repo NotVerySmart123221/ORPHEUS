@@ -108,7 +108,6 @@ pub(super) type AuraStatusKey = (u32, crate::script_init::Site, u32, u32);
 impl RoomSimulation {
     /// The authored recipient script attaches the affected body to a bone on its caster.
     /// Both ECS identities must still match before a room tick can move either actor.
-    #[allow(dead_code)] // wired by movement.rs in commit 2B-5
     pub(super) fn attached_bodies(&self) -> Vec<(u32, u32, u64)> {
         let mut links: Vec<(u64, (u32, u32, u64))> = self
             .world

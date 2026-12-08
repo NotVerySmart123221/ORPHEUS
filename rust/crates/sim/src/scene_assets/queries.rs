@@ -69,10 +69,15 @@ impl<'a> BotQueries<'a> {
         self.attach_bot_mover(bot, MOVER_CATEGORY)
     }
 
-    pub fn step_ai_walk(&self, bot: &mut Bot, tick: u32, destination: Vec3, speed: f64) {
+    pub fn ensure_bot_mover(&self, bot: &mut Bot) -> bool {
         let category = mover_category_for_team(self.free_for_all, bot.spawn.team);
-        if bot.has_collision() || self.attach_bot_mover(bot, category) {
+        bot.has_collision() || self.attach_bot_mover(bot, category)
+    }
+
+    pub fn step_ai_walk(&self, bot: &mut Bot, tick: u32, destination: Vec3, speed: f64) {
+        if self.ensure_bot_mover(bot) {
             let body = bot.spawn.body;
+            let category = mover_category_for_team(self.free_for_all, bot.spawn.team);
             bot.follow_walk_request(tick, destination, speed, |start| {
                 self.plan_walk(body, category, start, destination)
             });

@@ -89,6 +89,7 @@ pub struct PlayerBodyState {
     #[cfg(feature = "lua-mods")]
     pub pending_mod_buttons: u32,
     pub(super) recent_hit_feedback: std::collections::VecDeque<(u32, u32, bool, bool)>,
+    pub(super) used_ultimate_station: bool,
 }
 
 impl PlayerBodyState {
@@ -139,6 +140,7 @@ impl PlayerBodyState {
             #[cfg(feature = "lua-mods")]
             pending_mod_buttons: 0,
             recent_hit_feedback: std::collections::VecDeque::new(),
+            used_ultimate_station: false,
         }
     }
 

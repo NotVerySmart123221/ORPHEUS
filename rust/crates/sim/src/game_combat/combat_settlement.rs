@@ -389,6 +389,7 @@ impl RoomSimulation {
             self.set_player_defenders(defenders);
         }
         let stock_launches = self.advance_stock_bots(queries, tick);
+        self.advance_attached_bodies(queries, tick)?;
         if !stock_launches.is_empty() || !self.events().external_enemy_damage.is_empty() {
             self.activate_combat();
         }

@@ -13,6 +13,111 @@ use super::{
 mod tests;
 
 impl RoomSimulation {
+    pub(super) fn ultimate_station_creates(&self) -> Vec<crate::world::EntityUpdate> {
+        use crate::world::{Create, EntityUpdate, Operation};
+        let Some(station) = &self.config().environment.ultimate_station else {
+            return Vec::new();
+        };
+        // Static room IDs below the first player's allocation. Both models are from
+        // 104319: the supply pedestal and the visual shell of Baptiste's field device.
+        [
+            (0xa000_00e8, 0x0400_0000_0000_0fc2, 0.0),
+            (0xa000_00e9, 0x0400_0000_0000_29a8, 1.2),
+        ]
+        .into_iter()
+        .map(|(entity, definition, above)| {
+            let mut create = Create::new(definition, vec![]);
+            let [x, y, z] = station.position;
+            create.position = [x as f32, (y + above) as f32, z as f32];
+            EntityUpdate {
+                entity,
+                operation: Some(Operation::Create(Box::new(create))),
+                ..Default::default()
+            }
+        })
+        .collect()
+    }
+
+    fn step_ultimate_station(&mut self) {
+        let Some(station) = self.config().environment.ultimate_station.clone() else {
+            return;
+        };
+        let entities: Vec<Entity> = self
+            .actors_index()
+            .players_by_wire
+            .values()
+            .copied()
+            .collect();
+        for entity in entities {
+            let Some(mut body) = self.world.get_mut::<PlayerBodyState>(entity) else {
+                continue;
+            };
+            if !body.alive() || !station.contains(body.mover.pose().position) {
+                body.used_ultimate_station = false;
+                continue;
+            }
+            if !body.used_ultimate_station {
+                let body_wire = body.id.entity;
+                if let Some(runtime) = body.runtime.as_mut() {
+                    body.used_ultimate_station = runtime.refill_ultimate().unwrap_or_else(|e| {
+                        eprintln!("ultimate station: could not charge body {body_wire:08x}: {e}");
+                        true
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn spawn_room_visuals(
+        &self,
+    ) -> Option<(
+        &[crate::map_environment::SpawnRoomVisual],
+        crate::script_snapshot_wire::SnapshotEncoder<'_>,
+    )> {
+        let config = self.config();
+        let (graphs, _) = config.script_graphs.as_ref()?;
+        let codecs = config.script_codecs.as_deref()?;
+        Some((
+            &config.environment.spawn_room_visuals,
+            crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs),
+        ))
+    }
+
+    pub fn in_hero_change_room(
+        &self,
+        mode: u64,
+        team: u8,
+        feet: [f64; 3],
+        active_spawn: [f64; 3],
+    ) -> bool {
+        self.config()
+            .environment
+            .allows_hero_change(mode, team, feet, active_spawn)
+    }
+
+    pub fn health_pack_placements(&self, tick: u32) -> Vec<(u32, bool)> {
+        let mut by_index: Vec<(usize, HealthPackComponent)> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| e.get::<HealthPackComponent>().map(|c| (c.index, *c)))
+            .collect();
+        by_index.sort_by_key(|(idx, _)| *idx);
+        self.config()
+            .environment
+            .health_packs()
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, pack)| {
+                let placeable = pack.placeable?;
+                let ready_at = by_index
+                    .iter()
+                    .find(|(i, _)| *i == idx)
+                    .map_or(0, |(_, c)| c.ready_at_tick);
+                Some((placeable, tick >= ready_at))
+            })
+            .collect()
+    }
+
     fn sync_health_pack_entities(&mut self) {
         let specs: Vec<_> = self.config().environment.health_packs().to_vec();
         let existing_count = self
@@ -194,6 +299,7 @@ impl RoomSimulation {
         now: Duration,
     ) -> Result<(), CombatError> {
         self.step_health_packs_and_jump_pads(tick, now)?;
+        self.step_ultimate_station();
         #[cfg(any(test, feature = "test-support"))]
         let allow_practice_spawn_heal = !self.config().disable_practice_spawn_heal;
         #[cfg(not(any(test, feature = "test-support")))]
@@ -276,11 +382,9 @@ impl RoomSimulation {
                 frame: tick,
                 killer,
             };
-            // Use the ordinary health/death path and consume all finite pools,
-            // including armor and temporary shields.
-            if let Some(outcome) =
-                self.apply_health(wire, HealthEffect::Damage(f64::MAX), cause, now, None)?
-            {
+            // Use the boundary death path so even invulnerable or duplicated
+            // bodies retire cleanly upon crossing a lethal map volume.
+            if let Some(outcome) = self.apply_boundary_death(wire, cause, now)? {
                 if killer != 0 && outcome.killed {
                     if let Some((attacker_owner, _)) = self.resolve_player_owner(killer) {
                         self.services_mut().scoreboard.record_elimination_detail(

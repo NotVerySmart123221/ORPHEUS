@@ -213,6 +213,7 @@ impl RoomSimulation {
                 Ok(update)
             })
             .collect::<io::Result<Vec<_>>>()?;
+        updates.extend(self.ultimate_station_creates());
         updates.extend(self.initial_deployable_creates());
         Ok(updates)
     }

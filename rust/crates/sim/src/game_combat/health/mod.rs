@@ -227,7 +227,6 @@ impl RoomSimulation {
         (floor.is_finite() && floor > 0.0).then_some((current, floor.min(maximum)))
     }
 
-    #[allow(dead_code)] // wired by environment.rs in commit 2B-5
     pub(super) fn apply_boundary_death(
         &mut self,
         wire: u32,
