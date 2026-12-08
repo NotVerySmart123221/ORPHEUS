@@ -14,6 +14,8 @@ pub struct GraphBinding {
 pub struct ProjectileDefinition {
     pub graphs: Vec<GraphBinding>,
     pub components: BTreeSet<String>,
+    #[serde(default)]
+    pub raycast_receiver: Option<RaycastReceiver>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,6 +49,12 @@ pub struct Body {
     /// Sorted STU component class names from `.003` `m_componentMap`.
     #[serde(default)]
     pub components: BTreeSet<String>,
+    /// Native character mover was extracted alongside this definition.
+    #[serde(default)]
+    pub character_mover: bool,
+    /// Native model receiver geometry, independent of health and script roots.
+    #[serde(default)]
+    pub raycast_receiver: Option<RaycastReceiver>,
     #[serde(default, deserialize_with = "body_model_hardpoints")]
     model_hardpoints: ModelHardpointsBySkin,
 }

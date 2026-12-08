@@ -1,6 +1,7 @@
 use super::*;
 
 mod abilities_and_weapons;
+mod ability_cooldown_reset;
 mod actions_contract;
 mod actor_relative;
 mod actor_scope_identity;
@@ -37,6 +38,7 @@ mod projected_messages;
 mod relocation;
 mod retail_semantics;
 mod room_cue;
+mod root_teleport;
 mod runtime_state_metadata;
 mod script_ray_origin;
 mod self_damage;

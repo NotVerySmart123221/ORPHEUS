@@ -401,6 +401,8 @@ impl GraphStore {
                     component92_present: Some(false),
                     target_tags: Some(target_tags),
                     components: BTreeSet::new(),
+                    character_mover: false,
+                    raycast_receiver: None,
                     model_hardpoints: BTreeMap::new(),
                 },
             );
@@ -696,6 +698,19 @@ impl GraphStore {
 
     pub fn entity_body(&self, guid: u64) -> Option<&Body> {
         self.entities.get(&guid)
+    }
+
+    pub fn raycast_receiver(&self, guid: u64) -> Option<&RaycastReceiver> {
+        self.bodies
+            .get(&guid)
+            .or_else(|| self.entities.get(&guid))
+            .and_then(|body| body.raycast_receiver.as_ref())
+            .or_else(|| {
+                self.persistent_projectiles
+                    .get(&guid)?
+                    .raycast_receiver
+                    .as_ref()
+            })
     }
 
     pub fn persistent_projectile(&self, guid: u64) -> Option<&ProjectileDefinition> {

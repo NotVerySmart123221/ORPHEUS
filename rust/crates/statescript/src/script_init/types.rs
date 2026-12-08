@@ -348,6 +348,8 @@ pub struct State {
     pub active: bool,
     pub activation: u16,
     pub start_ms: u64,
+    /// authored end clock for a root teleport; container-owned states keep their lifecycle.
+    pub teleport_end_ms: Option<u64>,
     pub kind: StateKind,
     pub(crate) voice: Option<Box<crate::script_voice::State>>,
     pub chase: Option<ChasePayload>,
@@ -413,6 +415,7 @@ impl State {
             active: false,
             activation: 0,
             start_ms: 0,
+            teleport_end_ms: None,
             kind,
             voice: None,
             chase: None,

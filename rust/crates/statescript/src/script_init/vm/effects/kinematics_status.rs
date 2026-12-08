@@ -942,6 +942,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         frame,
                         crate::script_init::ScriptedMotion::Teleport(reloc),
                     );
+                    // root teleports schedule Finish at their authored duration (104319 CA34CA).
+                    if field(&node.fields, "m_0B1AA8CA").is_null() {
+                        let duration = self
+                            .evaluate(id, node, field(&node.fields, "m_2B98273A"), None)
+                            .and_then(pool_number)
+                            .filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+                        if let Some(seconds) = duration {
+                            let delay = ((seconds * 1000.0).round() as u64).max(1);
+                            if let Some(end_ms) = self.machine.now_ms.checked_add(delay) {
+                                if let Some(state) = self.state_mut(key) {
+                                    state.teleport_end_ms = Some(end_ms);
+                                }
+                                self.post_after(id, delay, Event::Finish(key.raw))?;
+                            }
+                        }
+                    }
                 }
             }
         } else {

@@ -792,6 +792,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         state.active = false;
         state.ending = false;
+        state.teleport_end_ms = None;
         state.pending_change = false;
         state.pending_timer = false;
         state.delayed_timers = [false; 2];
