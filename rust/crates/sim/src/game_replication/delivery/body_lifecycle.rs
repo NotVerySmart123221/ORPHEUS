@@ -462,7 +462,8 @@ impl WorldDelivery {
             skin,
             vitals: runtime.as_deref().and_then(OwnerBodyRuntime::vitals),
         };
-        let create = body_create(
+        let pet_owner = runtime.as_deref().and_then(OwnerBodyRuntime::pet_owner);
+        let create = crate::game_body::body_create_with_pet_owner(
             BodyCreate {
                 entity,
                 hero,
@@ -480,8 +481,14 @@ impl WorldDelivery {
                     .map_or(&[], ProjectileLeases::blocks),
             },
             scene.pools(),
+            pet_owner,
         );
-        let observer_create = body_create(body_create_input, BodyView::Observer, scene.pools());
+        let observer_create = crate::game_body::body_create_with_pet_owner(
+            body_create_input,
+            BodyView::Observer,
+            scene.pools(),
+            pet_owner,
+        );
         let possession = Possession {
             body: entity,
             hero: hero.guid,

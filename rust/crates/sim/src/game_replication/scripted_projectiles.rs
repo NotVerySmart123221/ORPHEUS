@@ -8,14 +8,12 @@ use std::{
 /// Confirmed aliases are peer-local. Remember native actor identities until
 /// leaving the room so delayed captured effects cannot expose a retired actor.
 /// The actor allocator bounds this ledger to its existing finite ID pool.
-#[allow(dead_code)]
 #[derive(Clone, Default)]
 pub(super) struct ProjectileReferences {
     known: Arc<HashSet<u32>>,
     active: BTreeMap<u32, u32>,
 }
 
-#[allow(dead_code)]
 impl ProjectileReferences {
     pub(super) fn remember(&mut self, actor: u32) -> bool {
         if self.known.contains(&actor) {
@@ -38,6 +36,24 @@ impl ProjectileReferences {
             .get(&actor)
             .copied()
             .or_else(|| self.known.contains(&actor).then_some(0))
+    }
+}
+
+impl super::WorldDelivery {
+    pub fn projectile_scene_ready(&self, entity: u32) -> bool {
+        self.observed_projectiles.script_entity_ready(entity)
+    }
+
+    pub fn projectile_script_aliases(&self, actor: u32) -> Vec<u32> {
+        self.observed_projectiles.script_entities(actor).collect()
+    }
+
+    pub fn resolve_projectile_reference(&self, actor: u32) -> Option<u32> {
+        self.projectile_references.resolve(actor)
+    }
+
+    pub fn refresh_projectile_references(&mut self, active: BTreeMap<u32, u32>) -> bool {
+        self.projectile_references.refresh(active)
     }
 }
 

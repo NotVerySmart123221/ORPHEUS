@@ -168,6 +168,7 @@ impl WorldDelivery {
             scene_views: BTreeMap::new(),
             retiring_nameplate_chunks: HashSet::new(),
             observed_projectiles: Default::default(),
+            projectile_references: Default::default(),
             bot_chunk_waited: false,
             last_sent_remote_movement: None,
             gate: None,
@@ -233,6 +234,7 @@ impl WorldDelivery {
         self.scene_views.clear();
         self.retiring_nameplate_chunks.clear();
         self.observed_projectiles = Default::default();
+        self.projectile_references = Default::default();
         self.bot_chunk_waited = false;
         self.last_sent_remote_movement = None;
         self.gate = None;

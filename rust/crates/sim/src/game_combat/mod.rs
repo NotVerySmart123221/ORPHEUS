@@ -397,7 +397,7 @@ mod combat_settlement;
 mod ecs_actors;
 mod message_state;
 mod player_projectiles;
-mod projectile_controllers;
+pub mod projectile_controllers;
 mod projectile_fields;
 mod room_setup;
 mod spatial;

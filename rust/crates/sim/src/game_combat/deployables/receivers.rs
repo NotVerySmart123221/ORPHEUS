@@ -221,7 +221,10 @@ mod tests {
                 "a destroyed mesh must stop intercepting"
             );
         }
-        for (definition, blocks) in [(0x0400_0000_0000_7103, true), (0x0400_0000_0000_7104, false)] {
+        for (definition, blocks) in [
+            (0x0400_0000_0000_7103, true),
+            (0x0400_0000_0000_7104, false),
+        ] {
             let mut room = RoomSimulation::new(Vec::new()).unwrap();
             room.config_mut().script_graphs = Some((Arc::clone(&graphs), 0));
             room.spawn_impact_deployable(
@@ -235,7 +238,12 @@ mod tests {
                 0,
                 1,
             );
-            let dep_entity = *room.actors_index().deployable_entities.values().next().unwrap();
+            let dep_entity = *room
+                .actors_index()
+                .deployable_entities
+                .values()
+                .next()
+                .unwrap();
             room.world
                 .get_mut::<crate::game_combat::deployables::RoomDeployable>(dep_entity)
                 .unwrap()

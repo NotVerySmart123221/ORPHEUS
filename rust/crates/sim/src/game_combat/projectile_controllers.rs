@@ -9,11 +9,9 @@ use super::RoomSimulation;
 
 /// Native projectile termination notification. The receiving graph supplies
 /// health/status effects, targets and its own post-impact cleanup.
-#[allow(dead_code)]
-pub(super) const PROJECTILE_TERMINATED: u64 = 0x0240_0000_0000_059d;
+pub const PROJECTILE_TERMINATED: u64 = 0x0240_0000_0000_059d;
 
-#[allow(dead_code)]
-pub(super) fn has_termination_script(graphs: &GraphStore, definition: u64) -> bool {
+pub fn has_termination_script(graphs: &GraphStore, definition: u64) -> bool {
     graphs
         .persistent_projectile(definition)
         .is_some_and(|body| {
@@ -32,21 +30,19 @@ pub(super) fn has_termination_script(graphs: &GraphStore, definition: u64) -> bo
         })
 }
 
-#[allow(dead_code)]
-pub(super) struct FlightPull {
-    pub(super) activate: u64,
-    pub(super) radius: f64,
-    pub(super) speed: f64,
-    pub(super) delay: u32,
-    pub(super) move_timeout: u32,
-    pub(super) requested: bool,
-    pub(super) since: Option<u32>,
-    pub(super) targets: Vec<u32>,
+pub struct FlightPull {
+    pub activate: u64,
+    pub radius: f64,
+    pub speed: f64,
+    pub delay: u32,
+    pub move_timeout: u32,
+    pub requested: bool,
+    pub since: Option<u32>,
+    pub targets: Vec<u32>,
 }
 
 impl FlightPull {
-    #[allow(dead_code)]
-    pub(super) fn from_definition(graphs: &GraphStore, definition: u64) -> Option<Self> {
+    pub fn from_definition(graphs: &GraphStore, definition: u64) -> Option<Self> {
         let binding = graphs.persistent_projectile(definition)?;
         binding
             .graphs
@@ -117,8 +113,7 @@ impl FlightPull {
 
 impl RoomSimulation {
     /// Bind an emitted projectile entity ID into the shooter's authored output variable.
-    #[allow(dead_code)]
-    pub(super) fn bind_player_projectile_output(
+    pub fn bind_player_projectile_output(
         &mut self,
         source: u32,
         instance: u16,

@@ -224,7 +224,6 @@ impl ObservedProjectiles {
         }
     }
 
-    #[allow(dead_code)]
     pub(super) fn script_entities(&self, actor: u32) -> impl Iterator<Item = u32> + '_ {
         self.views
             .values()
@@ -234,7 +233,6 @@ impl ObservedProjectiles {
             .flat_map(|view| view.entities.iter().copied())
     }
 
-    #[allow(dead_code)]
     pub(super) fn script_entity_ready(&self, entity: u32) -> bool {
         self.views.values().any(|view| {
             view.shot.script_actor.is_some()

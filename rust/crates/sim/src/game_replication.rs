@@ -11,7 +11,7 @@ use std::{
 
 use crate::{
     commands::{Command, CommandQueue},
-    game_body::{BodyCreate, BodyView, body_create, owner_pose},
+    game_body::{BodyCreate, BodyView, owner_pose},
     game_bots::BOT_RECORD_DELAY,
     game_clock::{MAX_LEASE_FRAME, SEND_EVERY, TICK_PERIOD},
     game_combat::{
@@ -542,6 +542,7 @@ pub struct WorldDelivery {
     scene_views: BTreeMap<u32, BodyStream<ProjectedSnapshot>>,
     retiring_nameplate_chunks: HashSet<(u32, u32)>,
     observed_projectiles: observed_projectiles::ObservedProjectiles,
+    projectile_references: scripted_projectiles::ProjectileReferences,
     bot_chunk_waited: bool,
     last_sent_remote_movement: Option<u32>,
     gate: Option<u32>,
