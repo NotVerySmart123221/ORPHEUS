@@ -433,6 +433,7 @@ impl RoomScriptWorld<'_> {
         targets: &[u32],
         effect: u64,
         param: Option<f64>,
+        parameters: &Variables,
         elapsed_ms: u64,
     ) -> bool {
         if !self.is_owner_site(site) {
@@ -502,9 +503,13 @@ impl RoomScriptWorld<'_> {
                 continue;
             }
             if !previously_latched.contains(&target) {
-                let _ = outbox
-                    .script_requests
-                    .queue_attach_aura_status(frame, target, site, effect);
+                let _ = outbox.script_requests.queue_attach_aura_status(
+                    frame,
+                    target,
+                    site,
+                    effect,
+                    parameters.clone(),
+                );
             }
             let is_ally = target == entity
                 || frame

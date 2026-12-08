@@ -311,10 +311,23 @@ impl RoomSimulation {
         impact: Option<(&Impact, &HealthTargetFacts)>,
     ) -> Option<(u32, Damage, Option<EntityUpdate>)> {
         let protected_hero = self.config().protected_hero;
-        let state = self.player_body_mut(id)?;
-        if protected_hero == Some(state.hero) {
+        if self
+            .player_body(id)
+            .is_some_and(|state| protected_hero == Some(state.hero))
+        {
             return None;
         }
+        self.damage_unprotected_player_body(id, amount, source, impact)
+    }
+
+    pub(in crate::game_combat) fn damage_unprotected_player_body(
+        &mut self,
+        id: BodyId,
+        amount: f64,
+        source: Death,
+        impact: Option<(&Impact, &HealthTargetFacts)>,
+    ) -> Option<(u32, Damage, Option<EntityUpdate>)> {
+        let state = self.player_body_mut(id)?;
         let owner = state.owner;
         let entity = state.id.entity;
         let had_armor_or_shield = state.vitals().is_some_and(|v| {

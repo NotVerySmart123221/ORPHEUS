@@ -245,10 +245,10 @@ impl World for RoomScriptWorld<'_> {
         targets: &[u32],
         effect: u64,
         param: Option<f64>,
-        _parameters: &Variables,
+        parameters: &Variables,
         elapsed_ms: u64,
     ) -> bool {
-        self.ecs_set_target_aura(site, targets, effect, param, elapsed_ms)
+        self.ecs_set_target_aura(site, targets, effect, param, parameters, elapsed_ms)
     }
     fn record_recall_sample(&mut self, site: Site, window_secs: f64) -> bool {
         self.ecs_record_recall_sample(site, window_secs)
@@ -800,6 +800,15 @@ impl World for RoomScriptWorld<'_> {
     ) -> Option<u32> {
         self.ecs_add_health_pool(site, kind, maximum, current)
     }
+    fn add_timed_health_pool(
+        &mut self,
+        site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+    ) -> Option<u32> {
+        self.ecs_add_timed_health_pool(site, kind, maximum, current)
+    }
     fn add_temporary_shield(
         &mut self,
         site: Site,
@@ -809,6 +818,12 @@ impl World for RoomScriptWorld<'_> {
     ) -> Option<u32> {
         self.ecs_add_temporary_shield(site, identifier, amount, stacked)
     }
+    fn add_temporary_armour(&mut self, site: Site, identifier: u64, amount: f64) -> Option<u32> {
+        self.ecs_add_temporary_armour(site, identifier, amount)
+    }
+    fn temporary_armour_current(&self, site: Site, identifier: u64) -> Option<f64> {
+        self.ecs_temporary_armour_current(site, identifier)
+    }
     fn temporary_shield_current(&self, site: Site, identifier: u64) -> Option<f64> {
         self.ecs_temporary_shield_current(site, identifier)
     }
@@ -817,6 +832,9 @@ impl World for RoomScriptWorld<'_> {
     }
     fn health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
         self.ecs_health_pool_current(site, pool)
+    }
+    fn drain_health_pool(&mut self, site: Site, pool: u32, amount: f64) -> Option<f64> {
+        self.ecs_drain_health_pool(site, pool, amount)
     }
     fn remove_health_pool(&mut self, site: Site, pool: u32) -> Option<f64> {
         self.ecs_remove_health_pool(site, pool)

@@ -217,6 +217,13 @@ impl HitTags {
         &self.values[..self.len]
     }
 
+    /// The stock body-shield drain carries both the event credit tag and the
+    /// pool restriction. Its barrier branch has a different set of identifiers.
+    pub fn restricts_damage_to_shields(&self) -> bool {
+        self.as_slice().contains(&0x0d80_0000_0000_2da6)
+            && self.as_slice().contains(&0x0d80_0000_0000_2910)
+    }
+
     pub fn push(&mut self, guid: u64) -> bool {
         if self.len == MAX_HIT_TAGS {
             return false;

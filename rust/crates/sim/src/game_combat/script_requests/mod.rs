@@ -236,9 +236,9 @@ impl RoomScriptRequest {
     fn for_target(frame: &RoomSpatialFrame, wire: u32, effect: ScriptEffect) -> Option<Self> {
         let target = frame.script_targets.get(&wire)?;
         let supported = match &effect {
-            ScriptEffect::Health(_) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
-                target.health
-            }
+            ScriptEffect::Health(_, _)
+            | ScriptEffect::Contact { .. }
+            | ScriptEffect::Stun { .. } => target.health,
             ScriptEffect::Message(_)
             | ScriptEffect::AuthoredMessage(_)
             | ScriptEffect::PublishPersistentMessage(_)
@@ -266,7 +266,7 @@ impl RoomScriptRequest {
 
 #[derive(Clone)]
 enum ScriptEffect {
-    Health(HealthEffect),
+    Health(HealthEffect, crate::script_init::HitTags),
     Contact {
         source_frame: u32,
         instigator: Option<u32>,
@@ -310,6 +310,7 @@ enum ScriptEffect {
     AttachAuraStatus {
         site: crate::script_init::Site,
         effect: u64,
+        parameters: crate::script_wire::Variables,
     },
     DetachAuraStatus {
         site: crate::script_init::Site,
@@ -369,10 +370,20 @@ impl RoomScriptRequests {
     }
 
     pub fn queue_health(&mut self, frame: &RoomSpatialFrame, wire: u32, delta: f64) -> bool {
+        self.queue_health_with_tags(frame, wire, delta, crate::script_init::HitTags::EMPTY)
+    }
+
+    pub fn queue_health_with_tags(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        delta: f64,
+        tags: crate::script_init::HitTags,
+    ) -> bool {
         let Some(effect) = HealthEffect::from_delta(delta) else {
             return false;
         };
-        self.queue(frame, wire, ScriptEffect::Health(effect))
+        self.queue(frame, wire, ScriptEffect::Health(effect, tags))
     }
 
     pub fn queue_attach_aura_status(
@@ -381,8 +392,17 @@ impl RoomScriptRequests {
         wire: u32,
         site: crate::script_init::Site,
         effect: u64,
+        parameters: crate::script_wire::Variables,
     ) -> bool {
-        self.queue(frame, wire, ScriptEffect::AttachAuraStatus { site, effect })
+        self.queue(
+            frame,
+            wire,
+            ScriptEffect::AttachAuraStatus {
+                site,
+                effect,
+                parameters,
+            },
+        )
     }
 
     pub fn queue_detach_aura_status(
@@ -404,7 +424,13 @@ impl RoomScriptRequests {
         self.queue_batch(
             frame,
             changes.iter().map(|&(wire, delta)| {
-                Some((wire, ScriptEffect::Health(HealthEffect::from_delta(delta)?)))
+                Some((
+                    wire,
+                    ScriptEffect::Health(
+                        HealthEffect::from_delta(delta)?,
+                        crate::script_init::HitTags::EMPTY,
+                    ),
+                ))
             }),
         )
     }

@@ -253,6 +253,46 @@ fn prepared_stock_quick_melee_reapplies_damage_and_knockback_each_swing() {
 }
 
 #[test]
+fn tagged_shield_damage_uses_the_room_balance_at_settlement() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/tagged-shield-damage-v1.json"
+    ))
+    .unwrap();
+    let input = &contract["input"];
+    let mut tags = crate::script_init::HitTags::EMPTY;
+    for tag in input["shield_hit_tags"].as_array().unwrap() {
+        assert!(tags.push(orpheus_core::parse_guid(tag.as_str().unwrap()).unwrap()));
+    }
+    let bots = fixture_bots();
+    let target = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.enable_spatial_queries(
+        false,
+        Arc::new(fixture_ground()),
+        crate::script_graph::RoomSpatialNeeds::Queries,
+    );
+    let tick = 3;
+    room.prepare_spatial_frame(tick).unwrap();
+    let frame = room.spatial_frame().unwrap();
+    let mut requests = RoomScriptRequests::default();
+    let pulse = input["pulse"].as_f64().unwrap();
+    assert!(requests.queue_health_with_tags(&frame, target, -pulse, tags));
+    assert!(requests.queue_health_with_tags(&frame, target, -pulse, tags));
+    let body = &mut room.state_mut(target).unwrap().unwrap().vitals;
+    let before = body.total();
+    let new_shield = input["timed_shields"].as_f64().unwrap();
+    let handle = body
+        .add_timed_pool(crate::vitals::PoolKind::Shields, new_shield, new_shield)
+        .unwrap();
+    room.settle_test_script_requests(target, requests.take(), tick)
+        .unwrap();
+    let body = &room.state_mut(target).unwrap().unwrap().vitals;
+    assert_eq!(body.pool_current(handle), Some(0.0));
+    assert_eq!(body.total(), before);
+    assert!(body.death().is_none());
+}
+
+#[test]
 fn authored_health_settlement_uses_bot_health_and_death_lifecycle() {
     let bots = fixture_bots();
     let source = bots[0].entity;

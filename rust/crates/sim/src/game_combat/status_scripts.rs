@@ -20,6 +20,12 @@ pub enum StatusScriptOp<'a> {
     Attach {
         graph: u32,
         source: u32,
+        parameters: Option<&'a Variables>,
+    },
+    AttachTarget {
+        graph: u32,
+        source: u32,
+        parameters: &'a Variables,
     },
     Detach {
         graph: u32,
@@ -37,9 +43,32 @@ impl StatusScriptOp<'_> {
             Self::Play { caller, request } => body
                 .receive_room_play_script(caller, request, world)
                 .map(|()| None),
-            Self::Attach { graph, source } => body
-                .attach_status_script(graph, source, Variables::new(), world)
+            Self::Attach {
+                graph,
+                source,
+                parameters,
+            } => body
+                .attach_status_script(
+                    graph,
+                    source,
+                    parameters.cloned().unwrap_or_default(),
+                    world,
+                )
                 .map(Some),
+            Self::AttachTarget {
+                graph,
+                source,
+                parameters,
+            } => {
+                // Native recipient parameters are message-parameter resources;
+                // the room outbox stores their identifier in its Variables map.
+                let values: Vec<_> = parameters
+                    .iter()
+                    .map(|(&key, value)| (0x0A40_0000_0000_0000 | u64::from(key), value.clone()))
+                    .collect();
+                body.attach_target_subscript(graph, source, &values, world)
+                    .map(Some)
+            }
             Self::Detach { graph, instance } => body
                 .detach_status_script(instance, graph, world)
                 .map(|()| None),
@@ -65,6 +94,11 @@ pub(crate) struct ActiveAuraStatusComponent {
     pub(crate) source_body: Entity,
     pub(crate) target_body: Entity,
     pub(crate) instance: u16,
+    pub(crate) caster_team_visual: bool,
+    pub(crate) carrier_bone: Option<u64>,
+    /// Applied projectile statuses persist for their authored duration even if
+    /// their source body is replaced; continuous auras remain source-bound.
+    pub(crate) expires_at: Option<u32>,
     pub(crate) retirement_failed: bool,
     pub(crate) order: u64,
 }
@@ -72,6 +106,65 @@ pub(crate) struct ActiveAuraStatusComponent {
 pub(super) type AuraStatusKey = (u32, crate::script_init::Site, u32, u32);
 
 impl RoomSimulation {
+    /// The authored recipient script attaches the affected body to a bone on its caster.
+    /// Both ECS identities must still match before a room tick can move either actor.
+    #[allow(dead_code)] // wired by movement.rs in commit 2B-5
+    pub(super) fn attached_bodies(&self) -> Vec<(u32, u32, u64)> {
+        let mut links: Vec<(u64, (u32, u32, u64))> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let link = e.get::<ActiveAuraStatusComponent>()?;
+                let (source, _, target, _) = link.key;
+                let bone = link.carrier_bone?;
+                (self.status_body(source) == Some(link.source_body)
+                    && self.status_body(target) == Some(link.target_body)
+                    && !link.retirement_failed)
+                    .then_some((link.order, (source, target, bone)))
+            })
+            .collect();
+        links.sort_by_key(|(order, _)| *order);
+        links.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// Observer presentation follows the stock effect's caster/local-viewer
+    /// relationship. The target still owns its authoritative status instance.
+    #[allow(dead_code)] // wired by game_replication/delivery in Stage 3
+    pub(crate) fn hidden_aura_instances(
+        &self,
+        target: u32,
+        viewer: u32,
+        team: u8,
+    ) -> Option<Vec<u16>> {
+        let mut links: Vec<(u64, u32, u16)> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let link = e.get::<ActiveAuraStatusComponent>()?;
+                let (source, _, recipient, _) = link.key;
+                (target == recipient && link.caster_team_visual).then_some((
+                    link.order,
+                    source,
+                    link.instance,
+                ))
+            })
+            .collect();
+        if links.is_empty() {
+            return None;
+        }
+        links.sort_by_key(|(order, _, _)| *order);
+        let mut hidden = Vec::new();
+        for (_, source, instance) in links {
+            let owner = self
+                .player_body_by_owner(viewer)
+                .is_some_and(|body| body.id.entity == source);
+            let allied = !self.config().free_for_all && self.actor_team(source) == Some(team);
+            if !owner && !allied {
+                hidden.push(instance);
+            }
+        }
+        Some(hidden)
+    }
     pub(super) fn admits_projectile_control(&mut self, wire: u32, effect: u64) -> bool {
         let legacy = &crate::script_control::LEGACY_PROJECTILE_CONTROL;
         if !legacy.has_effect_marker(&crate::script_wire::Value::Asset(effect)) {
@@ -104,6 +197,8 @@ impl RoomSimulation {
             .players_by_wire
             .get(&wire)
             .or_else(|| index.by_wire.get(&wire))
+            .or_else(|| index.pet_entities.get(&wire))
+            .or_else(|| index.deployable_entities.get(&wire))
             .copied()
     }
 
@@ -178,9 +273,30 @@ impl RoomSimulation {
         wire: u32,
         op: StatusScriptOp<'_>,
     ) -> Option<Result<Option<u16>, String>> {
+        // A preceding request can create an entity used by the new script's
+        // parameters. Refresh only the recipient's admission context, keeping
+        // the room's published frame and the other actors' contexts frozen.
+        let admission_frame = if !matches!(op, StatusScriptOp::Detach { .. }) {
+            if let Some((frame, _)) = self.spatial().spatial_frame.as_ref() {
+                match self.capture_spatial_frame(*frame) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        eprintln!("status script {wire:08X} admission frame: {error}");
+                        return Some(Err(error.to_string()));
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let result = if let Some(id) = self.player_handle_for_wire(wire) {
             let player = self.player_body_mut(id)?;
             let runtime = player.runtime.as_mut()?;
+            if let Some(frame) = &admission_frame {
+                runtime.set_spatial_frame(std::sync::Arc::clone(frame));
+            }
             let outcome = runtime.status_script(op);
             if outcome.is_ok() {
                 player.mover.set_cinematic_aim(runtime.cinematic_aim());
@@ -256,6 +372,9 @@ impl RoomSimulation {
             let outcome = {
                 let bot = self.state_mut(wire).ok()??;
                 if let Some(script) = bot.stock_script.as_mut() {
+                    if let Some(frame) = &admission_frame {
+                        script.set_spatial_frame(std::sync::Arc::clone(frame));
+                    }
                     let before_vitals = script.vitals_snapshot();
                     let outcome = script.status_script(op);
                     if outcome.is_ok() {
@@ -311,9 +430,14 @@ impl RoomSimulation {
         if !self.detach_control_script(key) {
             return;
         }
-        if let Some(instance) =
-            self.run_status_script(wire, StatusScriptOp::Attach { graph, source })
-        {
+        if let Some(instance) = self.run_status_script(
+            wire,
+            StatusScriptOp::Attach {
+                graph,
+                source,
+                parameters: None,
+            },
+        ) {
             let order = self.alloc_ecs_order();
             self.world.spawn(ActiveStatusScriptComponent {
                 target_wire: wire,
@@ -363,6 +487,7 @@ impl RoomSimulation {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn attach_aura_status_script(
         &mut self,
         source: u32,
@@ -370,7 +495,105 @@ impl RoomSimulation {
         target: u32,
         effect: u64,
     ) -> Vec<super::RoomScriptRequest> {
-        let Some(graph) = self.config().status_scripts.graph_for(effect) else {
+        self.attach_aura_status_from(source, site, target, effect, source)
+    }
+
+    #[allow(dead_code)] // wired by projectile_fields in commit 2B-6
+    pub(super) fn attach_aura_status_from(
+        &mut self,
+        source: u32,
+        site: crate::script_init::Site,
+        target: u32,
+        effect: u64,
+        emitter: u32,
+    ) -> Vec<super::RoomScriptRequest> {
+        self.attach_aura_status_with_parameters(
+            source,
+            site,
+            target,
+            effect,
+            emitter,
+            &Variables::new(),
+        )
+    }
+
+    fn recipient_script_graph(&self, effect: u64) -> Option<u32> {
+        if effect >> 48 == 0x0580 {
+            let graph = crate::script_graph::graph_asset_index(effect)?;
+            self.config()
+                .script_graphs
+                .as_ref()?
+                .0
+                .graph(graph)
+                .map(|_| graph)
+        } else {
+            self.config().status_scripts.graph_for(effect)
+        }
+    }
+
+    pub(super) fn attach_timed_recipient_effect(
+        &mut self,
+        source: u32,
+        target: u32,
+        effect: u64,
+        tick: u32,
+        ticks: u32,
+    ) -> bool {
+        let Some(graph) = self.recipient_script_graph(effect) else {
+            return false;
+        };
+        let (Some(source_body), Some(target_body)) =
+            (self.status_body(source), self.status_body(target))
+        else {
+            return false;
+        };
+        let site = crate::script_init::Site {
+            entity: source,
+            instance: 0,
+            graph,
+            node: None,
+        };
+        let key = (source, site, target, graph);
+        // A fresh application restarts the authored child and its presentation,
+        // instead of extending only a server-side status flag.
+        if !self.detach_aura_status_key(key) {
+            return false;
+        }
+        let Some(instance) = self.run_status_script(
+            target,
+            StatusScriptOp::Attach {
+                graph,
+                source,
+                parameters: None,
+            },
+        ) else {
+            return false;
+        };
+        let order = self.alloc_ecs_order();
+        self.world.spawn(ActiveAuraStatusComponent {
+            key,
+            source_body,
+            target_body,
+            instance,
+            caster_team_visual: false,
+            carrier_bone: None,
+            expires_at: Some(tick.saturating_add(ticks)),
+            retirement_failed: false,
+            order,
+        });
+        true
+    }
+
+    pub(super) fn attach_aura_status_with_parameters(
+        &mut self,
+        source: u32,
+        site: crate::script_init::Site,
+        target: u32,
+        effect: u64,
+        emitter: u32,
+        parameters: &Variables,
+    ) -> Vec<super::RoomScriptRequest> {
+        let Some(graph) = self.recipient_script_graph(effect) else {
             return Vec::new();
         };
         let (Some(source_body), Some(target_body)) =
@@ -393,17 +616,82 @@ impl RoomSimulation {
         if !self.detach_aura_status_key(key) {
             return Vec::new();
         }
-        let Some(instance) =
-            self.run_status_script(target, StatusScriptOp::Attach { graph, source })
-        else {
+        let operation = if effect >> 48 == 0x0580 {
+            StatusScriptOp::AttachTarget {
+                graph,
+                source: emitter,
+                parameters,
+            }
+        } else {
+            StatusScriptOp::Attach {
+                graph,
+                source: emitter,
+                parameters: Some(parameters),
+            }
+        };
+        let Some(instance) = self.run_status_script(target, operation) else {
             return Vec::new();
         };
+        let caster_team_visual = self
+            .config()
+            .script_graphs
+            .as_ref()
+            .and_then(|(graphs, _)| graphs.graph(graph))
+            .is_some_and(|status| {
+                status.nodes.iter().any(|node| {
+                    node.class == "STU_691BFA55"
+                        && node.fields["m_89C93A57"]["m_configVars"]
+                            .as_array()
+                            .is_some_and(|args| {
+                                args.iter().any(|arg| {
+                                    let source = &arg["m_source"];
+                                    let effect = crate::script_graph::asset_guid(
+                                        &node.fields["m_effect"]["m_effect"],
+                                    );
+                                    arg["$"] == "STU_A58C1E63"
+                                        && arg["m_target"]["$"] == "STU_1FF67CA6"
+                                        && match effect {
+                                            Some(0x0300_0000_0000_02FF) => {
+                                                source["$"] == "STUConfigVarDynamic"
+                                                    && source["m_identifier"] == 27
+                                            }
+                                            Some(0x0300_0000_0000_0520) => {
+                                                source["$"] == "STU_2B2E2F6D"
+                                                    && source["m_7BDB02D1"] == 0
+                                                    && source["m_81A364DE"]["m_identifier"] == 40
+                                            }
+                                            _ => false,
+                                        }
+                                })
+                            })
+                })
+            });
+        let carrier_bone = self
+            .config()
+            .script_graphs
+            .as_ref()
+            .and_then(|(graphs, _)| graphs.graph(graph))
+            .and_then(|status| {
+                status.nodes.iter().find_map(|node| {
+                    let source = &node.fields["m_3E3E203A"];
+                    (node.class == "STU_72DDE005"
+                        && source["$"] == "STUConfigVarDynamic"
+                        && source["m_identifier"] == 27)
+                        .then(|| {
+                            crate::script_graph::asset_guid(&node.fields["m_888BCD8B"]["m_bone"])
+                        })
+                        .flatten()
+                })
+            });
         let order = self.alloc_ecs_order();
         self.world.spawn(ActiveAuraStatusComponent {
             key,
             source_body,
             target_body,
             instance,
+            caster_team_visual,
+            carrier_bone,
+            expires_at: None,
             retirement_failed: false,
             order,
         });
@@ -417,7 +705,7 @@ impl RoomSimulation {
         target: u32,
         effect: u64,
     ) {
-        let Some(graph) = self.config().status_scripts.graph_for(effect) else {
+        let Some(graph) = self.recipient_script_graph(effect) else {
             return;
         };
         self.detach_aura_status_key((source, site, target, graph));
@@ -505,7 +793,9 @@ impl RoomSimulation {
                 if link.retirement_failed && self.status_body(target) == Some(link.target_body) {
                     return None;
                 }
-                (self.status_body(source) != Some(link.source_body)
+                (link.expires_at.is_some_and(|until| tick >= until)
+                    || (link.expires_at.is_none()
+                        && self.status_body(source) != Some(link.source_body))
                     || self.status_body(target) != Some(link.target_body))
                 .then_some((link.order, link.key))
             })

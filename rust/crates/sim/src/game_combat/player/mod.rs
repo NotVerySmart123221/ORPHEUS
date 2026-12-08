@@ -364,7 +364,9 @@ impl PlayerBodyState {
         } else {
             self.halted_vitals
                 .as_mut()
-                .map_or_else(Damage::default, |vitals| vitals.damage(amount, source))
+                .map_or_else(Damage::default, |vitals| {
+                    vitals.damage_with_tags(amount, source, tags)
+                })
         };
         if result.killed {
             self.mover.clear_pending_motion();
@@ -778,7 +780,7 @@ impl RoomSimulation {
             state.runtime_halted = true;
             state.halted_vitals = runtime.take_vitals();
             if let Some(vitals) = &mut state.halted_vitals {
-                vitals.clear_temporary_shields();
+                vitals.clear_named_pools();
             }
         }
         state.fields.clear();

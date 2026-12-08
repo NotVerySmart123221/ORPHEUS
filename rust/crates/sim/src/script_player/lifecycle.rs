@@ -719,7 +719,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         source: Death,
         tags: &crate::script_init::HitTags,
     ) -> Damage {
-        let result = self.vitals_comp_mut().vitals.damage(amount, source);
+        let result = self
+            .vitals_comp_mut()
+            .vitals
+            .damage_with_tags(amount, source, tags);
         if result.killed {
             self.motion_outbox_mut().scripted_motion = None;
             self.motion_outbox_mut().velocity_changes.clear();

@@ -1029,38 +1029,6 @@ impl RoomSimulation {
         Some(dist)
     }
 
-    /// Immortality Field check: if a living actor stands within 6.5m of an allied
-    /// grounded deployable with a retail lamp health pool (`120..=260` HP), return
-    /// the 20% minimum HP clamp floor.
-    pub(in crate::game_combat) fn immortality_floor_active(
-        &self,
-        position: Vec3,
-        team: u8,
-    ) -> bool {
-        let near = |dep_pos: Vec3| {
-            let dx = dep_pos[0] - position[0];
-            let dy = dep_pos[1] - position[1];
-            let dz = dep_pos[2] - position[2];
-            dx.hypot(dz) <= 6.5 && dy.abs() <= 4.0
-        };
-        self.iter_deployables().any(|(_, dep)| {
-            dep.team == team
-                && dep
-                    .vitals
-                    .as_ref()
-                    .is_some_and(|v| v.death().is_none() && (120.0..=260.0).contains(&v.maximum()))
-                && near(dep.position)
-        }) || self.iter_pets().any(|(_, pet)| {
-            pet.team == team
-                && pet.attach.is_none()
-                && pet
-                    .vitals
-                    .as_ref()
-                    .is_some_and(|v| v.death().is_none() && (120.0..=260.0).contains(&v.maximum()))
-                && near(pet.position)
-        })
-    }
-
     /// Teleporter interact (`F`): when an allied player presses Interact within 2.5m
     /// of one pad of a paired allied deployable/pet (e.g. Symmetra Teleporter),
     /// return the paired exit pad position.

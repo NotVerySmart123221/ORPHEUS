@@ -273,7 +273,7 @@ fn room_script_broadcast_is_ordered_and_atomic_at_capacity() {
             let requests = outbox.take();
             assert!(requests[..queued].iter().all(|request| {
                 request.wire == case.cue_only_listener
-                    && matches!(request.effect, ScriptEffect::Health(_))
+                    && matches!(request.effect, ScriptEffect::Health(_, _))
             }));
             let delivered: Vec<_> = requests[queued..]
                 .iter()

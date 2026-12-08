@@ -349,9 +349,9 @@ impl RoomSimulation {
         if state.bot.dead {
             return None;
         }
-        let result = state.vitals.damage(amount, source);
+        let tags = impact.map_or(&crate::script_init::HitTags::EMPTY, |hit| &hit.tags);
+        let result = state.vitals.damage_with_tags(amount, source, tags);
         if let Some(script) = &mut state.stock_script {
-            let tags = impact.map_or(&crate::script_init::HitTags::EMPTY, |hit| &hit.tags);
             script.on_damage(state.vitals.total(), source, tags);
         }
         if result.killed {

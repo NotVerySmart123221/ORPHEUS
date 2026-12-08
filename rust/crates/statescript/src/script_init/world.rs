@@ -875,6 +875,16 @@ pub trait World {
         None
     }
 
+    fn add_timed_health_pool(
+        &mut self,
+        site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+    ) -> Option<u32> {
+        self.add_health_pool(site, kind, maximum, current)
+    }
+
     /// Acquire a temporary shield and return its release handle. Concurrent
     /// nonstacking registrations for one identifier share a balance but
     /// release independently.
@@ -892,6 +902,15 @@ pub trait World {
         None
     }
 
+    /// Each scoped armour grant expires independently of other grants of the same type.
+    fn add_temporary_armour(&mut self, _site: Site, _identifier: u64, _amount: f64) -> Option<u32> {
+        None
+    }
+
+    fn temporary_armour_current(&self, _site: Site, _identifier: u64) -> Option<f64> {
+        None
+    }
+
     /// Drain only the named pool and return its remaining amount.
     fn drain_temporary_shield(
         &mut self,
@@ -903,6 +922,10 @@ pub trait World {
     }
 
     fn health_pool_current(&self, _site: Site, _pool: u32) -> Option<f64> {
+        None
+    }
+
+    fn drain_health_pool(&mut self, _site: Site, _pool: u32, _amount: f64) -> Option<f64> {
         None
     }
 

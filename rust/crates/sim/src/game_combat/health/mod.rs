@@ -12,6 +12,10 @@ use crate::{
 };
 use std::time::Duration;
 
+/// Target tag `0x0D60…034C`: only Transcendence and Cryo-Freeze grant it in
+/// 104319, both to their caster for the invulnerable window.
+pub(super) const INVULNERABLE_TAG: u64 = 0x0d60_0000_0000_034c;
+
 #[derive(Clone, Copy)]
 pub(super) enum HealthEffect {
     Damage(f64),
@@ -147,10 +151,7 @@ impl RoomSimulation {
                 HealthEffect::Heal(scaled)
             }
             HealthEffect::Damage(amount) => {
-                let invulnerable = self
-                    .actor_status(wire)
-                    .and_then(|s| s.invulnerable_until)
-                    .is_some_and(|until| source.frame < until);
+                let invulnerable = self.actor_is_invulnerable(wire, source.frame);
                 let base_scaled = if invulnerable {
                     0.0
                 } else {
@@ -179,25 +180,12 @@ impl RoomSimulation {
                 HealthEffect::Damage(scaled)
             }
         };
-        let critical = impact.is_some_and(|impact| impact.critical);
         let effect = match effect {
             HealthEffect::Damage(amount) if amount > 0.0 => {
-                let clamp_floor = if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
-                    self.world.get::<BotState>(entity).and_then(|s| {
-                        (!s.bot.dead
-                            && self.immortality_floor_active(s.bot.position, s.bot.spawn.team))
-                        .then(|| (s.vitals.total(), s.vitals.maximum() * 0.20))
-                    })
-                } else if let Some(id) = self.player_handle_for_wire(wire) {
-                    self.player_body(id).and_then(|p| {
-                        let vitals = p.vitals()?;
-                        (p.alive()
-                            && self.immortality_floor_active(p.mover.pose().position, p.team))
-                        .then(|| (vitals.total(), vitals.maximum() * 0.20))
-                    })
-                } else {
-                    None
-                };
+                // Native minimum-health is an authored entity Stack. A nearby
+                // 200-HP turret cannot grant immunity; leaving or deleting the
+                // recipient script removes the floor with its Stack claim.
+                let clamp_floor = self.actor_minimum_health(wire);
                 if let Some((current, floor)) = clamp_floor {
                     HealthEffect::Damage((current - floor).max(0.0).min(amount))
                 } else {
@@ -206,6 +194,67 @@ impl RoomSimulation {
             }
             other => other,
         };
+        self.commit_health(wire, effect, source, now, impact, false)
+    }
+
+    fn actor_minimum_health(&self, wire: u32) -> Option<(f64, f64)> {
+        let (current, maximum, value) =
+            if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
+                let state = self.world.get::<BotState>(entity)?;
+                if state.bot.dead {
+                    return None;
+                }
+                (
+                    state.vitals.total(),
+                    state.vitals.maximum(),
+                    state.script_state().read(19452)?,
+                )
+            } else {
+                let actor = self.player_body(self.player_handle_for_wire(wire)?)?;
+                let hp = actor.vitals()?;
+                if hp.death().is_some() {
+                    return None;
+                }
+                let snapshot = actor.runtime.as_ref()?.snapshot()?;
+                let value = snapshot.effective_entity_variables().get(&19452)?.clone();
+                (hp.total(), hp.maximum(), value)
+            };
+        let floor = match value {
+            crate::script_wire::Value::Float(value) => value,
+            crate::script_wire::Value::Integer(value) => value as f64,
+            _ => return None,
+        };
+        (floor.is_finite() && floor > 0.0).then_some((current, floor.min(maximum)))
+    }
+
+    #[allow(dead_code)] // wired by environment.rs in commit 2B-5
+    pub(super) fn apply_boundary_death(
+        &mut self,
+        wire: u32,
+        source: Death,
+        now: Duration,
+    ) -> Result<Option<SettledHealth>, CombatError> {
+        // Crossing the map boundary retires even an invulnerable or duplicated body.
+        self.commit_health(
+            wire,
+            HealthEffect::Damage(f64::MAX),
+            source,
+            now,
+            None,
+            true,
+        )
+    }
+
+    fn commit_health(
+        &mut self,
+        wire: u32,
+        effect: HealthEffect,
+        source: Death,
+        now: Duration,
+        impact: Option<&Impact>,
+        boundary: bool,
+    ) -> Result<Option<SettledHealth>, CombatError> {
+        let critical = impact.is_some_and(|impact| impact.critical);
         if let Some(state) = self.state_mut(wire)? {
             let victim_team = state.bot.spawn.team;
             let target_facts = impact.map(|_| state.health_target_facts());
@@ -354,9 +403,11 @@ impl RoomSimulation {
                     .and_then(|_| self.player_body(id))
                     .map(|state| state.health_target_facts());
                 let evidence = impact.zip(target_facts.as_ref());
-                if let Some((owner, outcome, health)) =
+                if let Some((owner, outcome, health)) = if boundary {
+                    self.damage_unprotected_player_body(id, amount, source, evidence)
+                } else {
                     self.damage_player_body_by_wire(id, amount, source, evidence)
-                {
+                } {
                     self.events_mut().scripted_health.extend(health);
                     let mut elim_fire = 100u8;
                     if outcome.dealt > 0.0 {
@@ -403,7 +454,14 @@ impl RoomSimulation {
                             source.frame,
                         );
                     }
-                    if outcome.killed && !self.try_revert_dying_player_body(owner, id) {
+                    let reverted = if boundary {
+                        let _ = self.remove_active_duplicate(owner);
+                        let _ = self.remove_pending_duplicate_revert(owner);
+                        false
+                    } else {
+                        self.try_revert_dying_player_body(owner, id)
+                    };
+                    if outcome.killed && !reverted {
                         let death_pos = self
                             .player_body(id)
                             .map(|s| s.mover.pose().position)
@@ -462,6 +520,23 @@ impl RoomSimulation {
             }
         }
         Ok(Some(settled))
+    }
+
+    pub(super) fn actor_is_invulnerable(&self, wire: u32, tick: u32) -> bool {
+        if self
+            .actor_status(wire)
+            .and_then(|s| s.invulnerable_until)
+            .is_some_and(|until| tick < until)
+        {
+            return true;
+        }
+        let Some(&entity) = self.actors_index().players_by_wire.get(&wire) else {
+            return false;
+        };
+        self.world
+            .get::<PlayerBodyState>(entity)
+            .and_then(|state| state.runtime.as_ref())
+            .is_some_and(|runtime| runtime.target_tags().presence(INVULNERABLE_TAG) == Some(true))
     }
 
     pub(super) fn actor_is_cc_immune(&self, wire: u32, tick: u32) -> bool {
@@ -706,12 +781,23 @@ impl RoomSimulation {
                 })
         });
         if has_heal_modifier {
-            let until = tick.saturating_add(secs_to_ticks(4.0));
+            let ticks = secs_to_ticks(4.0);
+            let until = tick.saturating_add(ticks);
+            let native = self.attach_timed_recipient_effect(
+                source_wire,
+                target_wire,
+                effect_guid,
+                tick,
+                ticks,
+            );
             if let Some(mut entry) = self.actor_status_mut(target_wire) {
                 if is_ally {
-                    entry.heal_boost_until = Some(until);
+                    // The recipient graph owns both the modifier and its native
+                    // status effect. Keep the legacy fallback only on rejection,
+                    // otherwise the authored multiplier would be applied twice.
+                    entry.heal_boost_until = (!native).then_some(until);
                 } else {
-                    entry.anti_heal_until = Some(until);
+                    entry.anti_heal_until = (!native).then_some(until);
                 }
             }
             if is_ally {
@@ -751,6 +837,7 @@ impl RoomSimulation {
                 StatusScriptOp::Attach {
                     graph: graph_id,
                     source: source_wire,
+                    parameters: None,
                 },
             );
         }

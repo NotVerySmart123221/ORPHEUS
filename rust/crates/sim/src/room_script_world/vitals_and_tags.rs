@@ -392,6 +392,62 @@ impl RoomScriptWorld<'_> {
         )
     }
 
+    pub(super) fn ecs_add_timed_health_pool(
+        &mut self,
+        site: Site,
+        kind: PoolKind,
+        maximum: f64,
+        current: f64,
+    ) -> Option<u32> {
+        let sub = self.subject_comp()?;
+        if site.entity != sub.entity || !sub.pool_types_known {
+            return None;
+        }
+        self.vitals_comp_mut()?
+            .vitals
+            .add_timed_pool(kind, maximum, current)
+    }
+
+    pub(super) fn ecs_add_temporary_armour(
+        &mut self,
+        site: Site,
+        identifier: u64,
+        amount: f64,
+    ) -> Option<u32> {
+        let sub = self.subject_comp()?;
+        if site.entity != sub.entity {
+            return None;
+        }
+        self.vitals_comp_mut()?
+            .vitals
+            .add_temporary_armour(identifier, amount)
+    }
+
+    pub(super) fn ecs_temporary_armour_current(&self, site: Site, identifier: u64) -> Option<f64> {
+        let sub = self.subject_comp()?;
+        if site.entity != sub.entity {
+            return None;
+        }
+        Some(
+            self.vitals_comp()?
+                .vitals
+                .named_pool_current(PoolKind::Armour, identifier),
+        )
+    }
+
+    pub(super) fn ecs_drain_health_pool(
+        &mut self,
+        site: Site,
+        pool: u32,
+        amount: f64,
+    ) -> Option<f64> {
+        let sub = self.subject_comp()?;
+        if site.entity != sub.entity {
+            return None;
+        }
+        self.vitals_comp_mut()?.vitals.drain_pool(pool, amount)
+    }
+
     pub(super) fn ecs_health_pool_current(&self, site: Site, pool: u32) -> Option<f64> {
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
@@ -566,10 +622,12 @@ impl RoomScriptWorld<'_> {
         targets: &[u32],
         effect: u64,
         param: Option<f64>,
+        parameters: &crate::script_wire::Variables,
         elapsed_ms: u64,
     ) -> bool {
         if self.owner_input().is_some() {
-            return self.owner_set_target_aura(site, targets, effect, param, elapsed_ms);
+            return self
+                .owner_set_target_aura(site, targets, effect, param, parameters, elapsed_ms);
         }
         let Some(sub) = self.subject_comp() else {
             return false;

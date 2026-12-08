@@ -141,9 +141,29 @@ impl RoomSimulation {
                         .clear(token);
                 }
             }
-            ScriptEffect::Health(effect) => {
+            ScriptEffect::Health(effect, tags) => {
                 let is_heal = matches!(effect, HealthEffect::Heal(_));
-                if let Some(outcome) = self.apply_health(request.wire, effect, death, now, None)? {
+                let impact = match effect {
+                    HealthEffect::Damage(damage) | HealthEffect::Heal(damage)
+                        if !tags.as_slice().is_empty() =>
+                    {
+                        Some(crate::game_hitscan::Impact {
+                            boost_sources: Default::default(),
+                            tags,
+                            entity: request.wire,
+                            distance: 0.0,
+                            damage,
+                            critical: false,
+                            loadout: None,
+                            impulse: None,
+                            geometry: None,
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(outcome) =
+                    self.apply_health(request.wire, effect, death, now, impact.as_ref())?
+                {
                     if is_heal && outcome.delta > 0.0 {
                         self.deliver_applied_heal(source.wire, request.wire, outcome.delta);
                     }
@@ -373,9 +393,19 @@ impl RoomSimulation {
                     let _ = self.hack_health_pack(position, team, tick);
                 }
             }
-            ScriptEffect::AttachAuraStatus { site, effect } => {
-                let immediate =
-                    self.attach_aura_status_script(source.wire, site, request.wire, effect);
+            ScriptEffect::AttachAuraStatus {
+                site,
+                effect,
+                parameters,
+            } => {
+                let immediate = self.attach_aura_status_with_parameters(
+                    source.wire,
+                    site,
+                    request.wire,
+                    effect,
+                    source.wire,
+                    &parameters,
+                );
                 for follow_up in immediate {
                     self.settle_script_request(follow_up, source, tick, now)?;
                 }
