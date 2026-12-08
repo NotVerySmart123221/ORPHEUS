@@ -786,10 +786,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             "STU_E3CEF6B9" if registration.shape(is_literal_frame_wait(node)) => {
                 StateKind::WaitFrames { target: 0 }
             }
-            "STU_38EE1100" if persistent_message(node).is_some() => {
-                let topic = persistent_message(node).expect("checked persistent message");
-                StateKind::PersistentSend(topic)
-            }
             "STU_38EE1100"
                 if node.game_message_id().is_some_and(|topic| {
                     self.graphs.is_projected_message_topic(topic)
@@ -825,7 +821,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             {
                 StateKind::PersistentMessageSend
             }
-            "STU_38EE1100" => StateKind::SendMessage,
+            "STU_38EE1100" => {
+                persistent_message(node).map_or(StateKind::SendMessage, StateKind::PersistentSend)
+            }
             // The hook line's presentation attachment state (remote mirror;
             // the effect/hardpoint operands ride the ring): same no-server-
             // presentation behaviour as a plain cosmetic entity state, and
@@ -953,7 +951,8 @@ fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
         "STU_FBFF5DE7" => StateKind::KinematicsControl { mode: 3 },
         "STU_4773DA56" => StateKind::KinematicsControl { mode: 4 },
         "STU_C168636D" => StateKind::KinematicsControl { mode: 5 },
-        "STU_54A1A6B6" => StateKind::KinematicsControl { mode: 6 },
+        // native 104319 910050/803BD0 updates a model pose record without a physical impulse.
+        "STU_54A1A6B6" => StateKind::Plain,
         "STU_EF4C12FB" => StateKind::KinematicsControl { mode: 7 },
         "STU_1E356736" if crate::script_init::shapes::is_zero_motion_curve(node) => {
             // its impulse comes from the preceding authored velocity action.
