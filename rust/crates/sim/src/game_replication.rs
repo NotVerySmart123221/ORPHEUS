@@ -583,6 +583,7 @@ mod delivery;
 mod observed_projectiles;
 mod scripted_projectiles;
 
+pub(crate) use body::stage_scripted_motion;
 pub use body::validate_body_baselines;
 use body::{BioticView, BodyScript, InputQueue};
 use delivery::{BotLifetime, Delivery, Lifetime};

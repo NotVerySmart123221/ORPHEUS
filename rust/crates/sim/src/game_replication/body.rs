@@ -8,7 +8,7 @@ pub(super) struct StepBuffers<'a> {
     pub(super) hitscan: &'a mut Vec<(PosedHitscan, crate::game_hitscan::HitTargetPolicy)>,
 }
 
-pub(super) fn stage_scripted_motion(runtime: &mut dyn OwnerBodyRuntime, mover: &mut Mover) {
+pub(crate) fn stage_scripted_motion(runtime: &mut dyn OwnerBodyRuntime, mover: &mut Mover) {
     if mover.is_stunned() {
         // Consume VM motion produced while controls are blocked.
         runtime.take_scripted_motion();
