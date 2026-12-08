@@ -524,6 +524,7 @@ pub struct WorldDelivery {
     assembly_choice: Option<u64>,
     assembly_confirmed: bool,
     refresh_selection: bool,
+    deferred_hero_pick: Option<(Duration, Message)>,
     team_updates: HashMap<u32, (u64, bool)>,
     pub body: Option<Body>,
     bound: Option<BodyId>,

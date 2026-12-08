@@ -150,6 +150,7 @@ impl WorldDelivery {
             assembly_choice: None,
             assembly_confirmed: false,
             refresh_selection: false,
+            deferred_hero_pick: None,
             team_updates: HashMap::new(),
             body: None,
             bound: None,
@@ -199,6 +200,7 @@ impl WorldDelivery {
         self.assembly_choice = None;
         self.assembly_confirmed = false;
         self.refresh_selection = false;
+        self.deferred_hero_pick = None;
         self.team_updates.clear();
         self.presentation_due = false;
         self.custom_mode_view = None;
@@ -314,6 +316,7 @@ impl WorldDelivery {
         self.assembly_choice = None;
         self.assembly_confirmed = false;
         self.refresh_selection = true;
+        self.deferred_hero_pick = None;
         self.input.work.clear();
         self.cancel_body_script(Some(simulation));
         if let Some(body) = self.body.take() {

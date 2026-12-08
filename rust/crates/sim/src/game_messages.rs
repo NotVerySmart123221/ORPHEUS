@@ -69,7 +69,7 @@ impl From<CodecError> for ChannelError {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub id: u32,
     pub fields: Fields,

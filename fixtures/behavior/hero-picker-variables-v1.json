@@ -10,7 +10,9 @@
   "hero": "0x02E000000000006E",
   "cases": [
     {"open": false, "assembling": true, "update_assembling": true, "bits": 224, "hex": "aa70c0af018c7520830b70936102d0b21e002004a05d854000000000"},
+    {"open": false, "assembling": false, "update_assembling": true, "bits": 224, "hex": "aa70c0af018c7520830b70936102d0b21e002004805d854000000000"},
     {"open": true, "assembling": false, "update_assembling": true, "bits": 224, "hex": "aa70c0af018c7520830b70936102d4b21e042004805d854000000000"},
+    {"open": true, "assembling": false, "update_assembling": false, "bits": 210, "hex": "aa7040ac018c7520830b70936102d4b21e04007615020100000000"},
     {"open": true, "assembling": true, "update_assembling": false, "bits": 210, "hex": "aa7040ac018c7520830b70936102d4b21e04007615020100000000"}
   ]
 }

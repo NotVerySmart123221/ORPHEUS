@@ -245,6 +245,39 @@ impl WorldDelivery {
             && !self.team_updates.contains_key(&self.owner)
     }
 
+    pub(in crate::game_replication) fn defer_hero_pick(
+        &mut self,
+        heroes: &crate::game_heroes::HeroCatalog,
+        received: Duration,
+        message: Message,
+    ) {
+        if !self.world_started() || self.viewer_team == crate::room_primitives::SPECTATOR_TEAM {
+            return;
+        }
+        let Some(request) =
+            ClientGameMessage::read(&message).filter(|msg| msg.entity == self.owner)
+        else {
+            return;
+        };
+        match request.hero_select(heroes) {
+            Some(HeroSelectRequest::Pick(Some(_))) => {
+                self.deferred_hero_pick = Some((received, message));
+            }
+            Some(HeroSelectRequest::ReopenAssembly) => self.deferred_hero_pick = None,
+            _ => {}
+        }
+    }
+
+    pub(in crate::game_replication) fn queue_deferred_hero_pick(&mut self, tick: u32) {
+        if let Some((received, message)) = self.deferred_hero_pick.take() {
+            self.input.push(InputWork::Message {
+                message,
+                tick,
+                received,
+            });
+        }
+    }
+
     pub(in crate::game_replication) fn game_message(
         &mut self,
         scene: &mut PreparedScene,
@@ -254,8 +287,11 @@ impl WorldDelivery {
         quanta: u32,
         message: &Message,
     ) -> io::Result<()> {
-        if !self.can_handle_game_message() || viewer.team == crate::room_primitives::SPECTATOR_TEAM
-        {
+        if !self.can_handle_game_message() {
+            self.defer_hero_pick(scene.heroes(), now, message.clone());
+            return Ok(());
+        }
+        if viewer.team == crate::room_primitives::SPECTATOR_TEAM {
             return Ok(());
         }
         let Some(message) = ClientGameMessage::read(message) else {
@@ -459,6 +495,7 @@ impl WorldDelivery {
             return;
         }
         if self.can_handle_game_message() {
+            self.queue_deferred_hero_pick(tick);
             self.input.push(InputWork::Message {
                 message,
                 tick,
