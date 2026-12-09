@@ -19,6 +19,7 @@ members = [
     "rust/crates/stu",
     "rust/crates/wire",
     "rust/crates/workshop",
+    "rust/crates/macro",
 ]
 default-members = [
     ".",
@@ -183,6 +184,7 @@ orpheus-sim = { path = "rust/crates/sim" }
 orpheus-statescript = { path = "rust/crates/statescript" }
 orpheus-wire = { path = "rust/crates/wire" }
 orpheus-workshop = { path = "rust/crates/workshop" }
+orpheus-macro = { path = "rust/crates/macro" }
 prost = "0.14"
 prost-reflect = "0.16"
 serde = { version = "1", features = ["derive"] }
@@ -191,6 +193,8 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+inventory = "0.3.25"
+log = "0.4.35"
 
 [profile.dev]
 debug = false

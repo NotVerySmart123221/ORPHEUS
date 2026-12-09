@@ -18,10 +18,9 @@ use std::{
 mod custom_rooms;
 mod launcher;
 mod router;
+pub mod handler;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
-use launcher::MatchLaunchSpec;
-use router::{LobbyRoute, route_lobby_message};
 
 use crate::{
     accounts::{Account, Accounts, load_or_create_profile},
@@ -37,13 +36,10 @@ use crate::{
     lobby_arcade::Arcade,
     lobby_celebrations::Celebrations,
     lobby_chat::{self, ChatRequest},
-    lobby_gallery::EquipRequest,
     lobby_login::SIGNED_IN_ELSEWHERE,
-    lobby_lootbox::{LootBoxEngine, OpenBoxRequest, PurchaseRequest},
+    lobby_lootbox::LootBoxEngine,
     lobby_menu::{MenuHero, extra_preload_themes},
-    lobby_mode_rules::{CareerProfileRequest, owl_live_reply, player_names_reply},
-    lobby_player_messages::{self as player, SettingsRequest},
-    lobby_practice,
+    lobby_player_messages::{self as player},
     lobby_presence::{PRO_ACCOUNT_BITS, Presence},
     lobby_ranked::{LeaderboardPlaces, Ranked},
     lobby_session::{LobbySession, LoginContent, LoginRequest, PreparedLogin, SoloLoginParty},
@@ -60,6 +56,7 @@ use crate::{
 
 #[cfg(feature = "inspector")]
 use crate::debug_http::DebugHttp;
+use crate::server::router::{dump_lobby_message, Opcode};
 
 const MAX_LOBBY_PEERS: usize = 32;
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
@@ -481,6 +478,12 @@ impl Server {
         } else {
             None
         };
+        let mut  router:HashMap<Opcode,Vec<HandlerFn>> = HashMap::new();
+        for entry in inventory::iter::<RouteEntry> {
+                router.entry(entry.opcode).or_default().push(entry.handler);
+        }
+        #[cfg(debug_assertions)]
+        println!("router size: {}", router.len() );
         let shared = Arc::new(Lobby {
             signing_key,
             schemas,
@@ -503,6 +506,7 @@ impl Server {
             game: Arc::clone(&game),
             #[cfg(feature = "lua-mods")]
             mod_host: mod_host.clone(),
+            router,
         });
         let (stop_lobby, shutdown) = mpsc::channel();
         let lobby = thread::Builder::new()
@@ -677,6 +681,23 @@ fn local_account(
     accounts.get(&load_or_create_profile(template)?.player_name)
 }
 
+//cause there is not a context for the entire project.
+//so, i let this struct house the lobby, lease, and so on.
+pub  struct LobbyCtx<'ctx,'session> {
+    lobby: &'ctx Lobby,
+    lease: &'ctx mut LoginLease<'session>,
+    session: &'ctx mut LobbySession<'session>,
+    login: &'ctx PreparedLogin,
+    wall_time: u64,
+    browser_init: &'ctx mut bool,
+}
+pub type HandlerFn = fn(&mut LobbyCtx<'_, '_>,&LobbyMessage) -> Result<(), io::Error>;
+pub struct RouteEntry {
+    pub opcode: Opcode,
+    pub handler: HandlerFn,
+}
+inventory::collect!(RouteEntry);
+
 struct Lobby {
     signing_key: [u8; 64],
     schemas: Schemas,
@@ -699,6 +720,7 @@ struct Lobby {
     game: Arc<GameService>,
     #[cfg(feature = "lua-mods")]
     mod_host: Option<Arc<Mutex<crate::mod_script::ModHost>>>,
+    router: HashMap<Opcode, Vec<HandlerFn>>,
 }
 
 struct ActiveLobbyPeer {
@@ -1087,171 +1109,46 @@ impl Lobby {
             lease.poll_custom_room(transport, now)?;
             Ok(lease.current())
         })? {
-            let Some(route) = route_lobby_message(request.0, request.1) else {
-                continue;
-            };
-            match route {
-                LobbyRoute::Chat => {
-                    self.chat_request(&lease, &request, &mut session)?;
-                }
-                LobbyRoute::Settings => {
-                    if let Some(settings) = SettingsRequest::read(&request) {
-                        if let Err(error) = settings.apply(&login.account) {
-                            eprintln!("[lobby] ignoring invalid settings update: {error}");
-                        }
-                    }
-                }
-                LobbyRoute::UxState => {
-                    if let Some(ux) = crate::lobby_player_messages::UxStateRequest::read(&request) {
-                        match ux.apply(&login.account) {
-                            Ok(reply) => {
-                                session.send(&reply)?;
-                            }
-                            Err(error) => {
-                                eprintln!("[lobby] ignoring invalid UX state update: {error}");
-                            }
-                        }
-                    }
-                }
-                LobbyRoute::SeasonSeen => {
-                    if let Some(seen) = crate::lobby_ranked::SeasonSeenRequest::read(&request) {
-                        if let Err(error) = seen.apply(&login.account) {
-                            eprintln!("[lobby] ignoring invalid season-seen update: {error}");
-                        }
-                    }
-                }
-                LobbyRoute::Equip => {
-                    if let Some(equip) = EquipRequest::read(&request) {
-                        if let Some(equipped) = equip.apply(&login, &self.collection, wall_time)? {
-                            if let (Some(seat), Some(skin)) = (&lease.seat, equipped.skin) {
-                                self.game.update_skin(&seat.handoff, equip.hero, skin)?;
-                            }
-                            for message in equipped.messages {
-                                session.send(&message)?;
-                            }
-                        }
-                    }
-                }
-                LobbyRoute::OpenLootBox => {
-                    if let Some(open_box) = OpenBoxRequest::read(&request) {
-                        for message in
-                            self.lootbox
-                                .open_box(&login, &self.collection, open_box.box_id)?
-                        {
-                            session.send(&message)?;
-                        }
-                    }
-                }
-                LobbyRoute::PurchaseUnlock => {
-                    if let Some(purchase) = PurchaseRequest::read(&request) {
-                        for message in
-                            self.lootbox
-                                .purchase(&login, &self.collection, purchase.guid)?
-                        {
-                            session.send(&message)?;
-                        }
-                    }
-                }
-                LobbyRoute::CareerProfile => {
-                    if let Some(career) = CareerProfileRequest::read(&request) {
-                        let now_secs = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map_err(io::Error::other)?
-                            .as_secs();
-                        let cards = {
-                            let profile = login.account.profile();
-                            self.arcade
-                                .state(&profile, self.ranked.season(&profile), now_secs)?
-                                .competitive_cards
-                        };
-                        for message in career.reply(
-                            &login,
-                            &self.collection,
-                            &self.ranked,
-                            &cards,
-                            now_secs,
-                        )? {
-                            session.send(&message)?;
-                        }
-                    }
-                }
-                LobbyRoute::PlayerNames => {
-                    if let Some(reply) = player_names_reply(&request, &self.accounts)? {
-                        session.send(&reply)?;
-                    }
-                }
-                LobbyRoute::OwlLive => {
-                    if let Some(reply) = owl_live_reply(&request) {
-                        session.send(&reply)?;
-                    }
-                }
-                LobbyRoute::CustomRoom => {
-                    self.custom_rooms
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .request(
-                            self,
-                            &login,
-                            &session,
-                            &request,
-                            lease.seat.as_ref(),
-                            &mut browser_initialized,
-                        )?;
-                }
-                LobbyRoute::CreateOrPractice => {
-                    if self
-                        .custom_rooms
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .request(
-                            self,
-                            &login,
-                            &session,
-                            &request,
-                            lease.seat.as_ref(),
-                            &mut browser_initialized,
-                        )?
-                    {
-                        continue;
-                    }
-                    if !lobby_practice::is_request(&request) {
-                        continue;
-                    }
-                    if self.seat_is_active(&lease)? {
-                        continue;
-                    }
-                    self.leave_custom_room_before_launch(&mut lease, &mut session)?;
-                    let seat = launcher::launch_solo_match(
-                        self,
-                        &login,
-                        MatchLaunchSpec::PracticeRange,
-                        |message| session.send(message),
-                    )?;
-                    lease.set_seat(seat);
-                }
-                LobbyRoute::MatchmakeQueue => {
-                    let Some((card, key)) = lobby_practice::matchmake_queue(&request) else {
-                        continue;
+            dump_lobby_message(&request);
+            let raw_opcode: u64 = ((request.0 as u64) << 32) | (request.1 as u64);
+            let opcode = Opcode::from_value(raw_opcode).unwrap_or(Opcode::Unknown);
+
+            if let Some(handlers) = self.router.get(&opcode) {
+                {
+                    let mut ctx = LobbyCtx {
+                        lobby: self,
+                        lease: &mut lease,
+                        session: &mut session,
+                        login: &login,
+                        wall_time,
+                        browser_init: &mut browser_initialized,
                     };
-                    if self.seat_is_active(&lease)? {
-                        continue;
-                    }
-                    self.leave_custom_room_before_launch(&mut lease, &mut session)?;
-                    let seat = launcher::launch_solo_match(
-                        self,
-                        &login,
-                        MatchLaunchSpec::Queue {
-                            card,
-                            key,
-                            wall_time,
-                        },
-                        |message| session.send(message),
-                    )?;
-                    if seat.is_some() {
-                        lease.set_seat(seat);
+                    for handler in handlers {
+                        if let Err(err) = handler(&mut ctx, &request) {
+                            log::warn!("lobby handler failed for opcode {:?}: {}", opcode.name(), err);
+                        }
                     }
                 }
-                LobbyRoute::MatchmakeCancel => {}
+            } else if let Some(fallbacks) = self.router.get(&Opcode::Unknown) {
+                {
+                    let mut ctx = LobbyCtx {
+                        lobby: self,
+                        lease: &mut lease,
+                        session: &mut session,
+                        login: &login,
+                        wall_time,
+                        browser_init: &mut browser_initialized,
+                    };
+                    //Unknown message
+                    for handler in fallbacks {
+                        if let Err(err) = handler(&mut ctx, &request) {
+                            log::warn!("lobby handler failed for {} {}: {}", request.0,request.1, err);
+                        }
+                    }
+                }
+            } else {
+                //Unknown message and no fallback handler
+                continue;
             }
         }
         if !lease.current() {
