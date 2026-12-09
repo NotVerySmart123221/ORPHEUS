@@ -4,11 +4,39 @@ use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, Attribute, Data, DeriveInput, Expr, Lit, LitStr, Type};
 
-
+/// Registers a handler function for one or more `Opcode` variants in the message loop.
+///
+/// Accepts one or more `Opcode` variant identifiers (for example, `#[recv(ReqA)]` or
+/// `#[recv(ReqA, ReqB)]`) and automatically submits `crate::server::RouteEntry` items
+/// via `inventory::submit!` so handlers are collected into the message/routing loop
+/// without manual registration.
+///
+/// # Scope & Caveats
+/// - **Current crate only (recommended):** Because route entries are collected via `inventory`,
+///   use `#[recv(...)]` within the current crate; using it across crates or across static/dynamic
+///   library boundaries may result in entries not being collected.
+/// - Expects `Opcode`, `crate::server::RouteEntry`, and `::inventory` to be available and
+///   visible at the expansion site.
 #[proc_macro_attribute]
 pub fn recv(attr: TokenStream, item: TokenStream) -> TokenStream {
     opcode_recv::expand_recv(attr, item)
 }
+
+/// Derives helper constants and conversion/lookup methods for an opcode `enum`.
+///
+/// # Requirements
+/// - Must be applied to an `enum` whose variants are unit variants (no fields).
+/// - Every variant must specify an explicit discriminant (integer literal or const expression).
+/// - Defaults to `u32` as the underlying integer representation unless specified via
+///   `#[repr(...)]` or `#[Opcode(repr = ...)]`.
+///
+/// # Generated Items
+/// - `Self::ALL`: Ordered `&'static [Self]` slice of all variants.
+/// - `Self::iter()`: Returns an iterator over `Self::ALL`.
+/// - `Self::get_name(value)`: Looks up the variant name (`Option<&'static str>`) by raw value.
+/// - `Self::from_value(value)`: Converts a raw value into `Option<Self>`.
+/// - `variant.name()`: Returns the variant's string name (`&'static str`).
+/// - `variant.value()`: Returns the variant's underlying integer value.
 #[proc_macro_derive(OpcodeEnum, attributes(Opcode))]
 pub fn derive_opcode_enum(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
