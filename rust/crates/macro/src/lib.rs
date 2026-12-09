@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod opcode_recv;
 
 use proc_macro::TokenStream;

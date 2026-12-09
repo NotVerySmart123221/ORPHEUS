@@ -141,9 +141,11 @@ path = "rust/tests/server_bind_host.rs"
 [[test]]
 name = "code_quality_gates"
 path = "rust/tests/code_quality_gates.rs"
+
 [[test]]
-name = "Opcode enum macro"
+name = "opcode_enum_macro"
 path = "rust/tests/derive_opcaode.rs"
+
 [[bench]]
 name = "script_actions"
 path = "rust/benches/script_actions.rs"

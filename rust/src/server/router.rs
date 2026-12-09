@@ -10,6 +10,7 @@ use orpheus_wire::jam_codec::{Fields, Value};
 
 #[derive(OpcodeEnum)]
 #[repr(u32)]
+#[allow(dead_code)]
 pub enum Crcode {
     ChatOut = 0x28a2_a1cd,
     SocialOut = 0x75d3_2ae2,
@@ -30,6 +31,7 @@ pub enum Crcode {
 }
 #[repr(u64)]
 #[derive(OpcodeEnum, Eq, Hash, PartialEq, Copy, Clone)]
+#[allow(dead_code)]
 pub enum Opcode {
     Unknown = 0,
     ReqChatPost = make_opcode(Crcode::ChatOut, 21700),
@@ -103,11 +105,6 @@ impl DumpOptions {
     pub const DEFAULT: Self = Self {
         max_lines: Some(MAX_DUMP_LINES),
         max_blob_bytes: Some(MAX_DUMP_BLOB_BYTES),
-    };
-
-    pub const FULL: Self = Self {
-        max_lines: None,
-        max_blob_bytes: None,
     };
 }
 
@@ -204,14 +201,6 @@ fn dump_fields_into(fields: &Fields, indent: usize, out: &mut DumpOutput) -> boo
         }
     }
     true
-}
-
-pub fn dump_value(val: &Value, indent: usize) {
-    let mut out = DumpOutput::new(DumpOptions::FULL);
-    dump_value_into(val, indent, "", &mut out);
-    for line in out.lines {
-        println!("{line}");
-    }
 }
 
 static DUMP_SEQ: AtomicU64 = AtomicU64::new(1);
