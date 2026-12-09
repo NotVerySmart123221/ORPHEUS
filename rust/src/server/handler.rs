@@ -85,10 +85,7 @@ fn handle_open_lootbox(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(
 }
 
 #[recv(ReqPurchase)]
-fn handle_purchase_unlock(
-    ctx: &mut LobbyCtx<'_, '_>,
-    m: &LobbyMessage,
-) -> Result<(), io::Error> {
+fn handle_purchase_unlock(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if let Some(purchase) = PurchaseRequest::read(m) {
         for message in
             ctx.lobby
@@ -102,10 +99,7 @@ fn handle_purchase_unlock(
 }
 
 #[recv(ReqCareerProfile)]
-fn handle_career_profile(
-    ctx: &mut LobbyCtx<'_, '_>,
-    m: &LobbyMessage,
-) -> Result<(), io::Error> {
+fn handle_career_profile(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if let Some(career) = CareerProfileRequest::read(m) {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -226,10 +220,7 @@ fn handle_create_or_practice(
 }
 
 #[recv(ReqArcade, ReqRoleQueueJoin, ReqRoleQueueJoinPass)]
-fn handle_matchmake_queue(
-    ctx: &mut LobbyCtx<'_, '_>,
-    m: &LobbyMessage,
-) -> Result<(), io::Error> {
+fn handle_matchmake_queue(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     let Some((card, key)) = lobby_practice::matchmake_queue(m) else {
         return Ok(());
     };
