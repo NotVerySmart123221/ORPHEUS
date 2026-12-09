@@ -3,10 +3,10 @@
 //! Replaces the legacy serial `if` waterfall in `server.rs` with an O(1)/static-table
 //! typed route enum so every lobby protocol entry point is declared in one place.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use orpheus_lobby::lobby_transport::LobbyMessage;
 use orpheus_macro::OpcodeEnum;
 use orpheus_wire::jam_codec::{Fields, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(OpcodeEnum)]
 #[repr(u32)]
@@ -141,7 +141,11 @@ fn format_blob(bytes: &[u8], max_bytes: Option<usize>) -> String {
     match max_bytes {
         Some(0) if !bytes.is_empty() => format!("Blob [{}B]: ...", bytes.len()),
         Some(limit) if bytes.len() > limit => {
-            format!("Blob [{}B]: {} ...", bytes.len(), hex_bytes(&bytes[..limit]))
+            format!(
+                "Blob [{}B]: {} ...",
+                bytes.len(),
+                hex_bytes(&bytes[..limit])
+            )
         }
         _ => format!("Blob [{}B]: {}", bytes.len(), hex_bytes(bytes)),
     }
@@ -222,10 +226,7 @@ pub fn dump_lobby_message_with((crc, id, fields): &LobbyMessage, options: DumpOp
         let rawopcode = ((*crc as u64) << 32) | (*id as u64);
         if let Some(opc) = Opcode::from_value(rawopcode) {
             let name = Opcode::get_name(opc.value()).unwrap_or("Unknown");
-            println!(
-                "=== [#{seq}] | {name:^25} | Fields={} ===",
-                fields.len()
-            );
+            println!("=== [#{seq}] | {name:^25} | Fields={} ===", fields.len());
         } else {
             match Crcode::get_name(*crc) {
                 Some(name) => println!(

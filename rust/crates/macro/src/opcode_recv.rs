@@ -1,8 +1,8 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, Ident, ItemFn, Token};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
+use syn::{Ident, ItemFn, Token, parse_macro_input};
 
 pub(crate) fn expand_recv(attr: TokenStream, item: TokenStream) -> TokenStream {
     let parser = Punctuated::<Ident, Token![,]>::parse_terminated;
@@ -13,8 +13,8 @@ pub(crate) fn expand_recv(attr: TokenStream, item: TokenStream) -> TokenStream {
                 proc_macro2::Span::call_site(),
                 "#[recv(...)] requires at least one opcode variant",
             )
-                .to_compile_error()
-                .into();
+            .to_compile_error()
+            .into();
         }
         Err(err) => return err.to_compile_error().into(),
     };
@@ -38,5 +38,5 @@ pub(crate) fn expand_recv(attr: TokenStream, item: TokenStream) -> TokenStream {
 
         #(#submits)*
     }
-        .into()
+    .into()
 }

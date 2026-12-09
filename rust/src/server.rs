@@ -16,9 +16,9 @@ use std::{
 };
 
 mod custom_rooms;
+pub mod handler;
 mod launcher;
 mod router;
-pub mod handler;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
 
@@ -56,7 +56,7 @@ use crate::{
 
 #[cfg(feature = "inspector")]
 use crate::debug_http::DebugHttp;
-use crate::server::router::{dump_lobby_message, Opcode};
+use crate::server::router::{Opcode, dump_lobby_message};
 
 const MAX_LOBBY_PEERS: usize = 32;
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
@@ -478,12 +478,12 @@ impl Server {
         } else {
             None
         };
-        let mut  router:HashMap<Opcode,Vec<HandlerFn>> = HashMap::new();
+        let mut router: HashMap<Opcode, Vec<HandlerFn>> = HashMap::new();
         for entry in inventory::iter::<RouteEntry> {
-                router.entry(entry.opcode).or_default().push(entry.handler);
+            router.entry(entry.opcode).or_default().push(entry.handler);
         }
         #[cfg(debug_assertions)]
-        println!("router size: {}", router.len() );
+        println!("router size: {}", router.len());
         let shared = Arc::new(Lobby {
             signing_key,
             schemas,
@@ -683,7 +683,7 @@ fn local_account(
 
 //cause there is not a context for the entire project.
 //so, i let this struct house the lobby, lease, and so on.
-pub  struct LobbyCtx<'ctx,'session> {
+pub struct LobbyCtx<'ctx, 'session> {
     lobby: &'ctx Lobby,
     lease: &'ctx mut LoginLease<'session>,
     session: &'ctx mut LobbySession<'session>,
@@ -691,7 +691,7 @@ pub  struct LobbyCtx<'ctx,'session> {
     wall_time: u64,
     browser_init: &'ctx mut bool,
 }
-pub type HandlerFn = fn(&mut LobbyCtx<'_, '_>,&LobbyMessage) -> Result<(), io::Error>;
+pub type HandlerFn = fn(&mut LobbyCtx<'_, '_>, &LobbyMessage) -> Result<(), io::Error>;
 pub struct RouteEntry {
     pub opcode: Opcode,
     pub handler: HandlerFn,
@@ -1125,7 +1125,11 @@ impl Lobby {
                     };
                     for handler in handlers {
                         if let Err(err) = handler(&mut ctx, &request) {
-                            log::warn!("lobby handler failed for opcode {:?}: {}", opcode.name(), err);
+                            log::warn!(
+                                "lobby handler failed for opcode {:?}: {}",
+                                opcode.name(),
+                                err
+                            );
                         }
                     }
                 }
@@ -1142,7 +1146,12 @@ impl Lobby {
                     //Unknown message
                     for handler in fallbacks {
                         if let Err(err) = handler(&mut ctx, &request) {
-                            log::warn!("lobby handler failed for {} {}: {}", request.0,request.1, err);
+                            log::warn!(
+                                "lobby handler failed for {} {}: {}",
+                                request.0,
+                                request.1,
+                                err
+                            );
                         }
                     }
                 }

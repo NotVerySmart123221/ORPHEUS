@@ -3,7 +3,7 @@ mod opcode_recv;
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{parse_macro_input, Attribute, Data, DeriveInput, Expr, Lit, LitStr, Type};
+use syn::{Attribute, Data, DeriveInput, Expr, Lit, LitStr, Type, parse_macro_input};
 
 /// Registers a handler function for one or more `Opcode` variants in the message loop.
 ///
@@ -73,8 +73,8 @@ pub fn derive_opcode_enum(input: TokenStream) -> TokenStream {
                 variant,
                 "OpcodeEnum 要求每个变体都必须有显式的常量值（如 = 0x1234）",
             )
-                .to_compile_error()
-                .into();
+            .to_compile_error()
+            .into();
         };
 
         // 如果是字面量，仅允许整数字面量；常量表达式（如 make_opcode(...)）放行交由编译器做常量求值
@@ -86,7 +86,11 @@ pub fn derive_opcode_enum(input: TokenStream) -> TokenStream {
             }
         }
 
-        let const_ident = format_ident!("__OPCODE_VAL_{}_{}", variant.ident.to_string().to_uppercase(), idx);
+        let const_ident = format_ident!(
+            "__OPCODE_VAL_{}_{}",
+            variant.ident.to_string().to_uppercase(),
+            idx
+        );
 
         entries.push(Entry {
             ident: variant.ident.clone(),
@@ -194,8 +198,17 @@ fn parse_repr_type(attrs: &[Attribute]) -> Option<proc_macro2::TokenStream> {
                     let s = ident.to_string();
                     if matches!(
                         s.as_str(),
-                        "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-                            | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                        "u8" | "u16"
+                            | "u32"
+                            | "u64"
+                            | "u128"
+                            | "usize"
+                            | "i8"
+                            | "i16"
+                            | "i32"
+                            | "i64"
+                            | "i128"
+                            | "isize"
                     ) {
                         found = Some(syn::parse_str::<Type>(&s).expect("valid integer repr"));
                     }
