@@ -2,6 +2,7 @@ use orpheus_macro::OpcodeEnum;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, OpcodeEnum)]
 #[Opcode(repr = "u32")]
+#[repr(u32)]
 enum Crc {
     SocialOut = 0x75d3_2ae2,
     RankedOut = 0x17cc_bfb2,
