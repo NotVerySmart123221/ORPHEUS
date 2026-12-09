@@ -11,7 +11,7 @@ use orpheus_macro::recv;
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 #[recv(ReqChatPost, ReqChatGetMember)]
-fn handle_chat(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
+fn handle_chat(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     let _handled = ctx.lobby.chat_request(ctx.lease, m, ctx.session)?;
     Ok(())
 }
@@ -21,8 +21,8 @@ fn handle_chat(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::
     ReqSettingsBlock10D,
     ReqSettingsBlock120
 )]
-fn handle_settings(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
-    if let Some(settings) = SettingsRequest::read(&m) {
+fn handle_settings(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
+    if let Some(settings) = SettingsRequest::read(m) {
         if let Err(error) = settings.apply(&ctx.login.account) {
             eprintln!("[lobby] ignoring invalid settings update: {error}");
         }
@@ -30,8 +30,8 @@ fn handle_settings(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), s
     Ok(())
 }
 #[recv(ReqUxState)]
-fn handle_ux_state(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
-    if let Some(ux) = crate::lobby_player_messages::UxStateRequest::read(&m) {
+fn handle_ux_state(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
+    if let Some(ux) = crate::lobby_player_messages::UxStateRequest::read(m) {
         match ux.apply(&ctx.login.account) {
             Ok(reply) => {
                 ctx.session.send(&reply)?;
@@ -44,8 +44,8 @@ fn handle_ux_state(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), s
     Ok(())
 }
 #[recv(ReqSeasonSeen)]
-fn handle_season_seen(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
-    if let Some(seen) = crate::lobby_ranked::SeasonSeenRequest::read(&m) {
+fn handle_season_seen(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
+    if let Some(seen) = crate::lobby_ranked::SeasonSeenRequest::read(m) {
         if let Err(error) = seen.apply(&ctx.login.account) {
             eprintln!("[lobby] ignoring invalid season-seen update: {error}");
         }
@@ -54,9 +54,9 @@ fn handle_season_seen(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<()
 }
 
 #[recv(ReqEquip)]
-fn handle_equip(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
-    if let Some(equip) = EquipRequest::read(&m) {
-        if let Some(equipped) = equip.apply(&ctx.login, &ctx.lobby.collection, ctx.wall_time)? {
+fn handle_equip(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
+    if let Some(equip) = EquipRequest::read(m) {
+        if let Some(equipped) = equip.apply(ctx.login, &ctx.lobby.collection, ctx.wall_time)? {
             if let (Some(seat), Some(skin)) = (&ctx.lease.seat, equipped.skin) {
                 ctx.lobby
                     .game
@@ -71,12 +71,12 @@ fn handle_equip(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std:
 }
 
 #[recv(ReqOpenBox)]
-fn handle_open_lootbox(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
-    if let Some(open_box) = OpenBoxRequest::read(&m) {
+fn handle_open_lootbox(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
+    if let Some(open_box) = OpenBoxRequest::read(m) {
         for message in
             ctx.lobby
                 .lootbox
-                .open_box(&ctx.login, &ctx.lobby.collection, open_box.box_id)?
+                .open_box(ctx.login, &ctx.lobby.collection, open_box.box_id)?
         {
             ctx.session.send(&message)?;
         }
@@ -88,12 +88,12 @@ fn handle_open_lootbox(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(
 fn handle_purchase_unlock(
     ctx: &mut LobbyCtx<'_, '_>,
     m: &LobbyMessage,
-) -> Result<(), std::io::Error> {
+) -> Result<(), io::Error> {
     if let Some(purchase) = PurchaseRequest::read(m) {
         for message in
             ctx.lobby
                 .lootbox
-                .purchase(&ctx.login, &ctx.lobby.collection, purchase.guid)?
+                .purchase(ctx.login, &ctx.lobby.collection, purchase.guid)?
         {
             ctx.session.send(&message)?;
         }
@@ -105,7 +105,7 @@ fn handle_purchase_unlock(
 fn handle_career_profile(
     ctx: &mut LobbyCtx<'_, '_>,
     m: &LobbyMessage,
-) -> Result<(), std::io::Error> {
+) -> Result<(), io::Error> {
     if let Some(career) = CareerProfileRequest::read(m) {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -119,7 +119,7 @@ fn handle_career_profile(
                 .competitive_cards
         };
         for message in career.reply(
-            &ctx.login,
+            ctx.login,
             &ctx.lobby.collection,
             &ctx.lobby.ranked,
             &cards,
@@ -132,7 +132,7 @@ fn handle_career_profile(
 }
 
 #[recv(ReqNameQuery)]
-fn handle_player_names(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
+fn handle_player_names(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if let Some(reply) = player_names_reply(m, &ctx.lobby.accounts)? {
         ctx.session.send(&reply)?;
     }
@@ -140,7 +140,7 @@ fn handle_player_names(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(
 }
 
 #[recv(ReqOwlLive)]
-fn handle_owl_live(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
+fn handle_owl_live(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if let Some(reply) = owl_live_reply(m) {
         ctx.session.send(&reply)?;
     }
@@ -151,7 +151,7 @@ fn handle_owl_live(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), s
 fn handle_matchmake_cancel(
     _ctx: &mut LobbyCtx<'_, '_>,
     _m: &LobbyMessage,
-) -> Result<(), std::io::Error> {
+) -> Result<(), io::Error> {
     Ok(())
 }
 #[recv(
@@ -170,7 +170,7 @@ fn handle_matchmake_cancel(
     ReqCustomGameLastSettingsPart
 )]
 #[recv(ReqCustomGameMovePlayer, ReqCustomGameRoomAction, ReqCustomGameRename)]
-fn handle_custom_game(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), std::io::Error> {
+fn handle_custom_game(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     ctx.lobby
         .custom_rooms
         .lock()
@@ -190,7 +190,7 @@ fn handle_custom_game(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<()
 fn handle_create_or_practice(
     ctx: &mut LobbyCtx<'_, '_>,
     m: &LobbyMessage,
-) -> Result<(), std::io::Error> {
+) -> Result<(), io::Error> {
     if ctx
         .lobby
         .custom_rooms
@@ -229,7 +229,7 @@ fn handle_create_or_practice(
 fn handle_matchmake_queue(
     ctx: &mut LobbyCtx<'_, '_>,
     m: &LobbyMessage,
-) -> Result<(), std::io::Error> {
+) -> Result<(), io::Error> {
     let Some((card, key)) = lobby_practice::matchmake_queue(m) else {
         return Ok(());
     };
