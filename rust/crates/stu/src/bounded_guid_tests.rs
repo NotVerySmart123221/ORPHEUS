@@ -61,7 +61,7 @@ fn guid_wire_matches_legacy_and_enforces_limits() {
         for (index, array) in [(0, false), (1, true)] {
             let mut result = None;
             tables
-                .visit_instance(index, &mut budget, |hash, cursor, budget| {
+                .visit_instance(index, &mut budget, |hash, _size, cursor, budget| {
                     result = Some(tables.stored_value(
                         cursor,
                         hash,

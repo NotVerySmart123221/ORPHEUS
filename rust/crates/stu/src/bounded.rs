@@ -4,9 +4,9 @@ use std::mem::size_of;
 use std::ops::Range;
 
 use crate::{
-    Value,
+    Object, Value,
     read::{crc64, decode_guid},
-    types::{FieldType, Kind},
+    types::{FieldType, Kind, Types},
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -135,6 +135,89 @@ pub(crate) fn charge_value(value: &Value, budget: &mut Budget) -> Result<(), Bou
                     Ok(())
                 }
             }
+        })
+    }
+    visit(value, budget, 0)
+}
+
+/// A deep clone of an already decoded value with every container charged
+/// and reserved before it is copied. Unlike `charge_value`, a rejected clone
+/// never allocates.
+pub(crate) fn clone_bounded(value: &Value, budget: &mut Budget) -> Result<Value, BoundError> {
+    fn visit(value: &Value, budget: &mut Budget, depth: usize) -> Result<Value, BoundError> {
+        if depth >= VALUE_MAX_DEPTH {
+            return Err(BoundError::Limit);
+        }
+        budget.nested(|budget| {
+            budget.charge(0, 1, 1)?;
+            Ok(match value {
+                Value::Null => Value::Null,
+                Value::Int(value) => Value::Int(*value),
+                Value::UInt(value) => Value::UInt(*value),
+                Value::Float(value) => Value::Float(*value),
+                Value::Guid(value) => Value::Guid(*value),
+                Value::Instance(value) => Value::Instance(*value),
+                Value::String(value) => {
+                    charge_buffer::<u8>(value.len(), budget)?;
+                    let mut out = String::new();
+                    out.try_reserve_exact(value.len())
+                        .map_err(|_| BoundError::Limit)?;
+                    out.push_str(value);
+                    Value::String(out)
+                }
+                Value::Floats(value) => {
+                    charge_buffer::<f32>(value.len(), budget)?;
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(value.len())
+                        .map_err(|_| BoundError::Limit)?;
+                    out.extend_from_slice(value);
+                    Value::Floats(out)
+                }
+                Value::Bytes(value) => {
+                    charge_buffer::<u8>(value.len(), budget)?;
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(value.len())
+                        .map_err(|_| BoundError::Limit)?;
+                    out.extend_from_slice(value);
+                    Value::Bytes(out)
+                }
+                Value::Map(value) => {
+                    charge_buffer::<(u64, Option<usize>)>(value.len(), budget)?;
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(value.len())
+                        .map_err(|_| BoundError::Limit)?;
+                    out.extend_from_slice(value);
+                    Value::Map(out)
+                }
+                Value::Array(value) => {
+                    charge_buffer::<Value>(value.len(), budget)?;
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(value.len())
+                        .map_err(|_| BoundError::Limit)?;
+                    for value in value {
+                        out.push(visit(value, budget, depth + 1)?);
+                    }
+                    Value::Array(out)
+                }
+                Value::Object(value) => {
+                    if value.stored > value.fields.len() {
+                        return Err(BoundError::Malformed);
+                    }
+                    charge_buffer::<(u32, Value)>(value.fields.len(), budget)?;
+                    let mut fields = Vec::new();
+                    fields
+                        .try_reserve_exact(value.fields.len())
+                        .map_err(|_| BoundError::Limit)?;
+                    for (hash, value) in &value.fields {
+                        fields.push((*hash, visit(value, budget, depth + 1)?));
+                    }
+                    Value::Object(Object {
+                        class: value.class,
+                        fields,
+                        stored: value.stored,
+                    })
+                }
+            })
         })
     }
     visit(value, budget, 0)
@@ -302,10 +385,10 @@ pub(crate) fn parse_v2<'a>(
 }
 
 impl<'a> V2Tables<'a> {
-    /// Reads supported stored values only; inline objects and
-    /// defaults are not implemented. This is not a complete asset decoder.
-    /// For arrays the caller must select the encoding from the resolved stored
-    /// field size and kind, as in the legacy reader. Inline is unsupported.
+    /// Reads supported stored values only; arrays of maps and the assembled
+    /// top-level reader are not implemented. This is not a complete asset
+    /// decoder. For arrays the caller must select the encoding from the
+    /// resolved stored field size and kind, as in the legacy reader.
     pub(crate) fn stored_value(
         &self,
         field: &mut Cursor<'a>,
@@ -314,7 +397,7 @@ impl<'a> V2Tables<'a> {
         array_encoding: ArrayEncoding,
         budget: &mut Budget,
     ) -> Result<Value, BoundError> {
-        if matches!(ty.kind, Kind::Inline(_)) || (ty.array && matches!(ty.kind, Kind::Map)) {
+        if ty.array && matches!(ty.kind, Kind::Map) {
             return Err(BoundError::Unsupported);
         }
         budget.charge(0, 1, 1)?;
@@ -322,7 +405,14 @@ impl<'a> V2Tables<'a> {
             return self.stored_single(field, hash, ty.kind, false, budget);
         }
         if array_encoding == ArrayEncoding::Inline {
-            return Err(BoundError::Unsupported);
+            // Legacy reads the elements of a count-prefixed array of
+            // non-inline kinds from the stateful dynamic cursor; that needs
+            // the assembled reader. Inline objects are laid out inside the
+            // field span itself and decode here.
+            if !matches!(ty.kind, Kind::Inline(_)) {
+                return Err(BoundError::Unsupported);
+            }
+            return budget.nested(|budget| self.stored_inline_array(field, hash, ty.kind, budget));
         }
         budget.nested(|budget| self.stored_array(field, hash, ty.kind, budget))
     }
@@ -373,6 +463,109 @@ impl<'a> V2Tables<'a> {
             map.push((key, value));
         }
         Ok(Value::Map(map))
+    }
+
+    /// An instance stored in place: its field bag, then the fields that bag
+    /// lists, each inside its own span, then the class defaults. Mirrors the
+    /// legacy `object()` within the field bounds; the caller's cursor bounds
+    /// the whole object, and each field is bounded by its declared size.
+    fn stored_inline_object(
+        &self,
+        cursor: &mut Cursor<'a>,
+        class: u32,
+        budget: &mut Budget,
+    ) -> Result<Value, BoundError> {
+        budget.charge(0, 1, 1)?;
+        let bag = read_i32(cursor, budget)?;
+        let mut object = Object::new(class, Vec::new());
+        if bag != -1 {
+            let bag = nonnegative(i64::from(bag))?;
+            let bag_offset = bag
+                .checked_mul(8)
+                .and_then(|offset| self.field_bags.start.checked_add(offset))
+                .ok_or(BoundError::Malformed)?;
+            span(bag_offset, 1, 8, self.field_bags.end)?;
+            budget.charge(0, 1, 1)?;
+            let (fields, count) = table(self.bytes, bag_offset, 8)?;
+            budget.charge(0, count, count)?;
+            for field in fields.step_by(8) {
+                let hash = word(self.bytes, field)? as u32;
+                let mut declared = word(self.bytes, field + 4)?;
+                if declared == 0 {
+                    declared = read_i32(cursor, budget)?;
+                }
+                let size = nonnegative(i64::from(declared))?;
+                let definition = Types::get().field(class, hash);
+                cursor.subspan(size, budget, |field, budget| {
+                    if let Some(definition) = definition {
+                        let encoding = if size == 0 || matches!(definition.ty.kind, Kind::Inline(_))
+                        {
+                            ArrayEncoding::Inline
+                        } else {
+                            ArrayEncoding::Dynamic
+                        };
+                        let value =
+                            self.stored_value(field, hash, definition.ty, encoding, budget)?;
+                        object
+                            .fields
+                            .try_reserve_exact(1)
+                            .map_err(|_| BoundError::Limit)?;
+                        object.fields.push((hash, value));
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        self.inline_defaults(class, &mut object, budget)?;
+        Ok(Value::Object(object))
+    }
+
+    /// A count-prefixed array of inline objects laid out inside the field
+    /// span. Legacy happens to return an empty array for a negative count;
+    /// a count prefix cannot be negative, so this rejects it instead.
+    fn stored_inline_array(
+        &self,
+        field: &mut Cursor<'a>,
+        hash: u32,
+        kind: Kind,
+        budget: &mut Budget,
+    ) -> Result<Value, BoundError> {
+        let count = read_i32(field, budget)?;
+        let count = nonnegative(i64::from(count))?;
+        charge_buffer::<Value>(count, budget)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| BoundError::Limit)?;
+        for _ in 0..count {
+            budget.charge(0, 1, 1)?;
+            values.push(self.stored_single(field, hash, kind, true, budget)?);
+        }
+        Ok(Value::Array(values))
+    }
+
+    /// The declared fields the asset leaves out, at their defaults, with the
+    /// clone charged and reserved before it is copied. Mirrors the legacy
+    /// `defaults()`.
+    fn inline_defaults(
+        &self,
+        class: u32,
+        object: &mut Object,
+        budget: &mut Budget,
+    ) -> Result<(), BoundError> {
+        object.stored = object.fields.len();
+        for field in Types::get().fields(class) {
+            budget.charge(0, 1, 1)?;
+            if !object.fields.iter().any(|(hash, _)| *hash == field.hash) {
+                let value = clone_bounded(&field.default, budget)?;
+                object
+                    .fields
+                    .try_reserve_exact(1)
+                    .map_err(|_| BoundError::Limit)?;
+                object.fields.push((field.hash, value));
+            }
+        }
+        Ok(())
     }
 
     fn stored_array(
@@ -552,17 +745,19 @@ impl<'a> V2Tables<'a> {
                 Value::String(value)
             }
             Kind::Map => return self.stored_map(cursor, budget),
-            Kind::Inline(_) => return Err(BoundError::Unsupported),
+            Kind::Inline(class) => return self.stored_inline_object(cursor, class, budget),
         })
     }
     /// Visits stored field spans for one known instance. The caller decides
     /// which hashes it knows and applies defaults only after this succeeds.
+    /// The resolved stored size is passed along: a resolved size of zero
+    /// selects the count-prefixed encoding in the legacy reader.
     /// This does not validate field contents or dynamic references.
     pub(crate) fn visit_instance(
         &self,
         index: usize,
         budget: &mut Budget,
-        mut visit: impl FnMut(u32, &mut Cursor<'a>, &mut Budget) -> Result<(), BoundError>,
+        mut visit: impl FnMut(u32, i32, &mut Cursor<'a>, &mut Budget) -> Result<(), BoundError>,
     ) -> Result<u32, BoundError> {
         let count = self.instances.len() / 16;
         if index >= count {
@@ -607,17 +802,14 @@ impl<'a> V2Tables<'a> {
         budget.charge(0, count, count)?;
         for field in fields.step_by(8) {
             let hash = word(self.bytes, field)? as u32;
-            let mut size = word(self.bytes, field + 4)?;
-            if size == 0 {
-                size = i32::from_le_bytes(
-                    cursor
-                        .read(4, budget)?
-                        .try_into()
-                        .map_err(|_| BoundError::Malformed)?,
-                );
+            let mut declared = word(self.bytes, field + 4)?;
+            if declared == 0 {
+                declared = read_i32(&mut cursor, budget)?;
             }
-            let size = nonnegative(i64::from(size))?;
-            cursor.subspan(size, budget, |field, budget| visit(hash, field, budget))?;
+            let size = nonnegative(i64::from(declared))?;
+            cursor.subspan(size, budget, |field, budget| {
+                visit(hash, declared, field, budget)
+            })?;
         }
         Ok(class)
     }
@@ -1064,7 +1256,7 @@ mod tests {
         let tables = parse_v2(&bytes, &mut budget).unwrap();
         let mut found = None;
         tables
-            .visit_instance(0, &mut budget, |hash, cursor, budget| {
+            .visit_instance(0, &mut budget, |hash, _size, cursor, budget| {
                 if hash == 10 {
                     found = Some(tables.stored_value(
                         cursor,
@@ -1090,7 +1282,7 @@ mod tests {
         let tables = parse_v2(&bytes, &mut budget).unwrap();
         let mut seen = Vec::new();
         assert_eq!(
-            tables.visit_instance(0, &mut budget, |hash, field, budget| {
+            tables.visit_instance(0, &mut budget, |hash, _size, field, budget| {
                 if hash == 10 {
                     seen.push(field.read(4, budget)?);
                     assert_eq!(field.read(1, budget), Err(BoundError::Malformed));
@@ -1101,7 +1293,7 @@ mod tests {
         );
         assert_eq!(seen, vec![&bytes[96..100]]);
         assert_eq!(
-            tables.visit_instance(1, &mut budget, |_, _, _| Ok(())),
+            tables.visit_instance(1, &mut budget, |_, _, _, _| Ok(())),
             Ok(456)
         );
     }
@@ -1113,7 +1305,7 @@ mod tests {
             put(&mut bytes, at, value);
             let mut budget = allowance();
             let result = parse_v2(&bytes, &mut budget)
-                .and_then(|tables| tables.visit_instance(0, &mut budget, |_, _, _| Ok(())));
+                .and_then(|tables| tables.visit_instance(0, &mut budget, |_, _, _, _| Ok(())));
             assert_eq!(result, Err(BoundError::Malformed), "at {at}, value {value}");
         }
         let mut bytes = v2_fields();
@@ -1121,11 +1313,11 @@ mod tests {
         let mut budget = allowance();
         let tables = parse_v2(&bytes, &mut budget).unwrap();
         assert_eq!(
-            tables.visit_instance(0, &mut budget, |_, _, _| panic!("empty bag")),
+            tables.visit_instance(0, &mut budget, |_, _, _, _| panic!("empty bag")),
             Ok(123)
         );
         assert_eq!(
-            tables.visit_instance(2, &mut budget, |_, _, _| Ok(())),
+            tables.visit_instance(2, &mut budget, |_, _, _, _| Ok(())),
             Err(BoundError::Malformed)
         );
     }
@@ -1143,7 +1335,7 @@ mod tests {
         for index in 0..2 {
             assert!(
                 tables
-                    .visit_instance(index, &mut exact, |_, field, budget| {
+                    .visit_instance(index, &mut exact, |_, _size, field, budget| {
                         field.read(4, budget)?;
                         Ok(())
                     })
@@ -1151,11 +1343,11 @@ mod tests {
             );
         }
         assert_eq!(
-            tables.visit_instance(0, &mut exact, |_, _, _| Ok(())),
+            tables.visit_instance(0, &mut exact, |_, _, _, _| Ok(())),
             Err(BoundError::Limit)
         );
         assert_eq!(
-            tables.visit_instance(0, &mut Budget::new(0, 100, 1, 1), |_, _, _| Ok(())),
+            tables.visit_instance(0, &mut Budget::new(0, 100, 1, 1), |_, _, _, _| Ok(())),
             Err(BoundError::Limit)
         );
     }
@@ -1415,3 +1607,7 @@ mod guid_tests;
 #[cfg(test)]
 #[path = "bounded_map_tests.rs"]
 mod map_tests;
+
+#[cfg(test)]
+#[path = "bounded_inline_tests.rs"]
+mod inline_object_tests;
