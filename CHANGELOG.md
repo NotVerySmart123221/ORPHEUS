@@ -4,6 +4,8 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Scripted projectile pull:** route owner activation, advance pull targets with delay and crowd-control immunity, and separate pull retention from queued termination. Covered by synthetic lifecycle and impact tests; authored 104319 and original-client acceptance remain open.
+
 - Record receiver extraction skips for every definition sharing a model, and preserve practice-barrier ownership when filtering overlapping spawn-room visuals. Covered by synthetic tests; original-client acceptance remains open.
 
 - **Raycast receiver extraction hardening:** receiver-model parsing matches the proven legacy `.00C` container semantics (clamped totals, walk stops on malformed chunks instead of failing the derivation), honors signed STU bone identifiers (including the high bit), and matches donor prism-cap winding for capsule/sphere shapes. All receiver STU input (`.003` definitions, `.098` policies and the `.00C` `MSTU` chunk) decodes through the new `orpheus_stu::read_bounded` API with cumulative budgets; per-model failures degrade to recorded `skipped` metadata entries rather than aborting the derivation. Verified on a live retail 104319 install: the Baptiste Amplification Matrix definition extracts with the donor control values (resource `000000000051.098`, default flags 0, the `010B` query override, four model triangles), 25 receiver definitions imported and 3 skipped as receiver-less models; original-client acceptance remains open.

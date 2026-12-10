@@ -2849,6 +2849,651 @@ fn owner_splash_uses_the_same_calibrated_shape_as_other_targets() {
     );
 }
 
+fn finish_controller_fixture(
+    termination: bool,
+    pull: bool,
+) -> (RoomSimulation, bevy_ecs::entity::Entity, u32) {
+    use crate::game_combat::projectile_controllers::{FlightPull, PROJECTILE_TERMINATED};
+    use crate::script_graph::GraphStore;
+    use serde_json::json;
+
+    let definition = 0x0400_0000_0000_072c_u64;
+    let message = if termination {
+        PROJECTILE_TERMINATED
+    } else {
+        0x0240_0000_0000_0701
+    };
+    let graph = json!({
+        "index": 30, "items": 1,
+        "nodes": [{"pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+            "class": "STUStatescriptEntryGameMessage",
+            "fields": {"m_2BBEEAB8": false, "m_ADEB6E05": false,
+                "m_gameMessage": {"m_gameMessage": format!("0x{message:016X}")}},
+            "server_only": false, "client_only": false}],
+        "states": [], "entries": [0], "remote": [], "sync_vars": [],
+        "unknown_nodes": [], "fields": {}, "containers": {},
+        "header": {"m_nodesBitCount": 4, "m_statesBitCount": 4,
+            "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4}
+    });
+    let bundle = json!({"version": 1, "bodies": {}, "graphs": [graph], "missing": [],
+        "persistent_projectiles": {(format!("0x{definition:016X}")): {
+            "components": ["STUStatescriptComponent"],
+            "graphs": [{"graph": 30, "m_75408640": 0}]
+        }}
+    });
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(
+        Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap()),
+        1,
+    );
+    let owner = BodyId {
+        entity: 0xa000_0101,
+        generation: 1,
+    };
+    let mut launch = flight_fixture(owner, 100.0);
+    let pull = pull.then_some(FlightPull {
+        activate: message,
+        radius: 4.0,
+        speed: 12.0,
+        delay: 1,
+        move_timeout: 1,
+        requested: false,
+        since: None,
+        targets: Vec::new(),
+    });
+    let wire = room
+        .spawn_scripted_projectile_actor(
+            owner.entity,
+            0,
+            definition,
+            launch.flight.position(),
+            launch.flight.velocity(),
+            0,
+            FIXTURE_CONTEXT.tick,
+            launch.token,
+            pull,
+        )
+        .unwrap();
+    assert!(room.deployable(wire).unwrap().component.is_some());
+    launch.flight.script_entity = Some(wire);
+    let entity = room.world.spawn(launch).id();
+    (room, entity, wire)
+}
+
+#[test]
+fn finish_controller_termination_returns_true_and_retains_actor() {
+    let (mut room, flight, wire) = finish_controller_fixture(true, false);
+    assert!(room.finish_projectile_controller(
+        flight,
+        [1.0, 1.0, 0.0],
+        true,
+        false,
+        FIXTURE_CONTEXT.tick
+    ));
+    assert!(room.deployable(wire).is_some());
+}
+
+#[test]
+fn finish_controller_no_termination_receiver_does_not_queue() {
+    use crate::game_combat::projectile_controllers::PROJECTILE_TERMINATED;
+
+    for pull in [false, true] {
+        let (mut room, flight, wire) = finish_controller_fixture(true, pull);
+        let (mut other, _, other_wire) = finish_controller_fixture(false, false);
+        let component = other.deployable_mut(other_wire).unwrap().component.take();
+        room.deployable_mut(wire).unwrap().component = component;
+        {
+            let mut actor = room.deployable_mut(wire).unwrap();
+            let owner = actor.owner;
+            let result = actor.component.as_mut().unwrap().queue_frame_message_from(
+                FIXTURE_CONTEXT.tick.saturating_add(1),
+                owner,
+                PROJECTILE_TERMINATED,
+                Default::default(),
+            );
+            assert!(matches!(result, Ok(0)), "{result:?}");
+        }
+        assert!(!room.finish_projectile_controller(
+            flight,
+            [1.0, 1.0, 0.0],
+            true,
+            false,
+            FIXTURE_CONTEXT.tick,
+        ));
+        if pull {
+            assert!(
+                room.deployable(wire)
+                    .unwrap()
+                    .pull
+                    .as_ref()
+                    .unwrap()
+                    .requested
+            );
+        } else {
+            assert!(room.deployable(wire).is_none());
+        }
+    }
+}
+
+#[test]
+fn finish_controller_termination_fixture_queue_result() {
+    use crate::game_combat::projectile_controllers::PROJECTILE_TERMINATED;
+    use crate::script_init::RoomMessage;
+
+    let (mut room, _, wire) = finish_controller_fixture(true, false);
+    let mut actor = room.deployable_mut(wire).unwrap();
+    let owner = actor.owner;
+    let result = actor.component.as_mut().unwrap().queue_room_message_from(
+        owner,
+        RoomMessage {
+            id: PROJECTILE_TERMINATED,
+            parameters: Default::default(),
+        },
+    );
+    assert!(matches!(result, Ok(0)), "{result:?}");
+}
+
+#[test]
+fn finish_controller_pull_only_returns_false_and_retains_actor() {
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    let queued = room.finish_projectile_controller(
+        flight,
+        [1.0, 1.0, 0.0],
+        true,
+        false,
+        FIXTURE_CONTEXT.tick,
+    );
+    let actor = room.deployable(wire).expect("pull actor must be retained");
+    assert!(actor.pull.as_ref().unwrap().requested);
+    assert!(!queued, "pull activation is not projectile termination");
+}
+
+#[test]
+fn pull_only_travel_field_terminal_lifecycle_observation() {
+    use crate::{
+        contact_world::ContactWorld,
+        mover_settings::{MoverCatalog, MoverSettings},
+        script_graph::GraphStore,
+    };
+    use serde_json::json;
+
+    for impact in [true, false] {
+        let (mut room, flight, wire) = finish_controller_fixture(false, true);
+        let bot = fixture_bots().remove(0);
+        let target = bot.entity;
+        let entity = room.world.spawn(BotState::new(bot, None)).id();
+        let index = room.actors_index_mut();
+        index.by_wire.insert(target, entity);
+        index
+            .entity_registry
+            .register(target, entity, crate::sim_ecs::CombatActorKind::StockBot);
+        let initial_health = state(&room, target).unwrap().vitals.total();
+        let definition = 0x0400_0000_0000_072c_u64;
+        let graphs = json!({
+            "version": 1, "bodies": {}, "missing": [],
+            "graphs": [{"index": 30, "items": 0, "nodes": [], "states": [], "entries": [], "remote": [], "sync_vars": [], "unknown_nodes": [], "fields": {}, "containers": {}, "header": {"m_nodesBitCount": 4, "m_statesBitCount": 4, "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4}}],
+            "persistent_projectiles": {(format!("0x{definition:016X}")): {"components": [], "graphs": []}},
+            "projectile_fields": {(format!("0x{definition:016X}")): {
+                "kind": "travel", "duration": 0.05, "radius": 2.0,
+                "entity": definition, "graph": 30, "speed": 12.0, "segments": 1,
+                "spacing": 1.0, "core_scale": 0.6, "forward_gate": 0.0,
+                "core_damage": 10.0, "outer_damage": 5.0
+            }}
+        });
+        room.set_script_graphs(
+            Arc::new(GraphStore::from_json(graphs.to_string().as_bytes()).unwrap()),
+            1,
+        );
+        let owner = BodyId {
+            entity: 0xa000_0101,
+            generation: 1,
+        };
+        let contacts = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::clone(&contacts),
+            [0.0; 3],
+            0,
+            0x08,
+        )
+        .unwrap();
+        room.spawn_player_body(PlayerBodyState::new(
+            owner,
+            owner.entity + 100,
+            0,
+            0,
+            1,
+            mover,
+            None,
+            1000,
+            None,
+        ))
+        .unwrap();
+        let mut launch = room
+            .world
+            .entity_mut(flight)
+            .take::<AdmittedFlight>()
+            .unwrap();
+        room.world.despawn(flight);
+        launch.flight = ProjectileFlight::new(
+            ProjectileBallistics {
+                speed: 100.0,
+                lifetime: if impact { 1.0 } else { 0.016 },
+                max_distance: None,
+                terrain_rebound: None,
+                terrain_radius: 0.0,
+                radius: 0.0,
+                definition: Some(definition),
+                direct: Some(HitDefinition {
+                    tags: crate::game_hitscan::DamageTags::EMPTY,
+                    amount: 10.0,
+                    loadout: None,
+                    critical: 1.0,
+                    falloff: None,
+                }),
+                blast: None,
+            },
+            [0.0, 1.0, 0.0],
+            if impact {
+                [1.0, 0.0, 0.0]
+            } else {
+                [-1.0, 0.0, 0.0]
+            },
+            None,
+        )
+        .unwrap();
+        launch.flight.script_entity = Some(wire);
+        let ground = Arc::new(fixture_ground());
+        let movers = Arc::new(MoverCatalog::default());
+        room.enable_spatial_queries(false, Arc::clone(&ground), RoomSpatialNeeds::Queries);
+        room.enable_movement_contacts(false, Arc::clone(&movers));
+        let queries = BotQueries::new(false, &movers, &ground, Some(&contacts));
+        let mut launches = vec![launch];
+        let mut observations = Vec::new();
+        for tick in 1000..=1006 {
+            let health_before = state(&room, target).unwrap().vitals.total();
+            let context = ShotContext {
+                tick,
+                ..FIXTURE_CONTEXT
+            };
+            let (outcomes, hits) = room
+                .advance_projectiles(
+                    &queries,
+                    7,
+                    owner,
+                    std::mem::take(&mut launches),
+                    context,
+                    |_| true,
+                )
+                .unwrap();
+            if impact && tick == 1000 {
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].damage.target_facts.target, target);
+                assert_eq!(
+                    state(&room, target).unwrap().vitals.total(),
+                    initial_health - 10.0
+                );
+                assert!(
+                    room.deployable(wire)
+                        .unwrap()
+                        .pull
+                        .as_ref()
+                        .unwrap()
+                        .requested
+                );
+            } else {
+                assert!(hits.is_empty());
+                assert_eq!(state(&room, target).unwrap().vitals.total(), health_before);
+            }
+            let before = (
+                room.services().projectile_fields.len(),
+                room.iter_pets().count(),
+                room.deployable(wire).is_some(),
+            );
+            room.prepare_spatial_frame(tick).unwrap();
+            room.finish_tick(&queries, tick, Duration::ZERO).unwrap();
+            let after = (
+                room.services().projectile_fields.len(),
+                room.iter_pets().count(),
+                room.deployable(wire).is_some(),
+            );
+            let velocity = room.deployable(wire).map(|actor| actor.projectile_velocity);
+            observations.push((tick, outcomes.len(), hits.len(), before, after, velocity));
+        }
+        eprintln!("impact={impact}: {observations:?}");
+        assert_eq!(observations.iter().map(|row| row.1).sum::<usize>(), 1);
+        assert_eq!(observations[0].3, (1, 1, true));
+        assert!(observations[1..4].iter().all(|row| row.3.0 == 1));
+        assert!(!observations[3].4.2);
+        if impact {
+            assert_eq!(observations[0].5.unwrap(), [0.0; 3]);
+        }
+        assert_eq!(observations[4].4, (0, 0, false));
+        assert!(observations[5..].iter().all(|row| row.4 == (0, 0, false)));
+    }
+}
+
+#[test]
+fn requested_projectile_pull_moves_only_hostile_after_delay() {
+    use crate::{
+        contact_world::ContactWorld,
+        mover_settings::{MoverCatalog, MoverSettings},
+    };
+
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    let owner = 0xa000_0101;
+    let ally = 0xa000_0102;
+    let hostile = 0xa000_0103;
+    let contacts = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+    for (entity, team, position) in [
+        (owner, 0, [-2.0, 0.0, 0.0]),
+        (ally, 0, [0.0, 0.0, -2.0]),
+        (hostile, 1, [2.0, 0.0, 0.0]),
+    ] {
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::clone(&contacts),
+            position,
+            0,
+            0x08,
+        )
+        .unwrap();
+        room.spawn_player_body(PlayerBodyState::new(
+            BodyId {
+                entity,
+                generation: 1,
+            },
+            entity + 100,
+            0,
+            team,
+            1,
+            mover,
+            None,
+            FIXTURE_CONTEXT.tick,
+            None,
+        ))
+        .unwrap();
+    }
+    let ground = Arc::new(fixture_ground());
+    let movers = Arc::new(MoverCatalog::default());
+    room.enable_spatial_queries(false, Arc::clone(&ground), RoomSpatialNeeds::Queries);
+    room.enable_movement_contacts(false, Arc::clone(&movers));
+    let queries = BotQueries::new(false, &movers, &ground, Some(&contacts));
+    room.finish_projectile_controller(flight, [0.0, 1.0, 0.0], true, false, 1000);
+    assert!(
+        room.deployable(wire)
+            .unwrap()
+            .pull
+            .as_ref()
+            .unwrap()
+            .requested
+    );
+    let positions = |room: &RoomSimulation| {
+        let frame = room.spatial_frame().unwrap();
+        [owner, ally, hostile].map(|entity| frame.actor_pose(entity).unwrap().0)
+    };
+    room.prepare_spatial_frame(999).unwrap();
+    let initial = positions(&room);
+    room.finish_tick(&queries, 1000, Duration::ZERO).unwrap();
+    let pull_state = room
+        .deployable(wire)
+        .expect("pull controller survived first tick")
+        .pull
+        .as_ref()
+        .unwrap();
+    assert_eq!(pull_state.since, Some(1000));
+    assert!(
+        pull_state.targets.contains(&hostile),
+        "hostile not selected: {:?}",
+        pull_state.targets
+    );
+    room.prepare_spatial_frame(1001).unwrap();
+    assert_eq!(positions(&room), initial, "pull moved before its delay");
+    room.finish_tick(&queries, 1001, crate::game_clock::TICK_PERIOD)
+        .unwrap();
+    let player = room
+        .player_body_mut(BodyId {
+            entity: hostile,
+            generation: 1,
+        })
+        .unwrap();
+    let frame = player.mover.pose().frame.unwrap_or(player.frame) + 1;
+    player
+        .mover
+        .step(
+            ground.triangles(),
+            Command {
+                frame,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    room.prepare_spatial_frame(1002).unwrap();
+    let moved = positions(&room);
+    assert_eq!(moved[0], initial[0]);
+    assert_eq!(moved[1], initial[1]);
+    assert!(
+        moved[2][0] < initial[2][0],
+        "hostile was not pulled: {initial:?} -> {moved:?}"
+    );
+}
+
+#[test]
+fn requested_projectile_pull_timeout_retires_after_inclusive_boundary() {
+    use crate::{
+        contact_world::ContactWorld,
+        mover_settings::{MoverCatalog, MoverSettings},
+    };
+
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    let hostile = 0xa000_0103;
+    let contacts = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::clone(&contacts),
+        [2.0, 0.0, 0.0],
+        0,
+        0x08,
+    )
+    .unwrap();
+    room.spawn_player_body(PlayerBodyState::new(
+        BodyId {
+            entity: hostile,
+            generation: 1,
+        },
+        hostile + 100,
+        0,
+        1,
+        1,
+        mover,
+        None,
+        FIXTURE_CONTEXT.tick,
+        None,
+    ))
+    .unwrap();
+    let ground = Arc::new(fixture_ground());
+    let movers = Arc::new(MoverCatalog::default());
+    room.enable_spatial_queries(false, Arc::clone(&ground), RoomSpatialNeeds::Queries);
+    room.enable_movement_contacts(false, Arc::clone(&movers));
+    let queries = BotQueries::new(false, &movers, &ground, Some(&contacts));
+    room.finish_projectile_controller(flight, [0.0, 1.0, 0.0], true, false, 1000);
+    for tick in 1000..=1003 {
+        room.prepare_spatial_frame(tick).unwrap();
+        room.advance_projectile_pulls(&queries, tick).unwrap();
+        assert_eq!(room.deployable(wire).is_some(), tick <= 1002, "tick {tick}");
+    }
+}
+
+#[test]
+fn requested_projectile_pull_respects_temporary_cc_immunity() {
+    use crate::{
+        contact_world::ContactWorld,
+        mover_settings::{MoverCatalog, MoverSettings},
+    };
+
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    let hostile = 0xa000_0103;
+    let body = BodyId {
+        entity: hostile,
+        generation: 1,
+    };
+    let contacts = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::clone(&contacts),
+        [2.0, 0.0, 0.0],
+        0,
+        0x08,
+    )
+    .unwrap();
+    room.spawn_player_body(PlayerBodyState::new(
+        body,
+        hostile + 100,
+        0,
+        1,
+        1,
+        mover,
+        None,
+        FIXTURE_CONTEXT.tick,
+        None,
+    ))
+    .unwrap();
+    let ground = Arc::new(fixture_ground());
+    let movers = Arc::new(MoverCatalog::default());
+    room.enable_spatial_queries(false, Arc::clone(&ground), RoomSpatialNeeds::Queries);
+    room.enable_movement_contacts(false, Arc::clone(&movers));
+    let queries = BotQueries::new(false, &movers, &ground, Some(&contacts));
+    room.actor_status_mut(hostile).unwrap().cc_immune_until = Some(1002);
+    room.finish_projectile_controller(flight, [0.0, 1.0, 0.0], true, false, 1000);
+    room.prepare_spatial_frame(1000).unwrap();
+    room.advance_projectile_pulls(&queries, 1000).unwrap();
+    assert!(
+        room.deployable(wire)
+            .unwrap()
+            .pull
+            .as_ref()
+            .unwrap()
+            .targets
+            .contains(&hostile)
+    );
+    room.prepare_spatial_frame(1001).unwrap();
+    room.advance_projectile_pulls(&queries, 1001).unwrap();
+    let step = |room: &mut RoomSimulation| {
+        let player = room.player_body_mut(body).unwrap();
+        let frame = player.mover.pose().frame.unwrap_or(player.frame) + 1;
+        player
+            .mover
+            .step(
+                ground.triangles(),
+                Command {
+                    frame,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        player.mover.pose().position
+    };
+    let immune = step(&mut room);
+    assert_eq!(immune[0], 2.0);
+    room.prepare_spatial_frame(1002).unwrap();
+    room.advance_projectile_pulls(&queries, 1002).unwrap();
+    let moved = step(&mut room);
+    assert!(moved[0] < immune[0], "{immune:?} -> {moved:?}");
+}
+
+#[test]
+fn pull_activation_routes_only_from_owner() {
+    check_pull_activation_routes_only_from_owner(false);
+}
+
+#[test]
+fn authored_pull_activation_routes_only_from_owner() {
+    check_pull_activation_routes_only_from_owner(true);
+}
+
+fn check_pull_activation_routes_only_from_owner(authored: bool) {
+    use crate::{
+        contact_world::ContactWorld, mover_settings::MoverSettings, script_init::RoomMessage,
+    };
+
+    let (mut room, _, wire) = finish_controller_fixture(false, true);
+    let owner = 0xa000_0101;
+    let other = 0xa000_0102;
+    for entity in [owner, other] {
+        let mover = Mover::new(
+            MoverSettings::default(),
+            Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+            [0.0, 0.0, 0.0],
+            0,
+            0x08,
+        )
+        .unwrap();
+        room.spawn_player_body(PlayerBodyState::new(
+            BodyId {
+                entity,
+                generation: 1,
+            },
+            entity + 100,
+            0,
+            0,
+            1,
+            mover,
+            None,
+            FIXTURE_CONTEXT.tick,
+            None,
+        ))
+        .unwrap();
+    }
+    room.enable_spatial_queries(false, Arc::new(fixture_ground()), RoomSpatialNeeds::Queries);
+    room.prepare_spatial_frame(FIXTURE_CONTEXT.tick).unwrap();
+    let send = |room: &mut RoomSimulation, sender| {
+        let source = room.sample_health_body(sender).unwrap();
+        let frame = room.spatial_frame().unwrap();
+        let mut outbox = RoomScriptRequests::default();
+        let message = RoomMessage {
+            id: 0x0240_0000_0000_0701,
+            parameters: Default::default(),
+        };
+        let queued = if authored {
+            outbox.queue_authored_message(&frame, wire, message)
+        } else {
+            outbox.queue_message(&frame, wire, message)
+        };
+        assert!(queued);
+        room.settle_script_request(
+            outbox.take().pop().unwrap(),
+            source,
+            FIXTURE_CONTEXT.tick,
+            FIXTURE_CONTEXT.now,
+        )
+        .unwrap();
+    };
+    send(&mut room, other);
+    assert!(
+        !room
+            .deployable(wire)
+            .unwrap()
+            .pull
+            .as_ref()
+            .unwrap()
+            .requested
+    );
+    send(&mut room, owner);
+    assert!(
+        room.deployable(wire)
+            .unwrap()
+            .pull
+            .as_ref()
+            .unwrap()
+            .requested,
+        "authored={authored}"
+    );
+}
+
 #[test]
 fn retained_scripted_projectile_applies_terminal_hit_once() {
     use crate::{

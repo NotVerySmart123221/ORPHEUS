@@ -113,10 +113,10 @@ impl RoomSimulation {
                     }
                     continue;
                 }
-                if self
-                    .deployable(wire)
-                    .is_some_and(|dep| dep.projectile_controller_stopped)
-                {
+                if self.deployable(wire).is_some_and(|dep| {
+                    dep.projectile_controller_stopped
+                        || dep.pull.as_ref().is_some_and(|pull| pull.requested)
+                }) {
                     // Keep the native alias alive while its stopped controller runs
                     // the authored post-flight effects and cleanup.
                     continue;

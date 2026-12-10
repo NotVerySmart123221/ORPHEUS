@@ -119,6 +119,102 @@ impl FlightPull {
 }
 
 impl RoomSimulation {
+    pub(super) fn advance_projectile_pulls(
+        &mut self,
+        queries: &crate::scene_assets::BotQueries<'_>,
+        tick: u32,
+    ) -> Result<(), super::CombatError> {
+        let Some(frame) = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, frame)| Arc::clone(frame))
+        else {
+            return Ok(());
+        };
+        let wires: Vec<_> = self
+            .iter_deployables()
+            .filter_map(|(wire, dep)| {
+                dep.pull
+                    .as_ref()
+                    .filter(|pull| pull.requested)
+                    .map(|_| wire)
+            })
+            .collect();
+        let mut moves = Vec::new();
+        let mut retired = Vec::new();
+        for wire in wires {
+            let Some(mut dep) = self.deployable_mut(wire) else {
+                continue;
+            };
+            let position = dep.position;
+            let owner = dep.owner;
+            let team = dep.team;
+            let Some(pull) = dep.pull.as_mut() else {
+                continue;
+            };
+            let since = *pull.since.get_or_insert(tick);
+            if tick == since {
+                for candidate in frame.candidates() {
+                    if candidate.entity == owner
+                        || (!queries.free_for_all() && candidate.team == Some(team))
+                    {
+                        continue;
+                    }
+                    let Some((feet, _)) = frame.actor_pose(candidate.entity) else {
+                        continue;
+                    };
+                    let pose = frame.actor_target_pose(candidate.entity, feet);
+                    let centre = [feet[0], feet[1] + pose.height * 0.5, feet[2]];
+                    if pose.surface_distance(position, None) <= pull.radius
+                        && frame.line_clear(position, centre) == Some(true)
+                    {
+                        pull.targets.push(candidate.entity);
+                    }
+                }
+            }
+            let age = tick.saturating_sub(since);
+            if age < pull.delay {
+                continue;
+            }
+            if age > pull.delay.saturating_add(pull.move_timeout) {
+                retired.push(wire);
+                continue;
+            }
+            let before = moves.len();
+            let step = pull.speed * TICK_PERIOD.as_secs_f64();
+            for &target in &pull.targets {
+                let Some((feet, _)) = frame.actor_pose(target) else {
+                    continue;
+                };
+                let pose = frame.actor_target_pose(target, feet);
+                let delta = [
+                    position[0] - feet[0],
+                    position[1] - (feet[1] + pose.height * 0.5),
+                    position[2] - feet[2],
+                ];
+                let distance = crate::static_ray::norm(delta);
+                if distance > 0.05 {
+                    moves.push((
+                        target,
+                        std::array::from_fn(|i| feet[i] + delta[i] * step.min(distance) / distance),
+                    ));
+                }
+            }
+            if moves.len() == before {
+                retired.push(wire);
+            }
+        }
+        for (target, point) in moves {
+            if !self.actor_is_cc_immune(target, tick) {
+                self.sweep_actor_to(queries, target, point, tick)?;
+            }
+        }
+        for wire in retired {
+            self.retire_projectile_controller(wire);
+        }
+        Ok(())
+    }
     /// Bind an emitted projectile entity ID into the shooter's authored output variable.
     pub fn bind_player_projectile_output(
         &mut self,
@@ -231,7 +327,7 @@ impl RoomSimulation {
         point: Vec3,
         impact: bool,
         expired: bool,
-        _tick: u32,
+        tick: u32,
     ) -> bool {
         let Some((wire, velocity)) = self
             .world
@@ -245,6 +341,8 @@ impl RoomSimulation {
             return false;
         }
         let mut queued = false;
+        let mut termination_queued = false;
+        let mut pull_retained = false;
         let has_termination = self.deployable(wire).is_some_and(|dep| {
             self.config()
                 .script_graphs
@@ -258,18 +356,20 @@ impl RoomSimulation {
             if has_termination {
                 let owner = dep.owner;
                 if let Some(component) = dep.component.as_mut() {
-                    let _ = component.queue_room_message_from(
-                        owner,
-                        crate::script_init::RoomMessage {
-                            id: PROJECTILE_TERMINATED,
-                            parameters: Default::default(),
-                        },
-                    );
-                    queued = true;
+                    termination_queued = component
+                        .queue_frame_message_from(
+                            tick.saturating_add(1),
+                            owner,
+                            PROJECTILE_TERMINATED,
+                            Default::default(),
+                        )
+                        .is_ok_and(|receivers| receivers > 0);
+                    queued = termination_queued;
                 }
             }
             if let Some(pull) = dep.pull.as_mut() {
                 pull.requested = true;
+                pull_retained = true;
                 let activate = pull.activate;
                 let owner = dep.owner;
                 if let Some(component) = dep.component.as_mut() {
@@ -284,10 +384,10 @@ impl RoomSimulation {
                 }
             }
         }
-        if !queued {
+        if !queued && !pull_retained {
             self.retire_projectile_controller(wire);
         }
-        queued
+        termination_queued
     }
 
     pub fn retire_projectile_controller(&mut self, wire: u32) {

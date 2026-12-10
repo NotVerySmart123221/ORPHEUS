@@ -447,6 +447,9 @@ impl RoomDeployable {
         if tick.saturating_sub(self.spawned_tick) >= self.max_ticks {
             return true;
         }
+        if self.pull.is_some() {
+            return false;
+        }
         if let Some(component) = &self.component {
             match component.snapshot() {
                 None => return true,

@@ -1019,6 +1019,13 @@ impl RoomSimulation {
             .world
             .get_mut::<super::super::deployables::RoomDeployable>(entity)
         {
+            if source == dep.owner {
+                if let Some(pull) = dep.pull.as_mut() {
+                    if pull.activate == message.id {
+                        pull.requested = true;
+                    }
+                }
+            }
             if let Some(component) = dep.component.as_mut() {
                 let _ = if authored {
                     component.queue_authored_entity_message_from(source, message)
