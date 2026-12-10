@@ -400,7 +400,6 @@ mod player_projectiles;
 pub mod projectile_controllers;
 mod projectile_fields;
 mod room_setup;
-pub mod solo_ai;
 mod spatial;
 pub(crate) use spatial::hardpoint_position_fallback;
 mod spatial_queries;

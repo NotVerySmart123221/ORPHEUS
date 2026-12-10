@@ -65,10 +65,6 @@ impl<'a> BotQueries<'a> {
         self.free_for_all
     }
 
-    pub(crate) fn movement_triangles(&self) -> &crate::collision_index::TriangleIndex {
-        self.ground.triangles()
-    }
-
     pub fn attach_objective_mover(&self, bot: &mut Bot) -> bool {
         self.attach_bot_mover(bot, MOVER_CATEGORY)
     }
