@@ -255,6 +255,7 @@ impl WorldDelivery {
         }
         self.sync_allow_select(scene, tick)?;
         self.sync_select_lock(scene, tick)?;
+        self.queue_spawn_room_visuals(scene, team)?;
         if let Some((graphs, codecs)) = scene.payload_presentation() {
             return self.queue_payload_presentation(scene, tick, team, now, graphs, codecs);
         }
@@ -286,6 +287,39 @@ impl WorldDelivery {
         self.push(Record::script(chunk, false));
         self.custom_mode_view = Some(current);
         self.update_assembly_controller(scene, tick, team, Some(previous.0), current.0)
+    }
+
+    /// Static spawn-room visuals. The scene prep already dropped rows that
+    /// collide with objective barriers, so every remaining row owns its
+    /// placeable: one placement per viewer team (visible or not, so team
+    /// switches retract prior placements), then the visibility snapshot
+    /// once the placement is confirmed and no view exists yet.
+    fn queue_spawn_room_visuals(&mut self, scene: &PreparedScene, team: u8) -> io::Result<()> {
+        if !self.mode_ready() {
+            return Ok(());
+        }
+        let Some((visuals, encoder)) = scene.simulation().spawn_room_visuals() else {
+            return Ok(());
+        };
+        for visual in visuals {
+            let visible = visual.hidden.get(usize::from(team)) == Some(&false);
+            // Request the placement for both states: a team switch must
+            // retract a placement the other team could see.
+            if !self.queue_objective_placement(visual.placeable, visible) {
+                continue;
+            }
+            if !visible {
+                continue;
+            }
+            let entity = crate::room_primitives::MAP_ENTITY_BIT | visual.placeable;
+            if self.objective_views.contains_key(&entity) {
+                continue;
+            }
+            let snapshot =
+                crate::pvp_mode::presentation::spawn_room_visual(encoder.graphs, visual)?;
+            self.queue_objective(&encoder, snapshot, None)?;
+        }
+        Ok(())
     }
 
     pub(in crate::game_replication) fn queue_practice_presentation(

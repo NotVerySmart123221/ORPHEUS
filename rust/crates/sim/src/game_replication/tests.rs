@@ -4612,3 +4612,211 @@ fn present_bot_controllers_sequences_creation_possession_and_respawn() {
     );
     assert!(Create::new(1, vec![]).components.is_empty());
 }
+
+#[test]
+fn spawn_room_visuals_deliver_placement_snapshot_and_team_retraction() {
+    use crate::{
+        bits::BitWriter, map_environment::EnvironmentCatalog, room_primitives::MAP_ENTITY_BIT,
+        script_codecs::CodecTable,
+    };
+    use serde_json::json;
+    use std::time::Duration;
+
+    // A synthetic graph satisfying pvp_mode's room-sign shape:
+    // sync 0x0877 + 0x0878, no 12961, and exactly five states.
+    let node = |pos: usize, state: usize| {
+        json!({
+            "pos": pos,
+            "uid": pos,
+            "rid": pos,
+            "remote": pos,
+            "state": state,
+            "client_only": false,
+            "server_only": false,
+            "class": "STUStatescriptState",
+            "fields": { "m_2BBEEAB8": true }
+        })
+    };
+    let sign_graph = 9001;
+    let nodes: Vec<_> = (0..5).map(|index| node(index, index)).collect();
+    let bundle = json!({
+        "version": 1,
+        "graphs": [json!({
+            "index": sign_graph,
+            "items": 5,
+            "nodes": nodes,
+            "entries": [],
+            "states": [0, 1, 2, 3, 4],
+            "remote": [0, 1, 2, 3, 4],
+            "sync_vars": [[0x0877, 0, 1], [0x0878, 0, 1]],
+            "containers": {},
+            "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 4,
+                "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4,
+                "m_syncVarsBitCount": 4
+            }
+        })],
+        "bodies": {},
+        "missing": []
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+
+    // `start()` builds the player board, which requires the full stats-backed
+    // initial component provided by the owner-admission fixture.
+    let mut scene =
+        PreparedScene::fixture_for_owner_admission(crate::game_heroes::HeroCatalog::default());
+    let map_guid = scene.map().map_guid;
+    let mode_guid = scene.map().mode_guid;
+    let environment = EnvironmentCatalog::from_json(
+        &json!({
+            "version": 1,
+            "maps": {
+                format!("0x{map_guid:016X}"): {
+                    "lethal_volumes": [],
+                    "spawn_room_visuals": [
+                        { "placeable": 17, "graph": sign_graph, "hidden": [false, true] }
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .for_map(map_guid);
+    scene.simulation_mut().set_environment(environment);
+    scene
+        .simulation_mut()
+        .set_script_graphs(Arc::clone(&graphs), mode_guid);
+    // The snapshot encoder needs a verified layout for the mounted state class;
+    // the shared fixture codecs provide one for STUStatescriptState.
+    scene.simulation_mut().set_script_codecs(Arc::new(
+        CodecTable::from_json(crate::script_snapshot_wire::FIXTURE_CODECS).unwrap(),
+    ));
+
+    let card = PlayerCard::default();
+    let viewer = PlayerAppearance {
+        entity: OWNER,
+        slot: 0,
+        team: 0,
+        card: &card,
+    };
+    let mut world = WorldDelivery::new(OWNER);
+    world.start(&scene, &viewer, FIRST_TICK).unwrap();
+    let mode_chunk = world.mode.full(&BitWriter::new()).unwrap();
+    assert!(world.mode.arrived(mode_chunk.last));
+    assert!(world.mode_ready());
+
+    let entity = MAP_ENTITY_BIT | 17;
+    let snapshot_records = |world: &WorldDelivery| -> Vec<_> {
+        world
+            .ready()
+            .iter()
+            .map(|ready| ready.tracked())
+            .filter(|record| {
+                record.update.entity == entity
+                    && matches!(record.delivery, Delivery::ObjectiveScript { .. })
+            })
+            .collect()
+    };
+    let placement_records = |world: &WorldDelivery, appearing: bool| -> Vec<_> {
+        world
+            .ready()
+            .iter()
+            .map(|ready| ready.tracked())
+            .filter(|record| {
+                matches!(
+                    record.delivery,
+                    Delivery::ObjectivePlacement { appearing: value } if value == appearing
+                )
+            })
+            .collect()
+    };
+
+    // Nothing is snapshotted before the viewer confirms the placement.
+    world
+        .queue_custom_mode_presentation(&scene, FIRST_TICK, 0, Duration::ZERO)
+        .unwrap();
+    let placements = placement_records(&world, true);
+    assert_eq!(placements.len(), 1, "one placement request for the visual");
+    assert_eq!(
+        placements[0].update.operation,
+        Some(Operation::Placeable(17)),
+        "first delivery must create the placeable"
+    );
+    assert!(
+        world.objective_views.is_empty(),
+        "no visibility view exists before the placement acknowledgment"
+    );
+    assert!(
+        snapshot_records(&world).is_empty(),
+        "no snapshot may be emitted before the placement acknowledgment"
+    );
+    world.sent(&eligible(&world));
+    world.acknowledge(
+        outcome(placements.into_iter().next().unwrap(), true),
+        Duration::ZERO,
+    );
+
+    // Acknowledged placement: one view and one snapshot for the entity.
+    world
+        .queue_custom_mode_presentation(&scene, FIRST_TICK, 0, Duration::ZERO)
+        .unwrap();
+    assert!(world.objective_views.contains_key(&entity));
+    assert_eq!(
+        snapshot_records(&world).len(),
+        1,
+        "snapshot queued after placement ack"
+    );
+
+    world
+        .queue_custom_mode_presentation(&scene, FIRST_TICK, 0, Duration::ZERO)
+        .unwrap();
+    assert_eq!(
+        snapshot_records(&world).len(),
+        1,
+        "repeat presentation must not duplicate the snapshot"
+    );
+
+    // Hold the view aside: an objective barrier owns this placement, so the
+    // static spawn-room path must never re-snapshot it.
+    let barrier_owned_view = world
+        .objective_views
+        .remove(&entity)
+        .expect("view installed by the acknowledged placement snapshot");
+
+    // A team that cannot see the visual must retract the confirmed placement.
+    world.change_viewer_team(1, scene.simulation_mut());
+    world
+        .queue_custom_mode_presentation(&scene, FIRST_TICK, 1, Duration::ZERO)
+        .unwrap();
+    let retractions = placement_records(&world, false);
+    assert_eq!(
+        retractions.len(),
+        1,
+        "team switch must retract the placement"
+    );
+    assert_eq!(
+        retractions[0].update.operation,
+        Some(Operation::Destroy),
+        "retraction must destroy the placeable"
+    );
+    world.sent(&eligible(&world));
+    world.acknowledge(
+        outcome(retractions.into_iter().next().unwrap(), true),
+        Duration::ZERO,
+    );
+
+    world.objective_views.insert(entity, barrier_owned_view);
+    world.created.insert(entity);
+    world.change_viewer_team(0, scene.simulation_mut());
+    world
+        .queue_custom_mode_presentation(&scene, FIRST_TICK, 0, Duration::ZERO)
+        .unwrap();
+    assert!(
+        snapshot_records(&world).is_empty(),
+        "barrier-owned placements keep their view but are never re-snapshotted by the static path"
+    );
+}
