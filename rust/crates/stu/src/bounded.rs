@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use crate::{
     Value,
+    read::{crc64, decode_guid},
     types::{FieldType, Kind},
 };
 
@@ -213,6 +214,7 @@ impl<'a> Cursor<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct V2Tables<'a> {
     bytes: &'a [u8],
+    checksum: u64,
     instances: Range<usize>,
     inline_types: Range<usize>,
     field_bags: Range<usize>,
@@ -290,6 +292,7 @@ pub(crate) fn parse_v2<'a>(
     }
     Ok(V2Tables {
         bytes,
+        checksum: crc64(&bytes[..36]),
         instances,
         inline_types,
         field_bags,
@@ -299,33 +302,35 @@ pub(crate) fn parse_v2<'a>(
 }
 
 impl<'a> V2Tables<'a> {
-    /// Reads supported stored values only; maps, inline objects, GUIDs and
+    /// Reads supported stored values only; maps, inline objects and
     /// defaults are not implemented. This is not a complete asset decoder.
     /// For arrays the caller must select the encoding from the resolved stored
     /// field size and kind, as in the legacy reader. Inline is unsupported.
     pub(crate) fn stored_value(
         &self,
         field: &mut Cursor<'a>,
+        hash: u32,
         ty: FieldType,
         array_encoding: ArrayEncoding,
         budget: &mut Budget,
     ) -> Result<Value, BoundError> {
-        if matches!(ty.kind, Kind::Map | Kind::Inline(_) | Kind::Guid) {
+        if matches!(ty.kind, Kind::Map | Kind::Inline(_)) {
             return Err(BoundError::Unsupported);
         }
         budget.charge(0, 1, 1)?;
         if !ty.array {
-            return self.stored_single(field, ty.kind, false, budget);
+            return self.stored_single(field, hash, ty.kind, false, budget);
         }
         if array_encoding == ArrayEncoding::Inline {
             return Err(BoundError::Unsupported);
         }
-        budget.nested(|budget| self.stored_array(field, ty.kind, budget))
+        budget.nested(|budget| self.stored_array(field, hash, ty.kind, budget))
     }
 
     fn stored_array(
         &self,
         field: &mut Cursor<'a>,
+        hash: u32,
         kind: Kind,
         budget: &mut Budget,
     ) -> Result<Value, BoundError> {
@@ -338,7 +343,7 @@ impl<'a> V2Tables<'a> {
                 .checked_mul(4)
                 .ok_or(BoundError::Malformed)?,
             Kind::Embed => 8,
-            Kind::String => 16,
+            Kind::String | Kind::Guid => 16,
             _ => return Err(BoundError::Unsupported),
         };
         let offset = read_i32(field, budget)?;
@@ -361,7 +366,7 @@ impl<'a> V2Tables<'a> {
             .map_err(|_| BoundError::Limit)?;
         for _ in 0..count {
             budget.charge(0, 1, 1)?;
-            values.push(self.stored_single(&mut elements, kind, true, budget)?);
+            values.push(self.stored_single(&mut elements, hash, kind, true, budget)?);
         }
         Ok(Value::Array(values))
     }
@@ -379,11 +384,19 @@ impl<'a> V2Tables<'a> {
     fn stored_single(
         &self,
         cursor: &mut Cursor<'a>,
+        hash: u32,
         kind: Kind,
         element: bool,
         budget: &mut Budget,
     ) -> Result<Value, BoundError> {
         Ok(match kind {
+            Kind::Guid => {
+                if element {
+                    cursor.read(8, budget)?;
+                }
+                let stored = u64::from_le_bytes(read_array(cursor, budget)?);
+                Value::Guid(decode_guid(hash, self.checksum, stored))
+            }
             Kind::Int { bytes, signed } => {
                 if !(1..=8).contains(&bytes) {
                     return Err(BoundError::Unsupported);
@@ -490,7 +503,7 @@ impl<'a> V2Tables<'a> {
                 }
                 Value::String(value)
             }
-            Kind::Map | Kind::Inline(_) | Kind::Guid => return Err(BoundError::Unsupported),
+            Kind::Map | Kind::Inline(_) => return Err(BoundError::Unsupported),
         })
     }
     /// Visits stored field spans for one known instance. The caller decides
@@ -727,6 +740,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&offset),
+                0,
                 array,
                 ArrayEncoding::Dynamic,
                 &mut budget
@@ -741,6 +755,7 @@ mod tests {
             assert_eq!(
                 tables.stored_value(
                     &mut Cursor::new(&index.to_le_bytes()),
+                    0,
                     ty,
                     ArrayEncoding::Dynamic,
                     &mut budget
@@ -751,6 +766,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&offset),
+                0,
                 FieldType {
                     kind: Kind::Map,
                     array: false
@@ -763,6 +779,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&offset),
+                0,
                 array,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(0, 100, 100, 8)
@@ -791,6 +808,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut cursor,
+                0,
                 ty,
                 ArrayEncoding::Inline,
                 &mut Budget::new(1000, 1000, 1000, 8)
@@ -803,6 +821,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&field),
+                0,
                 ty,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(0, 1000, 1000, 8)
@@ -813,6 +832,7 @@ mod tests {
             assert_eq!(
                 tables.stored_value(
                     &mut Cursor::new(&field),
+                    0,
                     FieldType { kind, array: true },
                     ArrayEncoding::Dynamic,
                     &mut Budget::new(4096, 4096, 4096, 8)
@@ -823,6 +843,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&(-1i32).to_le_bytes()),
+                0,
                 ty,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(0, 100, 100, 8)
@@ -832,6 +853,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&(-2i32).to_le_bytes()),
+                0,
                 ty,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(1000, 1000, 1000, 8)
@@ -843,6 +865,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&field),
+                0,
                 ty,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(1000, 1000, 1000, 8)
@@ -855,6 +878,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&field),
+                0,
                 ty,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(1000, 1000, 1000, 8)
@@ -882,6 +906,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&offset),
+                0,
                 string,
                 ArrayEncoding::Dynamic,
                 &mut budget
@@ -891,6 +916,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&offset),
+                0,
                 string,
                 ArrayEncoding::Dynamic,
                 &mut Budget::new(0, 100, 100, 8)
@@ -900,6 +926,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&39i32.to_le_bytes()),
+                0,
                 string,
                 ArrayEncoding::Dynamic,
                 &mut budget
@@ -916,6 +943,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&[0xff, 0xff]),
+                0,
                 scalar,
                 ArrayEncoding::Dynamic,
                 &mut budget
@@ -925,6 +953,7 @@ mod tests {
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&[0xff]),
+                0,
                 scalar,
                 ArrayEncoding::Dynamic,
                 &mut budget
@@ -959,6 +988,7 @@ mod tests {
             assert_eq!(
                 tables.stored_value(
                     &mut Cursor::new(&offset),
+                    0,
                     ty,
                     ArrayEncoding::Dynamic,
                     &mut exact
@@ -973,6 +1003,7 @@ mod tests {
                 assert_eq!(
                     tables.stored_value(
                         &mut Cursor::new(&offset),
+                        0,
                         ty,
                         ArrayEncoding::Dynamic,
                         &mut budget
@@ -1001,6 +1032,7 @@ mod tests {
                 if hash == 10 {
                     found = Some(tables.stored_value(
                         cursor,
+                        0,
                         FieldType {
                             kind: Kind::String,
                             array: false,
@@ -1339,3 +1371,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "bounded_guid_tests.rs"]
+mod guid_tests;
