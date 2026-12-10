@@ -4,6 +4,8 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Collision fall-height fallback:** When a map has no configured fall height, derive a fallback from nonempty movement collision geometry without overriding authored heights. Verified with synthetic room preparation; original-client acceptance remains open.
+
 - **Stage 1 `memcpy-fixes` integration (`orpheus-assets`, `orpheus-collision`, `orpheus-statescript`):** Ported verified donor data, expression, VM, and spatial primitives onto the refactored multi-crate `rust` tree, including model hardpoint `reference_frames`/`local_rotation` export, `RaycastReceiver` metadata, radian trig opcodes, zero-default direction limits, priority-only stack watches, entity relation/friendship/anchor selectors, scalar `PlayScript` parameter preservation, hero gameplay resource selectors, `TrackRay` reference origins, foreign target body generation tracking, dynamic view target profiles with native filter masks, target subscript recipient aura/attachment, timed `ModifyHealth` period spread, authored entity & persistent message lifecycles, timed `MoveTo` latching, wall-climb airborne budget/contact feedback/wall-pose states, zero motion curve guards, `CharacterBody` probe helpers, cooldown reset link retention, root teleport expiry, animation hold lifecycle, button condition recheck, and `CreateEntity` selector resolution.
 
 ## v0.1.1 - 2026-12-07

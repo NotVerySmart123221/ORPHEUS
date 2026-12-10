@@ -766,6 +766,9 @@ impl SceneAssets {
         simulation.enable_authored_elimination_feedback();
         simulation.set_map_guid(map.map_guid);
         let mut environment = self.environment.for_map(map.map_guid);
+        if ground.triangles().triangle_count() > 0 {
+            environment.use_collision_fallback(ground.triangles().lowest());
+        }
         environment.ultimate_station = environment
             .ultimate_station
             .filter(|station| station.enabled(map.mode_guid));

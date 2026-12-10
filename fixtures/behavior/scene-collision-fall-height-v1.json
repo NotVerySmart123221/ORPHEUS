@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "case_id": "scene-collision-fall-height.synthetic.v1",
+  "evidence": "synthetic-rust",
+  "movement_triangles": [
+    [[-2, -12, -2], [2, -12, -2], [-2, -12, 2]]
+  ],
+  "lowest": -12.0,
+  "fallback_height": -112.0,
+  "authored_height": -30.0
+}

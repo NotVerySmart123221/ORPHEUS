@@ -2363,7 +2363,7 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
             )
         })
         .collect();
-    let assets = SceneAssets {
+    let mut assets = SceneAssets {
         junkenstein_validation: None,
         collision: collision_dir.clone(),
         trace_contacts: false,
@@ -2453,5 +2453,66 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         other_station_creates.is_empty(),
         "non-matching mode must not emit ultimate_station visual creates"
     );
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/scene-collision-fall-height-v1.json"
+    ))
+    .unwrap();
+    let lowest = fixture["lowest"].as_f64().unwrap();
+    let fallback = fixture["fallback_height"].as_f64().unwrap();
+    let authored = fixture["authored_height"].as_f64().unwrap();
+    assert_eq!(fallback, crate::mover::abyss_floor(lowest));
+    let empty_env = &matching.simulation().config().environment;
+    assert!(!empty_env.lethal_at([0.0, fallback, 0.0]));
+    assert!(!empty_env.lethal_at([0.0, 0.0, 0.0]));
+
+    let triangles: Vec<[[f32; 3]; 3]> =
+        serde_json::from_value(fixture["movement_triangles"].clone()).unwrap();
+    let cache = crate::collision_cache::CollisionCache {
+        header: serde_json::from_value(json!({
+            "meshes": [[triangles.len() * 3, triangles.len()]],
+            "hulls": 0, "models": 0, "placements": 0, "identifiers": []
+        }))
+        .unwrap(),
+        meshes: vec![crate::collision_cache::Mesh {
+            vertices: triangles.iter().flatten().copied().collect(),
+            triangles: (0..triangles.len() as i32)
+                .map(|i| crate::collision_cache::Triangle {
+                    corners: [3 * i, 3 * i + 2, 3 * i + 1],
+                    wings: [-1; 3],
+                    mask: MOVER_CATEGORY,
+                    surface: 0,
+                })
+                .collect(),
+        }],
+        hulls: vec![],
+        models: vec![],
+        placements: vec![],
+    };
+    let ground = Arc::new(CollisionScene::movement_probe(&cache, &BTreeSet::new()).unwrap());
+    assert_eq!(ground.triangles().lowest(), lowest);
+    assert!(ground.triangles().triangle_count() > 0);
+    {
+        let mut collisions = assets.shared.collisions.lock().unwrap();
+        for (_, collision) in collisions.iter_mut() {
+            collision.ground = Arc::clone(&ground);
+        }
+    }
+    let prepared = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
+    let env = &prepared.simulation().config().environment;
+    assert!(env.lethal_at([0.0, fallback, 0.0]));
+    assert!(!env.lethal_at([0.0, fallback + 0.01, 0.0]));
+
+    let shared = Arc::get_mut(&mut assets.shared).unwrap();
+    shared.environment = EnvironmentCatalog::from_json(
+        &json!({"version": 1, "maps": {
+            format!("0x{map_guid:016X}"): {"fall_height": authored, "lethal_volumes": []}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let prepared = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
+    let env = &prepared.simulation().config().environment;
+    assert!(env.lethal_at([0.0, authored, 0.0]));
+    assert!(!env.lethal_at([0.0, authored + 0.01, 0.0]));
     let _ = fs::remove_dir_all(&collision_dir);
 }
