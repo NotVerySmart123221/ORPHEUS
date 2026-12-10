@@ -9,7 +9,8 @@
 
 #![forbid(unsafe_code)]
 
-#[allow(dead_code)] // isolated infrastructure for a future bounded reader
+#[allow(dead_code)]
+// the table/value primitives; `visit_instance` and `charge_value` are exercised only by tests
 mod bounded;
 mod read;
 pub mod types;
@@ -18,6 +19,36 @@ use std::fmt;
 
 pub use read::read;
 pub use types::{Kind, Types};
+
+/// Cumulative decode allowances for [`read_bounded`].
+///
+/// These bound total work and allocation, not live heap usage: every
+/// traversal, clone and reservation is charged before it happens, and a
+/// rejected charge still counts the work already performed.
+#[derive(Clone, Copy, Debug)]
+pub struct BudgetLimits {
+    /// Total decoded payload bytes a decode may allocate.
+    pub memory: usize,
+    /// Total decoded elements: array entries, object fields, map entries.
+    pub elements: usize,
+    /// Total cursor operations: reads, table and bag walks, lookups.
+    pub operations: usize,
+    /// Maximum nesting depth of inline objects and arrays.
+    pub depth: usize,
+}
+
+/// Decode an STUv2 asset under explicit cumulative budgets. Unlike [`read`],
+/// rejects STUv1 (`DUTS`/`STUD`) and validates every table, span and
+/// reference before allocating from untrusted counts. Equivalent to `read`
+/// on well-formed V2 input, as the crate's bounded tests verify.
+pub fn read_bounded(bytes: &[u8], limits: BudgetLimits) -> Result<Asset, Error> {
+    match bounded::decode_bounded(bytes, limits) {
+        Ok(asset) => Ok(asset),
+        Err(bounded::BoundError::Malformed) => Err(Error("corrupt STUv2 asset".into())),
+        Err(bounded::BoundError::Limit) => Err(Error("STUv2 decode budget exceeded".into())),
+        Err(bounded::BoundError::Unsupported) => Err(Error("unsupported STUv2 feature".into())),
+    }
+}
 
 /// A decoded asset: its instances by index, `None` where the class is unknown.
 #[derive(Debug)]

@@ -4,7 +4,7 @@ use std::mem::size_of;
 use std::ops::Range;
 
 use crate::{
-    Asset, Object, Value,
+    Asset, BudgetLimits, Object, Value,
     read::{crc64, decode_guid},
     types::{FieldType, Kind, Types},
 };
@@ -865,6 +865,19 @@ fn read_i32(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<i32, BoundEr
 
 fn read_i64(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<i64, BoundError> {
     Ok(i64::from_le_bytes(read_array(cursor, budget)?))
+}
+
+/// The public bounded entry point: validate the tables, then decode every
+/// instance, all under one cumulative budget.
+pub(crate) fn decode_bounded(bytes: &[u8], limits: BudgetLimits) -> Result<Asset, BoundError> {
+    let mut budget = Budget::new(
+        limits.memory,
+        limits.elements,
+        limits.operations,
+        limits.depth,
+    );
+    let tables = parse_v2(bytes, &mut budget)?;
+    tables.decode_instances(&mut budget)
 }
 
 #[cfg(test)]
