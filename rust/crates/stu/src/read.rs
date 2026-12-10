@@ -271,6 +271,23 @@ impl Reader<'_> {
 }
 
 #[cfg(test)]
+pub(crate) fn legacy_object_for_test(
+    data: &[u8],
+    field_bags: Vec<Vec<(u32, i32)>>,
+    class: u32,
+) -> Result<Object, Error> {
+    Reader {
+        types: Types::get(),
+        data: Cursor::new(data),
+        dynamic: Cursor::new(&[]),
+        field_bags,
+        checksum: 0,
+        instance_count: 0,
+    }
+    .object(class)
+}
+
+#[cfg(test)]
 pub(crate) fn legacy_map_for_test(
     data: &[u8],
     dynamic: &[u8],
@@ -667,6 +684,10 @@ pub(crate) fn crc64(bytes: &[u8]) -> u64 {
     }
     !crc
 }
+
+#[cfg(test)]
+#[path = "read_inline_tests.rs"]
+mod inline_tests;
 
 #[cfg(test)]
 mod tests {
