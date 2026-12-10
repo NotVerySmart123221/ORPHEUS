@@ -39,8 +39,10 @@ pub struct BudgetLimits {
 
 /// Decode an STUv2 asset under explicit cumulative budgets. Unlike [`read`],
 /// rejects STUv1 (`DUTS`/`STUD`) and validates every table, span and
-/// reference before allocating from untrusted counts. Equivalent to `read`
-/// on well-formed V2 input, as the crate's bounded tests verify.
+/// reference before allocating from untrusted counts. Supported, well-formed
+/// V2 inputs are intended to match `read`; malformed or unsupported layouts
+/// can instead be rejected, including dangling references that `read` maps to
+/// null and map references with nonzero high bits.
 pub fn read_bounded(bytes: &[u8], limits: BudgetLimits) -> Result<Asset, Error> {
     match bounded::decode_bounded(bytes, limits) {
         Ok(asset) => Ok(asset),
