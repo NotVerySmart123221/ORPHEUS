@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+#[allow(dead_code)] // isolated infrastructure for a future bounded reader
+mod bounded;
 mod read;
 pub mod types;
 
