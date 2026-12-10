@@ -85,6 +85,47 @@ pub(crate) fn span(
     Ok(start..end)
 }
 
+/// A cursor confined to its own slice, independent of the original buffer.
+/// Successful reads and subspan creation each consume one operation; bytes are
+/// borrowed, so they do not consume allocation allowance.
+#[derive(Debug)]
+pub(crate) struct Cursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Cursor<'a> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, position: 0 }
+    }
+
+    pub(crate) fn read(&mut self, len: usize, budget: &mut Budget) -> Result<&'a [u8], BoundError> {
+        let range = span(self.position, len, 1, self.bytes.len())?;
+        let bytes = self.bytes.get(range.clone()).ok_or(BoundError::Malformed)?;
+        budget.charge(0, 0, 1)?;
+        self.position = range.end;
+        Ok(bytes)
+    }
+
+    /// The parent advances only when the nested operation succeeds. Work
+    /// already performed inside a failing operation remains charged.
+    pub(crate) fn subspan<T>(
+        &mut self,
+        len: usize,
+        budget: &mut Budget,
+        f: impl FnOnce(&mut Cursor<'a>, &mut Budget) -> Result<T, BoundError>,
+    ) -> Result<T, BoundError> {
+        let range = span(self.position, len, 1, self.bytes.len())?;
+        let bytes = self.bytes.get(range.clone()).ok_or(BoundError::Malformed)?;
+        let result = budget.nested(|budget| {
+            budget.charge(0, 0, 1)?;
+            f(&mut Cursor::new(bytes), budget)
+        })?;
+        self.position = range.end;
+        Ok(result)
+    }
+}
+
 /// Validated V2 table and buffer ranges, not a decoded or fully validated asset.
 ///
 /// This stage checks table structure and sequential instance extents only. It
@@ -185,6 +226,78 @@ mod tests {
 
     fn allowance() -> Budget {
         Budget::new(1024, 100, 100, 4)
+    }
+
+    #[test]
+    fn cursor_bounds_nested_fields_and_instances() {
+        let bytes = [1, 2, 3, 4];
+        let mut cursor = Cursor::new(&bytes);
+        let mut budget = Budget::new(0, 0, 10, 2);
+        cursor
+            .subspan(2, &mut budget, |instance, budget| {
+                instance.subspan(1, budget, |field, budget| {
+                    assert_eq!(field.read(1, budget), Ok(&bytes[..1]));
+                    assert_eq!(field.read(1, budget), Err(BoundError::Malformed));
+                    Ok(())
+                })?;
+                assert_eq!(instance.read(1, budget), Ok(&bytes[1..2]));
+                assert_eq!(instance.read(1, budget), Err(BoundError::Malformed));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(cursor.read(2, &mut budget), Ok(&bytes[2..]));
+        assert_eq!(cursor.read(0, &mut budget), Ok(&bytes[4..]));
+    }
+
+    #[test]
+    fn cursor_failures_are_atomic_and_overflow_checked() {
+        let bytes = [1, 2];
+        let mut cursor = Cursor::new(&bytes);
+        let mut budget = Budget::new(0, 0, 1, 1);
+        assert_eq!(
+            cursor.read(usize::MAX, &mut budget),
+            Err(BoundError::Malformed)
+        );
+        assert_eq!(
+            cursor.subspan(3, &mut budget, |_, _| Ok(())),
+            Err(BoundError::Malformed)
+        );
+        assert_eq!(cursor.read(1, &mut budget), Ok(&bytes[..1]));
+        assert_eq!(cursor.read(1, &mut budget), Err(BoundError::Limit));
+        assert_eq!(cursor.position, 1);
+        let mut budget = Budget::new(0, 0, 1, 1);
+        assert_eq!(
+            cursor.read(usize::MAX, &mut budget),
+            Err(BoundError::Malformed)
+        );
+        assert_eq!(cursor.read(1, &mut budget), Ok(&bytes[1..]));
+    }
+
+    #[test]
+    fn cursor_reprocessing_and_depth_are_charged() {
+        let bytes = [1, 2];
+        let mut cursor = Cursor::new(&bytes);
+        let mut budget = Budget::new(0, 0, 4, 1);
+        for _ in 0..2 {
+            assert_eq!(
+                cursor.subspan(1, &mut budget, |child, budget| {
+                    assert_eq!(child.read(1, budget), Ok(&bytes[..1]));
+                    Err::<(), _>(BoundError::Malformed)
+                }),
+                Err(BoundError::Malformed)
+            );
+            assert_eq!(cursor.position, 0);
+        }
+        assert_eq!(cursor.read(1, &mut budget), Err(BoundError::Limit));
+        let mut budget = Budget::new(0, 0, 2, 1);
+        assert_eq!(
+            cursor.subspan(1, &mut budget, |child, budget| {
+                child.subspan(1, budget, |_, _| Ok(()))
+            }),
+            Err(BoundError::Limit)
+        );
+        assert_eq!(cursor.position, 0);
+        assert_eq!(cursor.read(1, &mut budget), Ok(&bytes[..1]));
     }
 
     #[test]
