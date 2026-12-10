@@ -302,7 +302,7 @@ pub(crate) fn parse_v2<'a>(
 }
 
 impl<'a> V2Tables<'a> {
-    /// Reads supported stored values only; maps, inline objects and
+    /// Reads supported stored values only; inline objects and
     /// defaults are not implemented. This is not a complete asset decoder.
     /// For arrays the caller must select the encoding from the resolved stored
     /// field size and kind, as in the legacy reader. Inline is unsupported.
@@ -314,7 +314,7 @@ impl<'a> V2Tables<'a> {
         array_encoding: ArrayEncoding,
         budget: &mut Budget,
     ) -> Result<Value, BoundError> {
-        if matches!(ty.kind, Kind::Map | Kind::Inline(_)) {
+        if matches!(ty.kind, Kind::Inline(_)) || (ty.array && matches!(ty.kind, Kind::Map)) {
             return Err(BoundError::Unsupported);
         }
         budget.charge(0, 1, 1)?;
@@ -325,6 +325,54 @@ impl<'a> V2Tables<'a> {
             return Err(BoundError::Unsupported);
         }
         budget.nested(|budget| self.stored_array(field, hash, ty.kind, budget))
+    }
+
+    fn stored_map(&self, field: &mut Cursor<'a>, budget: &mut Budget) -> Result<Value, BoundError> {
+        let offset = read_i32(field, budget)?;
+        if offset == -1 {
+            return Ok(Value::Map(Vec::new()));
+        }
+        let mut header = self.dynamic_cursor(nonnegative(i64::from(offset))?)?;
+        let table_size = nonnegative(i64::from(read_i32(&mut header, budget)?))?;
+        if table_size == 0 {
+            return Ok(Value::Map(Vec::new()));
+        }
+        header.read(4, budget)?;
+        let table = nonnegative(read_i64(&mut header, budget)?)?;
+        let entries = nonnegative(read_i64(&mut header, budget)?)?;
+        let mut slots = self.dynamic_cursor(table)?;
+        let table_range = span(0, table_size, 4, slots.bytes.len())?;
+        slots.position = table_range
+            .end
+            .checked_sub(4)
+            .ok_or(BoundError::Malformed)?;
+        let count = usize::try_from(u32::from_le_bytes(read_array(&mut slots, budget)?))
+            .map_err(|_| BoundError::Malformed)?;
+        let mut data = self.dynamic_cursor(entries)?;
+        span(0, count, 16, data.bytes.len())?;
+        charge_buffer::<(u64, Option<usize>)>(count, budget)?;
+        let mut map = Vec::new();
+        map.try_reserve_exact(count)
+            .map_err(|_| BoundError::Limit)?;
+        for _ in 0..count {
+            let key = u64::from_le_bytes(read_array(&mut data, budget)?);
+            let raw = u64::from_le_bytes(read_array(&mut data, budget)?);
+            if raw >> 32 != 0 {
+                return Err(BoundError::Unsupported);
+            }
+            let index = raw as u32 as i32;
+            let value = if index == -1 {
+                None
+            } else {
+                let index = nonnegative(i64::from(index))?;
+                if index >= self.instances.len() / 16 {
+                    return Err(BoundError::Malformed);
+                }
+                Some(index)
+            };
+            map.push((key, value));
+        }
+        Ok(Value::Map(map))
     }
 
     fn stored_array(
@@ -503,7 +551,8 @@ impl<'a> V2Tables<'a> {
                 }
                 Value::String(value)
             }
-            Kind::Map | Kind::Inline(_) => return Err(BoundError::Unsupported),
+            Kind::Map => return self.stored_map(cursor, budget),
+            Kind::Inline(_) => return Err(BoundError::Unsupported),
         })
     }
     /// Visits stored field spans for one known instance. The caller decides
@@ -763,19 +812,6 @@ mod tests {
                 Err(BoundError::Malformed)
             );
         }
-        assert_eq!(
-            tables.stored_value(
-                &mut Cursor::new(&offset),
-                0,
-                FieldType {
-                    kind: Kind::Map,
-                    array: false
-                },
-                ArrayEncoding::Dynamic,
-                &mut budget
-            ),
-            Err(BoundError::Unsupported)
-        );
         assert_eq!(
             tables.stored_value(
                 &mut Cursor::new(&offset),
@@ -1375,3 +1411,7 @@ mod tests {
 #[cfg(test)]
 #[path = "bounded_guid_tests.rs"]
 mod guid_tests;
+
+#[cfg(test)]
+#[path = "bounded_map_tests.rs"]
+mod map_tests;

@@ -270,6 +270,23 @@ impl Reader<'_> {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn legacy_map_for_test(
+    data: &[u8],
+    dynamic: &[u8],
+    count: usize,
+) -> Result<Value, Error> {
+    Reader {
+        types: Types::get(),
+        data: Cursor::new(data),
+        dynamic: Cursor::new(dynamic),
+        field_bags: Vec::new(),
+        checksum: 0,
+        instance_count: count,
+    }
+    .map()
+}
+
 pub(crate) fn decode_guid(field: u32, checksum: u64, stored: u64) -> u64 {
     if stored == 0 {
         return 0;
