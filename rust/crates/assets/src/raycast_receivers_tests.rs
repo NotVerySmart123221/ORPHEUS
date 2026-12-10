@@ -31,16 +31,24 @@ fn make_chunked_00c(chunks_in: &[([u8; 4], &[u8])]) -> Vec<u8> {
 }
 
 #[test]
-fn receiver_rejects_truncated_chunk_container_instead_of_empty_success() {
+fn receiver_malformed_containers_degrade_to_no_receiver_never_abort() {
+    // The container walk mirrors the proven legacy `model::chunks` policy:
+    // real 104319 files carry trailing chunks that overrun the buffer, so a
+    // malformed container stops the walk and yields no MSTU (a recorded
+    // skip at the attach level) instead of failing the whole derivation.
     let empty = make_chunked_00c(&[]);
     assert!(model_receiver_triangles(&empty).unwrap().is_empty());
     let mut truncated = make_chunked_00c(&[(*b"MSTU", &[0; 16])]);
     truncated.truncate(truncated.len() - 1);
-    assert!(model_receiver_triangles(&truncated).is_err());
+    assert!(model_receiver_triangles(&truncated).unwrap().is_empty());
     let mut bad_tail = make_chunked_00c(&[(*b"TEST", &[0; 4]), (*b"NEXT", &[0; 4])]);
     let second_tag = 16 + 16 + 4 + 12;
     bad_tail[second_tag..second_tag + 2].copy_from_slice(&0u16.to_le_bytes());
-    assert!(model_receiver_triangles(&bad_tail).is_err());
+    assert!(model_receiver_triangles(&bad_tail).unwrap().is_empty());
+    // A present, well-formed MSTU still decodes strictly (covered by the
+    // binary capsule test); corruption inside it still errors, not skips.
+    let short_mstu = make_chunked_00c(&[(*b"MSTU", &[0; 8])]);
+    assert!(model_receiver_triangles(&short_mstu).is_err());
 }
 
 #[test]
@@ -443,7 +451,7 @@ fn entity_refs_policy_and_graph_store_roundtrip_work_across_all_three_tables() {
             .get("raycast_receiver")
             .is_none()
     );
-    assert_eq!(bundle["raycast_receiver_metadata"]["version"], 1);
+    assert_eq!(bundle["raycast_receiver_metadata"]["version"], 2);
     assert_eq!(bundle["raycast_receiver_metadata"]["build"], BUILD);
 
     // Verify produced record JSON format deserializes cleanly into orpheus_statescript::GraphStore.

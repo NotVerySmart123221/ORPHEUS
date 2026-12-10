@@ -240,10 +240,15 @@ pub fn receiver_policy(asset: &Asset) -> Result<ReceiverPolicy> {
 /// (filtered strictly to `RAY_MESH_HOLDER = 0x0006_6F4C`) with `mskl`
 /// reference-bone transforms applied.
 ///
-/// Rejects truncated headers, invalid skeleton hierarchies, missing reference
-/// bones, unsupported receiver shape classes, malformed meshes/hulls/capsules,
-/// and non-finite vertices rather than silently dropping broken geometry.
+/// The container walk mirrors the proven legacy `model::chunks` semantics
+/// exactly — clamp the declared total to the real file length and stop at
+/// the first chunk that does not fit, instead of rejecting the file: real
+/// 104319 containers carry trailing chunks whose declared payload runs
+/// past the buffer. Whatever `MSTU` the walk does find is then decoded
+/// strictly (headers, skeleton, holder, finite vertices), so corruption
+/// inside a present chunk still fails instead of silently dropping.
 fn receiver_chunks(data: &[u8]) -> Result<HashMap<[u8; 4], &[u8]>> {
+    const CHUNK_TAG: u16 = 0xC65C;
     if data.len() < 16 || u32_le(data, 0) != 0xF123_456F {
         return Err(asset_error("invalid chunked .00C header"));
     }
@@ -253,41 +258,26 @@ fn receiver_chunks(data: &[u8]) -> Result<HashMap<[u8; 4], &[u8]>> {
             .map_err(|_| asset_error("invalid chunk size"))?,
     ))
     .map_err(|_| asset_error("negative chunked .00C size"))?;
-    if total < 16 || total > data.len() {
-        return Err(asset_error("truncated chunked .00C container"));
-    }
+    let limit = total.min(data.len());
     let mut out = HashMap::new();
     let mut pos = 16usize;
-    while pos < total {
-        let start = pos
-            .checked_add(16)
-            .filter(|&end| end <= total)
-            .ok_or_else(|| asset_error("truncated .00C chunk header"))?;
-        let serialized = usize::try_from(i32::from_le_bytes(
-            data[pos + 4..pos + 8]
-                .try_into()
-                .map_err(|_| asset_error("invalid serialized chunk size"))?,
-        ))
-        .map_err(|_| asset_error("negative serialized chunk size"))?;
-        let length = usize::try_from(i32::from_le_bytes(
-            data[pos + 8..pos + 12]
-                .try_into()
-                .map_err(|_| asset_error("invalid chunk size"))?,
-        ))
-        .map_err(|_| asset_error("negative chunk size"))?;
-        if u16_le(data, pos + 12) != 0xC65C {
-            return Err(asset_error("invalid .00C chunk tag"));
+    while pos + 16 <= limit {
+        let serialized = i32::from_le_bytes(data[pos + 4..pos + 8].try_into().expect("i32"));
+        let length = i32::from_le_bytes(data[pos + 8..pos + 12].try_into().expect("i32"));
+        if u16_le(data, pos + 12) != CHUNK_TAG || serialized < 0 || length < 0 {
+            break;
         }
-        let end = start
-            .checked_add(length)
-            .filter(|&end| end <= total)
-            .ok_or_else(|| asset_error("truncated .00C chunk payload"))?;
-        let next = start
-            .checked_add(serialized.max(length))
-            .filter(|&next| next <= total)
-            .ok_or_else(|| asset_error("truncated .00C serialized chunk"))?;
         let id = [data[pos + 3], data[pos + 2], data[pos + 1], data[pos]];
+        let start = pos + 16;
+        let end = start
+            .checked_add(length as usize)
+            .filter(|&end| end <= data.len());
+        let Some(end) = end else { break };
         out.entry(id).or_insert(&data[start..end]);
+        let next = start
+            .checked_add(serialized.max(length) as usize)
+            .filter(|next| *next > pos);
+        let Some(next) = next else { break };
         pos = next;
     }
     Ok(out)
@@ -419,6 +409,14 @@ pub fn attach_raycast_receivers_with_loader(
     let mut model_cache: HashMap<u64, (Vec<Triangle>, String)> = HashMap::new();
     let mut policy_cache: HashMap<u64, ReceiverPolicy> = HashMap::new();
     let mut records: BTreeMap<String, Json> = BTreeMap::new();
+    let mut skipped: Vec<Json> = Vec::new();
+    let mut skip = |guid_key: String, what: &str, reason: String| {
+        skipped.push(json!({
+            "guid": guid_key,
+            "stage": what,
+            "reason": reason,
+        }));
+    };
 
     for guid_key in definitions {
         let entity_guid = parse_hex_guid(&guid_key)?;
@@ -427,8 +425,37 @@ pub fn attach_raycast_receivers_with_loader(
             continue;
         };
         if let std::collections::hash_map::Entry::Vacant(entry) = model_cache.entry(model_guid) {
-            let model_bytes = read_model(model_guid)?;
-            let triangles = model_receiver_triangles(&model_bytes)?;
+            let model_bytes = match read_model(model_guid) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    skip(
+                        guid_key.clone(),
+                        "model",
+                        format!("{model_guid:016X}: {error}"),
+                    );
+                    continue;
+                }
+            };
+            // A malformed or receiver-less model degrades to a recorded
+            // skip: one odd retail file must not abort the whole graph
+            // derivation, and the metadata entry keeps the loss reviewable.
+            let (triangles, error) = match model_receiver_triangles(&model_bytes) {
+                Ok(triangles) => (triangles, None),
+                Err(error) => (Vec::new(), Some(error)),
+            };
+            if let Some(error) = error {
+                skip(
+                    guid_key.clone(),
+                    "triangles",
+                    format!("{model_guid:016X}: {error}"),
+                );
+            } else if triangles.is_empty() {
+                skip(
+                    guid_key.clone(),
+                    "triangles",
+                    format!("{model_guid:016X}: no receiver shapes"),
+                );
+            }
             let sha256 = sha256_hex(&model_bytes);
             entry.insert((triangles, sha256));
         }
@@ -438,8 +465,18 @@ pub fn attach_raycast_receivers_with_loader(
         }
         if let std::collections::hash_map::Entry::Vacant(entry) = policy_cache.entry(receiver_guid)
         {
-            let receiver_asset = read_receiver(receiver_guid)?;
-            let policy = receiver_policy(&receiver_asset)?;
+            let policy =
+                match read_receiver(receiver_guid).and_then(|asset| receiver_policy(&asset)) {
+                    Ok(policy) => policy,
+                    Err(error) => {
+                        skip(
+                            guid_key.clone(),
+                            "policy",
+                            format!("{receiver_guid:016X}: {error}"),
+                        );
+                        continue;
+                    }
+                };
             entry.insert(policy);
         }
         let policy = &policy_cache[&receiver_guid];
@@ -477,10 +514,11 @@ pub fn attach_raycast_receivers_with_loader(
     root.insert(
         "raycast_receiver_metadata".into(),
         json!({
-            "version": 1,
+            "version": 2,
             "build": BUILD,
             "definition_catalog_sha256": catalog_sha256,
             "imported": imported,
+            "skipped": skipped,
         }),
     );
     Ok(imported)

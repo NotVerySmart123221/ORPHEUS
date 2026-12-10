@@ -573,3 +573,90 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
     orpheus_statescript::script_graph::GraphStore::load(temp.path().join(graphs::GAME_GRAPHS))
         .expect("pure-Rust derived game_graphs_174.json.gz must load in GraphStore");
 }
+
+/// Live receiver acceptance on retail 104319: the Baptiste Amplification
+/// Matrix entity definition must extract through the bounded reader with
+/// the donor-documented control values (receiver resource `000000000051.098`,
+/// default flags 0, the `010B` query override, four model triangles).
+#[ignore = "requires ORPHEUS_GAME_DIR"]
+#[test]
+fn raycast_receiver_extraction_matches_donor_control_on_live_104319() {
+    let game_dir = env_path("ORPHEUS_GAME_DIR");
+    // A persistent pack cache avoids rederiving the full pack on every run;
+    // fall back to a throwaway temp dir when the variable is unset.
+    let owned_pack;
+    let pack_dir = match std::env::var("ORPHEUS_LIVE_PACK_DIR") {
+        Ok(path) => std::path::PathBuf::from(path),
+        Err(_) => {
+            owned_pack = tempfile::tempdir().unwrap();
+            owned_pack.path().join("runtime-104319")
+        }
+    };
+    orpheus_assets::cache::ensure_pack_auto(&game_dir, None, &pack_dir).unwrap();
+
+    let graphs_path = pack_dir.join(orpheus_assets::graphs::GAME_GRAPHS);
+    let raw = fs::read(&graphs_path).unwrap();
+    let mut decoder = flate2::read::GzDecoder::new(&raw[..]);
+    let mut json_bytes = Vec::new();
+    std::io::Read::read_to_end(&mut decoder, &mut json_bytes).unwrap();
+    let bundle: serde_json::Value = serde_json::from_slice(&json_bytes).unwrap();
+
+    let metadata = bundle
+        .get("raycast_receiver_metadata")
+        .expect("derived bundle must publish raycast_receiver_metadata");
+    let imported = metadata["imported"].as_array().unwrap();
+    assert!(
+        !imported.is_empty(),
+        "retail 104319 must import at least one raycast receiver"
+    );
+
+    const MATRIX: &str = "0x0400000000002B50";
+    let mut found = None;
+    for table in ["bodies", "entities", "persistent_projectiles"] {
+        if let Some(record) = bundle[table][MATRIX]["raycast_receiver"].as_object() {
+            found = Some((table, record));
+            break;
+        }
+    }
+    let (table, record) =
+        found.expect("the Baptiste Matrix definition must carry a raycast receiver record");
+    assert_eq!(
+        record["resource"].as_str().unwrap(),
+        "000000000051.098",
+        "receiver policy resource for {MATRIX} ({table})"
+    );
+    assert_eq!(record["default_flags"].as_u64(), Some(0));
+    let triangles = record["triangles"].as_array().unwrap();
+    assert_eq!(
+        triangles.len(),
+        4,
+        "donor control extracts four model triangles for {MATRIX} ({table})"
+    );
+    let queries: Vec<&str> = record["overrides"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o["queries"].as_array())
+        .flatten()
+        .filter_map(|q| q.as_str())
+        .collect();
+    assert!(
+        queries.contains(&"00000000010B.097"),
+        "the {MATRIX} receiver must register the 010B query override: {queries:?}"
+    );
+    assert!(
+        !record["model_sha256"].as_str().unwrap_or("").is_empty(),
+        "the {MATRIX} receiver must pin its model digest"
+    );
+    for triangle in triangles {
+        assert_eq!(
+            triangle.as_array().map(Vec::as_slice).unwrap_or(&[]).len(),
+            3
+        );
+        for point in triangle.as_array().unwrap() {
+            for axis in point.as_array().unwrap() {
+                assert!(axis.as_f64().unwrap().is_finite());
+            }
+        }
+    }
+}
