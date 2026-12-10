@@ -3,12 +3,22 @@
 use std::mem::size_of;
 use std::ops::Range;
 
-use crate::Value;
+use crate::{
+    Value,
+    types::{FieldType, Kind},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BoundError {
     Malformed,
     Limit,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArrayEncoding {
+    Inline,
+    Dynamic,
 }
 
 /// Cumulative work and allocation allowances, not a measure of live heap usage.
@@ -162,6 +172,10 @@ impl<'a> Cursor<'a> {
         Self { bytes, position: 0 }
     }
 
+    pub(crate) fn stored_len(&self) -> usize {
+        self.bytes.len()
+    }
+
     pub(crate) fn read(&mut self, len: usize, budget: &mut Budget) -> Result<&'a [u8], BoundError> {
         let range = span(self.position, len, 1, self.bytes.len())?;
         let bytes = self.bytes.get(range.clone()).ok_or(BoundError::Malformed)?;
@@ -285,6 +299,200 @@ pub(crate) fn parse_v2<'a>(
 }
 
 impl<'a> V2Tables<'a> {
+    /// Reads supported stored values only; maps, inline objects, GUIDs and
+    /// defaults are not implemented. This is not a complete asset decoder.
+    /// For arrays the caller must select the encoding from the resolved stored
+    /// field size and kind, as in the legacy reader. Inline is unsupported.
+    pub(crate) fn stored_value(
+        &self,
+        field: &mut Cursor<'a>,
+        ty: FieldType,
+        array_encoding: ArrayEncoding,
+        budget: &mut Budget,
+    ) -> Result<Value, BoundError> {
+        if matches!(ty.kind, Kind::Map | Kind::Inline(_) | Kind::Guid) {
+            return Err(BoundError::Unsupported);
+        }
+        budget.charge(0, 1, 1)?;
+        if !ty.array {
+            return self.stored_single(field, ty.kind, false, budget);
+        }
+        if array_encoding == ArrayEncoding::Inline {
+            return Err(BoundError::Unsupported);
+        }
+        budget.nested(|budget| self.stored_array(field, ty.kind, budget))
+    }
+
+    fn stored_array(
+        &self,
+        field: &mut Cursor<'a>,
+        kind: Kind,
+        budget: &mut Budget,
+    ) -> Result<Value, BoundError> {
+        let stride = match kind {
+            Kind::Int { bytes, .. } if (1..=8).contains(&bytes) => usize::from(bytes),
+            Kind::F32 => 4,
+            Kind::F64 => 8,
+            Kind::Bytes(count) => usize::from(count),
+            Kind::Floats(count) => usize::from(count)
+                .checked_mul(4)
+                .ok_or(BoundError::Malformed)?,
+            Kind::Embed => 8,
+            Kind::String => 16,
+            _ => return Err(BoundError::Unsupported),
+        };
+        let offset = read_i32(field, budget)?;
+        if offset == -1 {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let mut header = self.dynamic_cursor(nonnegative(i64::from(offset))?)?;
+        let count = nonnegative(i64::from(read_i32(&mut header, budget)?))?;
+        if count == 0 {
+            return Ok(Value::Array(Vec::new()));
+        }
+        header.read(4, budget)?;
+        let offset = nonnegative(read_i64(&mut header, budget)?)?;
+        let mut elements = self.dynamic_cursor(offset)?;
+        span(0, count, stride, elements.bytes.len())?;
+        charge_buffer::<Value>(count, budget)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(count)
+            .map_err(|_| BoundError::Limit)?;
+        for _ in 0..count {
+            budget.charge(0, 1, 1)?;
+            values.push(self.stored_single(&mut elements, kind, true, budget)?);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn dynamic_cursor(&self, offset: usize) -> Result<Cursor<'a>, BoundError> {
+        let dynamic = self
+            .bytes
+            .get(self.dynamic.clone())
+            .ok_or(BoundError::Malformed)?;
+        Ok(Cursor::new(
+            dynamic.get(offset..).ok_or(BoundError::Malformed)?,
+        ))
+    }
+
+    fn stored_single(
+        &self,
+        cursor: &mut Cursor<'a>,
+        kind: Kind,
+        element: bool,
+        budget: &mut Budget,
+    ) -> Result<Value, BoundError> {
+        Ok(match kind {
+            Kind::Int { bytes, signed } => {
+                if !(1..=8).contains(&bytes) {
+                    return Err(BoundError::Unsupported);
+                }
+                let mut raw = [0; 8];
+                raw[..usize::from(bytes)].copy_from_slice(cursor.read(usize::from(bytes), budget)?);
+                let value = u64::from_le_bytes(raw);
+                if signed {
+                    let shift = 64 - u32::from(bytes) * 8;
+                    Value::Int(((value << shift) as i64) >> shift)
+                } else {
+                    Value::UInt(value)
+                }
+            }
+            Kind::F32 => Value::Float(f64::from(f32::from_le_bytes(read_array(cursor, budget)?))),
+            Kind::F64 => Value::Float(f64::from_le_bytes(read_array(cursor, budget)?)),
+            Kind::Bytes(count) => {
+                let bytes = cursor.read(usize::from(count), budget)?;
+                charge_buffer::<u8>(bytes.len(), budget)?;
+                let mut value = Vec::new();
+                value
+                    .try_reserve_exact(bytes.len())
+                    .map_err(|_| BoundError::Limit)?;
+                value.extend_from_slice(bytes);
+                Value::Bytes(value)
+            }
+            Kind::Floats(count) => {
+                let count = usize::from(count);
+                let bytes =
+                    cursor.read(count.checked_mul(4).ok_or(BoundError::Malformed)?, budget)?;
+                charge_buffer::<f32>(count, budget)?;
+                let mut values = Vec::new();
+                values
+                    .try_reserve_exact(count)
+                    .map_err(|_| BoundError::Limit)?;
+                for chunk in bytes.chunks_exact(4) {
+                    values.push(f32::from_le_bytes(
+                        chunk.try_into().map_err(|_| BoundError::Malformed)?,
+                    ));
+                }
+                Value::Floats(values)
+            }
+            Kind::Embed => {
+                let index = read_i32(cursor, budget)?;
+                if element {
+                    cursor.read(4, budget)?;
+                }
+                if index == -1 {
+                    Value::Null
+                } else {
+                    let index = nonnegative(i64::from(index))?;
+                    if index >= self.instances.len() / 16 {
+                        return Err(BoundError::Malformed);
+                    }
+                    Value::Instance(index)
+                }
+            }
+            Kind::String => {
+                let offset = if element {
+                    let offset = read_i64(cursor, budget)?;
+                    cursor.read(8, budget)?;
+                    offset
+                } else {
+                    let offset = read_i32(cursor, budget)?;
+                    if offset == -1 {
+                        return Ok(Value::Null);
+                    }
+                    i64::from(offset)
+                };
+                let mut header = self.dynamic_cursor(nonnegative(offset)?)?;
+                let size = nonnegative(i64::from(read_i32(&mut header, budget)?))?;
+                if size == 0 {
+                    return Ok(Value::String(String::new()));
+                }
+                header.read(4, budget)?;
+                let offset = nonnegative(read_i64(&mut header, budget)?)?;
+                let mut data = self.dynamic_cursor(offset)?;
+                let bytes = data.read(size, budget)?;
+                // Lossy UTF-8 can expand each input byte to three output bytes.
+                let capacity = size.checked_mul(3).ok_or(BoundError::Limit)?;
+                charge_buffer::<u8>(capacity, budget)?;
+                let mut value = String::new();
+                value
+                    .try_reserve_exact(capacity)
+                    .map_err(|_| BoundError::Limit)?;
+                let mut remaining = bytes;
+                while !remaining.is_empty() {
+                    match std::str::from_utf8(remaining) {
+                        Ok(valid) => {
+                            value.push_str(valid);
+                            break;
+                        }
+                        Err(error) => {
+                            let valid = error.valid_up_to();
+                            value.push_str(
+                                std::str::from_utf8(&remaining[..valid])
+                                    .map_err(|_| BoundError::Malformed)?,
+                            );
+                            value.push('\u{fffd}');
+                            let invalid = error.error_len().unwrap_or(remaining.len() - valid);
+                            remaining = &remaining[valid + invalid..];
+                        }
+                    }
+                }
+                Value::String(value)
+            }
+            Kind::Map | Kind::Inline(_) | Kind::Guid => return Err(BoundError::Unsupported),
+        })
+    }
     /// Visits stored field spans for one known instance. The caller decides
     /// which hashes it knows and applies defaults only after this succeeds.
     /// This does not validate field contents or dynamic references.
@@ -351,6 +559,24 @@ impl<'a> V2Tables<'a> {
         }
         Ok(class)
     }
+}
+
+fn read_array<const N: usize>(
+    cursor: &mut Cursor<'_>,
+    budget: &mut Budget,
+) -> Result<[u8; N], BoundError> {
+    cursor
+        .read(N, budget)?
+        .try_into()
+        .map_err(|_| BoundError::Malformed)
+}
+
+fn read_i32(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<i32, BoundError> {
+    Ok(i32::from_le_bytes(read_array(cursor, budget)?))
+}
+
+fn read_i64(cursor: &mut Cursor<'_>, budget: &mut Budget) -> Result<i64, BoundError> {
+    Ok(i64::from_le_bytes(read_array(cursor, budget)?))
 }
 
 #[cfg(test)]
@@ -478,6 +704,315 @@ mod tests {
         put(&mut bytes, 112, 43);
         put(&mut bytes, 116, 0);
         bytes
+    }
+
+    #[test]
+    fn stored_values_use_dynamic_offsets_and_strict_references() {
+        let mut bytes = v2_fields();
+        bytes.resize(200, 0);
+        put(&mut bytes, 24, 64);
+        put(&mut bytes, 28, 120);
+        // array header at dynamic offset 0, elements at offset 16
+        put(&mut bytes, 120, 2);
+        bytes[128..136].copy_from_slice(&16i64.to_le_bytes());
+        put(&mut bytes, 136, 0);
+        put(&mut bytes, 144, -1);
+        let mut budget = Budget::new(4096, 4096, 4096, 8);
+        let tables = parse_v2(&bytes, &mut budget).unwrap();
+        let offset = 0i32.to_le_bytes();
+        let array = FieldType {
+            kind: Kind::Embed,
+            array: true,
+        };
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&offset),
+                array,
+                ArrayEncoding::Dynamic,
+                &mut budget
+            ),
+            Ok(Value::Array(vec![Value::Instance(0), Value::Null]))
+        );
+        let ty = FieldType {
+            kind: Kind::Embed,
+            array: false,
+        };
+        for index in [-2i32, 2] {
+            assert_eq!(
+                tables.stored_value(
+                    &mut Cursor::new(&index.to_le_bytes()),
+                    ty,
+                    ArrayEncoding::Dynamic,
+                    &mut budget
+                ),
+                Err(BoundError::Malformed)
+            );
+        }
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&offset),
+                FieldType {
+                    kind: Kind::Map,
+                    array: false
+                },
+                ArrayEncoding::Dynamic,
+                &mut budget
+            ),
+            Err(BoundError::Unsupported)
+        );
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&offset),
+                array,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(0, 100, 100, 8)
+            ),
+            Err(BoundError::Limit)
+        );
+    }
+
+    #[test]
+    fn array_encoding_and_wire_spans_are_checked_before_allocation() {
+        let ty = FieldType {
+            kind: Kind::Embed,
+            array: true,
+        };
+        let mut bytes = v2_fields();
+        bytes.resize(152, 0);
+        put(&mut bytes, 24, 32);
+        put(&mut bytes, 28, 120);
+        put(&mut bytes, 120, 2);
+        bytes[128..136].copy_from_slice(&24i64.to_le_bytes());
+        let mut parse_budget = Budget::new(1000, 1000, 1000, 8);
+        let tables = parse_v2(&bytes, &mut parse_budget).unwrap();
+        let field = 0i32.to_le_bytes();
+        let mut cursor = Cursor::new(&field);
+        assert_eq!(cursor.stored_len(), 4);
+        assert_eq!(
+            tables.stored_value(
+                &mut cursor,
+                ty,
+                ArrayEncoding::Inline,
+                &mut Budget::new(1000, 1000, 1000, 8)
+            ),
+            Err(BoundError::Unsupported)
+        );
+        assert_eq!(cursor.position, 0);
+        // Only eight of sixteen element bytes fit: malformed takes precedence
+        // over an insufficient allocation allowance.
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&field),
+                ty,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(0, 1000, 1000, 8)
+            ),
+            Err(BoundError::Malformed)
+        );
+        for kind in [Kind::Embed, Kind::String] {
+            assert_eq!(
+                tables.stored_value(
+                    &mut Cursor::new(&field),
+                    FieldType { kind, array: true },
+                    ArrayEncoding::Dynamic,
+                    &mut Budget::new(4096, 4096, 4096, 8)
+                ),
+                Err(BoundError::Malformed)
+            );
+        }
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&(-1i32).to_le_bytes()),
+                ty,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(0, 100, 100, 8)
+            ),
+            Ok(Value::Array(vec![]))
+        );
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&(-2i32).to_le_bytes()),
+                ty,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(1000, 1000, 1000, 8)
+            ),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 120, -1);
+        let tables = parse_v2(&bytes, &mut parse_budget).unwrap();
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&field),
+                ty,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(1000, 1000, 1000, 8)
+            ),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 120, 1);
+        bytes[128..136].copy_from_slice(&(-1i64).to_le_bytes());
+        let tables = parse_v2(&bytes, &mut parse_budget).unwrap();
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&field),
+                ty,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(1000, 1000, 1000, 8)
+            ),
+            Err(BoundError::Malformed)
+        );
+    }
+
+    #[test]
+    fn stored_string_scalar_and_bad_spans() {
+        let mut bytes = v2_fields();
+        bytes.resize(160, 0);
+        put(&mut bytes, 24, 40);
+        put(&mut bytes, 28, 120);
+        put(&mut bytes, 120, 3);
+        bytes[128..136].copy_from_slice(&16i64.to_le_bytes());
+        bytes[136..139].copy_from_slice(b"abc");
+        let mut budget = Budget::new(4096, 4096, 4096, 8);
+        let tables = parse_v2(&bytes, &mut budget).unwrap();
+        let offset = 0i32.to_le_bytes();
+        let string = FieldType {
+            kind: Kind::String,
+            array: false,
+        };
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&offset),
+                string,
+                ArrayEncoding::Dynamic,
+                &mut budget
+            ),
+            Ok(Value::String("abc".into()))
+        );
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&offset),
+                string,
+                ArrayEncoding::Dynamic,
+                &mut Budget::new(0, 100, 100, 8)
+            ),
+            Err(BoundError::Limit)
+        );
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&39i32.to_le_bytes()),
+                string,
+                ArrayEncoding::Dynamic,
+                &mut budget
+            ),
+            Err(BoundError::Malformed)
+        );
+        let scalar = FieldType {
+            kind: Kind::Int {
+                bytes: 2,
+                signed: true,
+            },
+            array: false,
+        };
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&[0xff, 0xff]),
+                scalar,
+                ArrayEncoding::Dynamic,
+                &mut budget
+            ),
+            Ok(Value::Int(-1))
+        );
+        assert_eq!(
+            tables.stored_value(
+                &mut Cursor::new(&[0xff]),
+                scalar,
+                ArrayEncoding::Dynamic,
+                &mut budget
+            ),
+            Err(BoundError::Malformed)
+        );
+    }
+
+    #[test]
+    fn lossy_strings_match_legacy_and_require_exact_budget() {
+        for input in [
+            &b"abc"[..],
+            &b"\xc3\xa9!"[..],
+            &b"\xffa\xe2\x82"[..],
+            &b"\xe2\x28\xa1"[..],
+        ] {
+            let mut bytes = v2_fields();
+            bytes.resize(160, 0);
+            put(&mut bytes, 24, 40);
+            put(&mut bytes, 28, 120);
+            put(&mut bytes, 120, input.len() as i32);
+            bytes[128..136].copy_from_slice(&16i64.to_le_bytes());
+            bytes[136..136 + input.len()].copy_from_slice(input);
+            let tables = parse_v2(&bytes, &mut Budget::new(1000, 1000, 1000, 8)).unwrap();
+            let ty = FieldType {
+                kind: Kind::String,
+                array: false,
+            };
+            let capacity = input.len() * 3;
+            let offset = 0i32.to_le_bytes();
+            let mut exact = Budget::new(capacity, capacity + 1, capacity + 6, 0);
+            assert_eq!(
+                tables.stored_value(
+                    &mut Cursor::new(&offset),
+                    ty,
+                    ArrayEncoding::Dynamic,
+                    &mut exact
+                ),
+                Ok(Value::String(String::from_utf8_lossy(input).into_owned()))
+            );
+            for mut budget in [
+                Budget::new(capacity - 1, capacity + 1, capacity + 6, 0),
+                Budget::new(capacity, capacity, capacity + 6, 0),
+                Budget::new(capacity, capacity + 1, capacity + 5, 0),
+            ] {
+                assert_eq!(
+                    tables.stored_value(
+                        &mut Cursor::new(&offset),
+                        ty,
+                        ArrayEncoding::Dynamic,
+                        &mut budget
+                    ),
+                    Err(BoundError::Limit)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stored_string_is_read_inside_instance_field_span() {
+        let mut bytes = v2_fields();
+        bytes.resize(160, 0);
+        put(&mut bytes, 24, 40);
+        put(&mut bytes, 28, 120);
+        put(&mut bytes, 96, 0);
+        put(&mut bytes, 120, 3);
+        bytes[128..136].copy_from_slice(&16i64.to_le_bytes());
+        bytes[136..139].copy_from_slice(b"abc");
+        let mut budget = Budget::new(4096, 4096, 4096, 8);
+        let tables = parse_v2(&bytes, &mut budget).unwrap();
+        let mut found = None;
+        tables
+            .visit_instance(0, &mut budget, |hash, cursor, budget| {
+                if hash == 10 {
+                    found = Some(tables.stored_value(
+                        cursor,
+                        FieldType {
+                            kind: Kind::String,
+                            array: false,
+                        },
+                        ArrayEncoding::Dynamic,
+                        budget,
+                    )?);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(found, Some(Value::String("abc".into())));
     }
 
     #[test]
