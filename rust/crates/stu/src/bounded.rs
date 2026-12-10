@@ -4,7 +4,7 @@ use std::mem::size_of;
 use std::ops::Range;
 
 use crate::{
-    Object, Value,
+    Asset, Object, Value,
     read::{crc64, decode_guid},
     types::{FieldType, Kind, Types},
 };
@@ -813,6 +813,40 @@ impl<'a> V2Tables<'a> {
         }
         Ok(class)
     }
+
+    /// Decodes every instance the way the legacy reader does: known classes
+    /// become objects, unknown classes become `None`, and each instance's
+    /// reads stay within its declared size. Internal only; the legacy
+    /// `read` remains the production path.
+    pub(crate) fn decode_instances(&self, budget: &mut Budget) -> Result<Asset, BoundError> {
+        let count = self.instances.len() / 16;
+        let mut objects = Vec::new();
+        objects
+            .try_reserve_exact(count)
+            .map_err(|_| BoundError::Limit)?;
+        let mut data_start = self.data.start;
+        for entry in self.instances.clone().step_by(16) {
+            budget.charge(0, 1, 1)?;
+            let class = word(self.bytes, entry)? as u32;
+            let size = nonnegative(i64::from(word(self.bytes, entry + 12)?))?;
+            let range = span(data_start, size, 1, self.data.end)?;
+            data_start = range.end;
+            let object = if Types::get().class(class).is_some() {
+                let instance = self.bytes.get(range).ok_or(BoundError::Malformed)?;
+                let mut cursor = Cursor::new(instance);
+                let Value::Object(object) =
+                    self.stored_inline_object(&mut cursor, class, budget)?
+                else {
+                    return Err(BoundError::Malformed);
+                };
+                Some(object)
+            } else {
+                None
+            };
+            objects.push(object);
+        }
+        Ok(Asset { instances: objects })
+    }
 }
 
 fn read_array<const N: usize>(
@@ -1611,3 +1645,7 @@ mod map_tests;
 #[cfg(test)]
 #[path = "bounded_inline_tests.rs"]
 mod inline_object_tests;
+
+#[cfg(test)]
+#[path = "bounded_reader_tests.rs"]
+mod reader_tests;
