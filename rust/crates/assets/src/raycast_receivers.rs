@@ -406,7 +406,7 @@ pub fn attach_raycast_receivers_with_loader(
         }
     }
 
-    let mut model_cache: HashMap<u64, (Vec<Triangle>, String)> = HashMap::new();
+    let mut model_cache: HashMap<u64, (Vec<Triangle>, String, Option<String>)> = HashMap::new();
     let mut policy_cache: HashMap<u64, ReceiverPolicy> = HashMap::new();
     let mut records: BTreeMap<String, Json> = BTreeMap::new();
     let mut skipped: Vec<Json> = Vec::new();
@@ -443,24 +443,23 @@ pub fn attach_raycast_receivers_with_loader(
                 Ok(triangles) => (triangles, None),
                 Err(error) => (Vec::new(), Some(error)),
             };
-            if let Some(error) = error {
+            let reason = error.map(|error| error.to_string()).or_else(|| {
+                triangles
+                    .is_empty()
+                    .then(|| "no receiver shapes".to_owned())
+            });
+            let sha256 = sha256_hex(&model_bytes);
+            entry.insert((triangles, sha256, reason));
+        }
+        let (triangles, model_sha256, reason) = &model_cache[&model_guid];
+        if triangles.is_empty() {
+            if let Some(reason) = reason {
                 skip(
                     guid_key.clone(),
                     "triangles",
-                    format!("{model_guid:016X}: {error}"),
-                );
-            } else if triangles.is_empty() {
-                skip(
-                    guid_key.clone(),
-                    "triangles",
-                    format!("{model_guid:016X}: no receiver shapes"),
+                    format!("{model_guid:016X}: {reason}"),
                 );
             }
-            let sha256 = sha256_hex(&model_bytes);
-            entry.insert((triangles, sha256));
-        }
-        let (triangles, model_sha256) = &model_cache[&model_guid];
-        if triangles.is_empty() {
             continue;
         }
         if let std::collections::hash_map::Entry::Vacant(entry) = policy_cache.entry(receiver_guid)

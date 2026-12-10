@@ -480,6 +480,42 @@ fn entity_refs_policy_and_graph_store_roundtrip_work_across_all_three_tables() {
     assert_eq!(parsed.triangles.len(), 1);
 }
 
+#[test]
+fn shared_model_without_receiver_geometry_records_each_skipped_definition() {
+    let first = crate::guid_from_parts(0x003, 0x7201);
+    let second = crate::guid_from_parts(0x003, 0x7202);
+    let model = crate::guid_from_parts(0x00C, 0x7201);
+    let receiver = crate::guid_from_parts(0x098, 0x7201);
+    let keys = [format!("0x{first:016X}"), format!("0x{second:016X}")];
+
+    for model_bytes in [
+        make_chunked_00c(&[]),
+        make_chunked_00c(&[(*b"MSTU", &[0; 8])]),
+    ] {
+        let mut bundle = json!({"entities": { (keys[0].clone()): {}, (keys[1].clone()): {} }});
+        let imported = attach_raycast_receivers_with_loader(
+            &mut bundle,
+            |_| Ok(make_entity_asset(Some(model), Some(receiver))),
+            |_| Ok(model_bytes.clone()),
+            |_| panic!("empty geometry must not load receiver policy"),
+        )
+        .unwrap();
+        assert!(imported.is_empty());
+        let skipped = bundle["raycast_receiver_metadata"]["skipped"]
+            .as_array()
+            .unwrap();
+        let skipped_guids: Vec<_> = skipped
+            .iter()
+            .map(|entry| entry["guid"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            skipped_guids,
+            keys.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert!(skipped.iter().all(|entry| entry["stage"] == "triangles"));
+    }
+}
+
 /// A full `.00C` model whose `MSTU` is real STUv2 bytes: the root
 /// `STU_2DD96D6D` references a wrapper instance by embed, the wrapper
 /// points at a capsule shape and the ray holder, and a reference bone
