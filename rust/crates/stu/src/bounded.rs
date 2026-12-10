@@ -85,9 +85,209 @@ pub(crate) fn span(
     Ok(start..end)
 }
 
+/// Validated V2 table and buffer ranges, not a decoded or fully validated asset.
+///
+/// This stage checks table structure and sequential instance extents only. It
+/// does not inspect instance field values, dynamic references, defaults, or
+/// recursive objects, and must not be used as a security precheck for `read`.
+/// Ranges may overlap; each traversal, including a repeated nested bag, is
+/// charged separately. No heap allocation or cloning occurs here.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct V2Tables {
+    instances: Range<usize>,
+    inline_types: Range<usize>,
+    field_bags: Range<usize>,
+    dynamic: Range<usize>,
+    data: Range<usize>,
+}
+
+fn word(bytes: &[u8], at: usize) -> Result<i32, BoundError> {
+    let range = span(at, 1, 4, bytes.len())?;
+    let raw: [u8; 4] = bytes
+        .get(range)
+        .ok_or(BoundError::Malformed)?
+        .try_into()
+        .map_err(|_| BoundError::Malformed)?;
+    Ok(i32::from_le_bytes(raw))
+}
+
+fn table(bytes: &[u8], at: usize, width: usize) -> Result<(Range<usize>, usize), BoundError> {
+    let count = nonnegative(i64::from(word(bytes, at)?))?;
+    let offset_at = at.checked_add(4).ok_or(BoundError::Malformed)?;
+    let offset = nonnegative(i64::from(word(bytes, offset_at)?))?;
+    Ok((span(offset, count, width, bytes.len())?, count))
+}
+
+pub(crate) fn parse_v2(bytes: &[u8], budget: &mut Budget) -> Result<V2Tables, BoundError> {
+    // Charge fixed header work even for rejected inputs and on every reuse.
+    budget.charge(0, 0, 1)?;
+    if bytes.get(..4) == Some(b"DUTS") || bytes.get(..4) == Some(b"STUD") {
+        return Err(BoundError::Malformed);
+    }
+    span(0, 1, 36, bytes.len())?;
+    let (instances, instance_count) = table(bytes, 0, 16)?;
+    let (inline_types, inline_count) = table(bytes, 8, 8)?;
+    let (field_bags, bag_count) = table(bytes, 16, 8)?;
+    let dynamic_size = nonnegative(i64::from(word(bytes, 24)?))?;
+    let dynamic_offset = word(bytes, 28)?;
+    let data_offset = nonnegative(i64::from(word(bytes, 32)?))?;
+    let dynamic = if dynamic_size == 0 {
+        0..0
+    } else {
+        span(
+            nonnegative(i64::from(dynamic_offset))?,
+            dynamic_size,
+            1,
+            bytes.len(),
+        )?
+    };
+    let data = span(
+        data_offset,
+        bytes
+            .len()
+            .checked_sub(data_offset)
+            .ok_or(BoundError::Malformed)?,
+        1,
+        bytes.len(),
+    )?;
+
+    // Inline records are opaque here, but reserve their per-entry work before
+    // any future traversal can be added to this stage.
+    budget.charge(0, inline_count, inline_count)?;
+    budget.charge(0, instance_count, instance_count)?;
+    let mut data_position = data.start;
+    for entry in instances.clone().step_by(16) {
+        let size_at = entry.checked_add(12).ok_or(BoundError::Malformed)?;
+        let size = nonnegative(i64::from(word(bytes, size_at)?))?;
+        data_position = span(data_position, size, 1, data.end)?.end;
+    }
+    budget.charge(0, bag_count, bag_count)?;
+    for entry in field_bags.clone().step_by(8) {
+        let (_, count) = table(bytes, entry, 8)?;
+        budget.charge(0, count, count)?;
+    }
+    Ok(V2Tables {
+        instances,
+        inline_types,
+        field_bags,
+        dynamic,
+        data,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn put(bytes: &mut [u8], at: usize, value: i32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn allowance() -> Budget {
+        Budget::new(1024, 100, 100, 4)
+    }
+
+    #[test]
+    fn v2_empty_headers_and_v1_rejection() {
+        let bytes = [0; 36];
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()).expect("empty").data,
+            0..36
+        );
+        assert_eq!(
+            parse_v2(&bytes[..35], &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        let mut empty_dynamic = bytes;
+        put(&mut empty_dynamic, 28, -1);
+        assert_eq!(
+            parse_v2(&empty_dynamic, &mut allowance()).unwrap().dynamic,
+            0..0
+        );
+        for magic in [b"DUTS", b"STUD"] {
+            let mut v1 = bytes;
+            v1[..4].copy_from_slice(magic);
+            assert_eq!(parse_v2(&v1, &mut allowance()), Err(BoundError::Malformed));
+        }
+    }
+
+    #[test]
+    fn v2_checks_tables_buffers_and_instance_extents() {
+        let mut bytes = [0; 80];
+        put(&mut bytes, 0, 1);
+        put(&mut bytes, 4, 36);
+        put(&mut bytes, 32, 76);
+        put(&mut bytes, 48, 4);
+        assert!(parse_v2(&bytes, &mut allowance()).is_ok());
+        put(&mut bytes, 48, 5);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 48, -1);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 48, 0);
+        put(&mut bytes, 4, i32::MAX);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 4, 36);
+        put(&mut bytes, 24, 2);
+        put(&mut bytes, 28, 79);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 24, -1);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 24, 0);
+        put(&mut bytes, 32, 81);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+    }
+
+    #[test]
+    fn v2_nested_overlaps_and_reused_budget() {
+        let mut bytes = [0; 68];
+        put(&mut bytes, 16, 2);
+        put(&mut bytes, 20, 36);
+        put(&mut bytes, 36, 1);
+        put(&mut bytes, 40, 52);
+        put(&mut bytes, 44, 1);
+        put(&mut bytes, 48, 52);
+        let mut exact = Budget::new(0, 4, 5, 0);
+        assert!(parse_v2(&bytes, &mut exact).is_ok());
+        assert_eq!(parse_v2(&bytes, &mut exact), Err(BoundError::Limit));
+        assert_eq!(
+            parse_v2(&bytes, &mut Budget::new(0, 3, 5, 0)),
+            Err(BoundError::Limit)
+        );
+        put(&mut bytes, 40, 65);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 40, 52);
+        put(&mut bytes, 36, -1);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+        put(&mut bytes, 36, i32::MAX);
+        assert_eq!(
+            parse_v2(&bytes, &mut allowance()),
+            Err(BoundError::Malformed)
+        );
+    }
 
     #[test]
     fn exact_limits_and_one_over_are_atomic() {
