@@ -5960,3 +5960,656 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
         assert_eq!(script_state.read(6442), Some(Value::Null));
     }
 }
+
+// Temporary-control coverage drives the delivery through its public input and
+// presentation entry points: the delivery-private record tags and refresh/drive
+// helpers are not nameable from this sibling module.
+struct ControlLeaseOwner {
+    inner: Box<dyn crate::game_replication::OwnerBodyRuntime>,
+    lease: Arc<std::sync::Mutex<Option<crate::game_replication::TemporaryControl>>>,
+}
+
+impl crate::game_replication::OwnerBodyRuntime for ControlLeaseOwner {
+    fn temporary_control(&mut self) -> Option<crate::game_replication::TemporaryControl> {
+        *self.lease.lock().unwrap()
+    }
+    fn receive_applied_damage(
+        &mut self,
+        damage: crate::game_combat::AppliedDamage,
+    ) -> std::io::Result<()> {
+        self.inner.receive_applied_damage(damage)
+    }
+    fn receive_applied_heal(
+        &mut self,
+        source: u32,
+        target: u32,
+        amount: f64,
+    ) -> std::io::Result<()> {
+        self.inner.receive_applied_heal(source, target, amount)
+    }
+    fn begin_state(
+        &mut self,
+        instance: u16,
+        raw: u16,
+    ) -> Result<(), crate::script_init::InitFault> {
+        self.inner.begin_state(instance, raw)
+    }
+    fn receive_room_message(
+        &mut self,
+        sender: u32,
+        message: crate::script_init::RoomMessage,
+    ) -> Result<usize, crate::script_init::InitFault> {
+        self.inner.receive_room_message(sender, message)
+    }
+    fn receive_host_event(
+        &mut self,
+        event: crate::script_init::HostEvent,
+        context: crate::script_init::HostHealthContext,
+    ) -> Result<usize, crate::script_init::InitFault> {
+        self.inner.receive_host_event(event, context)
+    }
+    fn receive_authored_hit_feedback(
+        &mut self,
+        event: crate::script_init::HostEvent,
+        context: &crate::script_init::HostHealthContext,
+        variant: f32,
+    ) -> Result<usize, crate::script_init::InitFault> {
+        self.inner
+            .receive_authored_hit_feedback(event, context, variant)
+    }
+    fn receive_authored_elimination_feedback(
+        &mut self,
+        target: Arc<crate::script_init::HealthTargetFacts>,
+    ) -> Result<usize, crate::script_init::InitFault> {
+        self.inner.receive_authored_elimination_feedback(target)
+    }
+    fn snapshot(&self) -> Option<&crate::script_init::Snapshot> {
+        self.inner.snapshot()
+    }
+    fn encoder(&self) -> crate::script_snapshot_wire::SnapshotEncoder<'_> {
+        self.inner.encoder()
+    }
+    fn advance(
+        &mut self,
+        command: crate::commands::Command,
+        mover: &crate::mover::Mover,
+        step: crate::game_replication::BodyStep,
+    ) -> std::io::Result<()> {
+        self.inner.advance(command, mover, step)
+    }
+    fn frame_ms(&self) -> u32 {
+        self.inner.frame_ms()
+    }
+    fn vitals(&self) -> Option<&crate::vitals::Vitals> {
+        self.inner.vitals()
+    }
+    fn take_vitals(&mut self) -> Option<crate::vitals::Vitals> {
+        self.inner.take_vitals()
+    }
+    fn heal(&mut self, amount: f64) -> f64 {
+        self.inner.heal(amount)
+    }
+    fn receive_damage(
+        &mut self,
+        amount: f64,
+        source: crate::vitals::Death,
+        tags: &crate::script_init::HitTags,
+    ) -> crate::vitals::Damage {
+        self.inner.receive_damage(amount, source, tags)
+    }
+    fn publish_death(
+        &mut self,
+        killer: u32,
+        impact: Option<&Impact>,
+        source: Option<crate::game_combat::DeathSourceFacts>,
+    ) -> Result<(), crate::script_init::InitFault> {
+        self.inner.publish_death(killer, impact, source)
+    }
+    fn take_health_update(&mut self) -> Option<crate::world::Component> {
+        self.inner.take_health_update()
+    }
+    fn take_script_requests(&mut self) -> Vec<crate::game_combat::RoomScriptRequest> {
+        self.inner.take_script_requests()
+    }
+    fn set_spatial_frame(&mut self, frame: Arc<crate::game_combat::RoomSpatialFrame>) {
+        self.inner.set_spatial_frame(frame);
+    }
+    fn set_team_member_counts(&mut self, counts: crate::game_instance::TeamMemberCounts) {
+        self.inner.set_team_member_counts(counts);
+    }
+    fn owner_move(&self) -> Option<(crate::script_init::MoveToKey, [f64; 3], f64)> {
+        self.inner.owner_move()
+    }
+    fn authored_facing(&self) -> Option<[i32; 2]> {
+        self.inner.authored_facing()
+    }
+    fn move_request(&self) -> Option<([f64; 3], f64)> {
+        self.inner.move_request()
+    }
+    fn mover_override(&self) -> Option<crate::mover_settings::MoverSettings> {
+        self.inner.mover_override()
+    }
+    fn take_body_swap(&mut self) -> Option<u64> {
+        self.inner.take_body_swap()
+    }
+    fn take_started_abilities(&mut self) -> u64 {
+        self.inner.take_started_abilities()
+    }
+    fn set_room_activity(&mut self, activity: crate::game_replication::OwnerRoomActivity) {
+        self.inner.set_room_activity(activity);
+    }
+    fn receive_respawn(&mut self) -> Result<usize, crate::script_init::InitFault> {
+        self.inner.receive_respawn()
+    }
+    fn wheel_actions_available(&self) -> bool {
+        self.inner.wheel_actions_available()
+    }
+}
+
+fn temporary_control_forward(frame: u32) -> crate::commands::Command {
+    crate::commands::Command {
+        frame,
+        forward: 127,
+        ..crate::commands::Command::default()
+    }
+}
+
+struct ControlFixture {
+    scene: crate::scene_assets::PreparedScene,
+    source: crate::game_replication::BodyId,
+    pet: u32,
+    lease: Arc<std::sync::Mutex<Option<crate::game_replication::TemporaryControl>>>,
+    controller: u32,
+    create: crate::world::EntityUpdate,
+}
+
+fn control_fixture() -> ControlFixture {
+    use crate::{
+        contact_world::ContactWorld, game_heroes::HeroCatalog, mover::Mover,
+        mover_settings::MoverSettings, scene_assets::PreparedScene, script_codecs::CodecTable,
+        script_graph::GraphStore, script_init::MoveToKey,
+    };
+    use serde_json::{Value as Json, json};
+
+    const BODY_GRAPH: u32 = 0x0033;
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/room-pet-movement-delivery-v1.json"
+    ))
+    .unwrap();
+    let definition =
+        orpheus_core::parse_guid(fixture["input"]["definition"].as_str().unwrap()).unwrap();
+    let position: [f64; 3] = serde_json::from_value(fixture["input"]["position"].clone()).unwrap();
+    let graphs = json!({
+        "version": 1, "missing": [],
+        "graphs": [{
+            "index": BODY_GRAPH, "items": 0, "nodes": [], "states": [],
+            "entries": [], "remote": [], "sync_vars": [], "containers": {},
+            "unknown_nodes": [],
+            "header": {
+                "m_nodesBitCount": 1, "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 1, "m_syncVarsBitCount": 1
+            },
+            "fields": {"m_publicSchema": {"$": "STUStatescriptSchema", "m_entries": []}}
+        }],
+        "bodies": {(fixture["input"]["definition"].as_str().unwrap()): {
+            "name": "Synthetic controllable pet", "manager": null,
+            "graphs": [{"graph": BODY_GRAPH, "m_75408640": 0}], "weapons": []
+        }}
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&graphs).unwrap()).unwrap());
+    let mut scene = PreparedScene::fixture_for_owner_admission(HeroCatalog::default());
+    let mode = scene.map().mode_guid;
+    let room = scene.simulation_mut();
+    room.enable_spatial_queries(false, Arc::new(fixture_ground()), RoomSpatialNeeds::Queries);
+    room.set_script_graphs(graphs, mode);
+    room.set_script_codecs(Arc::new(
+        CodecTable::from_json(crate::script_snapshot_wire::FIXTURE_CODECS).unwrap(),
+    ));
+
+    let (factory, spawn) = crate::script_player::fixture_body_factory();
+    let source = crate::game_replication::BodyId {
+        entity: spawn.entity,
+        generation: 1,
+    };
+    let lease = Arc::new(std::sync::Mutex::new(Some(
+        crate::game_replication::TemporaryControl {
+            key: MoveToKey {
+                instance: 1,
+                raw: 0,
+                activation: 1,
+                start_ms: 0,
+            },
+            target: 0,
+        },
+    )));
+    let mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 2.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let runtime = factory.start(spawn).unwrap();
+    scene
+        .simulation_mut()
+        .spawn_player_body(PlayerBodyState::new(
+            source,
+            spawn.controller,
+            0,
+            0,
+            crate::game_heroes::SOLDIER,
+            mover,
+            Some(Box::new(ControlLeaseOwner {
+                inner: Box::new(runtime),
+                lease: Arc::clone(&lease),
+            })),
+            10,
+            None,
+        ))
+        .unwrap();
+
+    let pet = super::deployables::next_pet_wire_id();
+    scene.simulation_mut().spawn_room_pet(
+        source.entity,
+        0,
+        pet,
+        definition,
+        None,
+        position,
+        0,
+        Some(100.0),
+        None,
+        10,
+    );
+    let create = scene
+        .simulation_mut()
+        .take_created()
+        .into_iter()
+        .find(|update| update.entity == pet)
+        .expect("pet create record");
+    let mut requested = lease.lock().unwrap();
+    if let Some(control) = requested.as_mut() {
+        control.target = pet;
+    }
+    drop(requested);
+    ControlFixture {
+        scene,
+        source,
+        pet,
+        lease,
+        controller: spawn.controller,
+        create,
+    }
+}
+
+fn control_possession_targets(world: &crate::game_replication::WorldDelivery) -> Vec<u32> {
+    use crate::world::{ComponentValue, Operation};
+    use std::borrow::Borrow;
+
+    let owner = world.owner();
+    world
+        .ready()
+        .iter()
+        .filter_map(|ready| {
+            let update: &crate::world::EntityUpdate =
+                <crate::game_replication::Ready<'_> as Borrow<crate::world::EntityUpdate>>::borrow(
+                    ready,
+                );
+            if update.entity != owner {
+                return None;
+            }
+            let Operation::Update(parts) = update.operation.as_ref()? else {
+                return None;
+            };
+            let possession = parts.iter().find(|part| part.index == 44)?;
+            match possession.fields.first() {
+                Some(Some(ComponentValue::Entity(target))) => Some(*target),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn control_possession_record(
+    world: &crate::game_replication::WorldDelivery,
+    target: u32,
+) -> Option<std::sync::Arc<crate::game_replication::Record>> {
+    use crate::world::{ComponentValue, Operation};
+    use std::borrow::Borrow;
+
+    let owner = world.owner();
+    world.ready().iter().find_map(|ready| {
+        let update: &crate::world::EntityUpdate = <crate::game_replication::Ready<'_> as Borrow<
+            crate::world::EntityUpdate,
+        >>::borrow(ready);
+        if update.entity != owner {
+            return None;
+        }
+        let Operation::Update(parts) = update.operation.as_ref()? else {
+            return None;
+        };
+        let matches = parts
+            .iter()
+            .find(|part| part.index == 44)
+            .and_then(|part| part.fields.first())
+            .is_some_and(
+                |field| matches!(field, Some(ComponentValue::Entity(wire)) if *wire == target),
+            );
+        matches.then(|| ready.tracked())
+    })
+}
+
+fn control_script_record_count(world: &crate::game_replication::WorldDelivery, pet: u32) -> usize {
+    use std::borrow::Borrow;
+
+    world
+        .ready()
+        .iter()
+        .filter(|ready| {
+            let update: &crate::world::EntityUpdate =
+                <crate::game_replication::Ready<'_> as Borrow<crate::world::EntityUpdate>>::borrow(
+                    *ready,
+                );
+            update.entity == pet && update.chunk.is_some()
+        })
+        .count()
+}
+
+#[test]
+fn temporary_control_cycle_parks_owner_steers_pet_and_returns_possession() {
+    use crate::{
+        game_egress::GameEgress,
+        game_replication::WorldDelivery,
+        match_scene::{PlayerAppearance, PlayerCard},
+        world::SkinTheme,
+    };
+    use std::{borrow::Borrow, time::Duration};
+
+    let ControlFixture {
+        mut scene,
+        source,
+        pet,
+        lease,
+        controller,
+        create,
+    } = control_fixture();
+    let card = PlayerCard::default();
+    let viewer = PlayerAppearance {
+        entity: controller,
+        slot: 0,
+        team: 0,
+        card: &card,
+    };
+    let mut observer = WorldDelivery::new(controller);
+    observer.start(&scene, &viewer, 10).unwrap();
+    observer.created.insert(source.entity);
+    observer.create_bot(create);
+    observer.body = Some(crate::game_replication::Body {
+        id: source,
+        hero: crate::game_heroes::SOLDIER,
+        skin: SkinTheme::default(),
+    });
+
+    let mut egress = GameEgress::default();
+    let mut sequence = 0_u32;
+    let mut flush = |world: &mut WorldDelivery, tick: u32| {
+        for _ in 0..8 {
+            sequence += 1;
+            let sent = world
+                .send_frame(tick, vec![], false, None, &mut egress, |_| {
+                    Ok::<_, std::io::Error>(sequence)
+                })
+                .unwrap();
+            if sent.records.is_empty() {
+                break;
+            }
+            world.acknowledge(egress.acknowledge(sequence + 1, 1), Duration::ZERO);
+        }
+    };
+    flush(&mut observer, 10);
+    observer.created.insert(pet);
+
+    // The lease comes from the injected owner runtime, not an authored VM state.
+    assert_eq!(
+        scene
+            .simulation_mut()
+            .temporary_control_request(source)
+            .map(|l| l.target),
+        Some(pet)
+    );
+    assert!(scene.simulation().controllable_pet(source, pet).is_some());
+    assert!(control_possession_targets(&observer).is_empty());
+
+    observer.queue_commands(11, &[temporary_control_forward(11)]);
+    assert_eq!(
+        observer
+            .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+            .unwrap(),
+        (1, false)
+    );
+    assert_eq!(
+        control_possession_targets(&observer),
+        vec![pet],
+        "refresh must possess the leased pet"
+    );
+    assert!(scene.simulation().player_body(source).is_some());
+    assert!(
+        observer.ready().iter().all(|ready| {
+            let update: &crate::world::EntityUpdate =
+                <crate::game_replication::Ready<'_> as Borrow<crate::world::EntityUpdate>>::borrow(
+                    ready,
+                );
+            !(update.entity == source.entity
+                && matches!(update.operation, Some(crate::world::Operation::Destroy)))
+        }),
+        "the parked owner body must not be destroyed"
+    );
+    let possession = control_possession_record(&observer, pet).expect("possession record");
+    observer.acknowledge(
+        crate::game_egress::DeliveryReport {
+            requeued_reliable: 0,
+            owner_correction: None,
+            packets: vec![crate::game_egress::PacketDelivery {
+                sequence: 1,
+                arrived: true,
+                records: vec![possession],
+            }],
+        },
+        Duration::ZERO,
+    );
+
+    let initial = scene.simulation().player_body(source).unwrap().mover.pose();
+    let before_pet = scene.simulation().pet(pet).unwrap().position;
+    let mut last_frame = 12;
+    for frame in 12..=55 {
+        last_frame = frame;
+        observer.queue_commands(frame, &[temporary_control_forward(frame)]);
+        observer
+            .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+            .unwrap();
+    }
+    assert_eq!(
+        scene.simulation().temporary_control_command_frame(pet),
+        Some(last_frame),
+        "pet mover must hold the commanded frame"
+    );
+    let after_pet = scene.simulation().pet(pet).unwrap().position;
+    let moved =
+        ((after_pet[0] - before_pet[0]).powi(2) + (after_pet[2] - before_pet[2]).powi(2)).sqrt();
+    assert!(
+        moved >= 3.0,
+        "pet should advance at least 3m, got {moved} ({before_pet:?} -> {after_pet:?})"
+    );
+    let parked = scene.simulation().player_body(source).unwrap();
+    let parked_pose = parked.mover.pose().position;
+    assert_eq!(
+        (parked_pose[0], parked_pose[2]),
+        (initial.position[0], initial.position[2]),
+        "parked owner must not travel horizontally while the pet is controlled"
+    );
+    assert_eq!(parked.pending_pressed_buttons, 0);
+    assert_eq!(parked.last_buttons, 0);
+
+    assert!(
+        scene
+            .simulation()
+            .temporary_control_projection(pet)
+            .is_some(),
+        "controlled pet must expose a script projection"
+    );
+    let before_script = control_script_record_count(&observer, pet);
+    observer.present_scene_scripts(&scene, last_frame).unwrap();
+    assert!(
+        control_script_record_count(&observer, pet) > before_script,
+        "acknowledged lease must emit a TemporaryControlScript record"
+    );
+    flush(&mut observer, last_frame);
+
+    *lease.lock().unwrap() = None;
+    observer.queue_commands(
+        last_frame + 1,
+        &[crate::commands::Command {
+            buttons: crate::commands::FIRE,
+            ..temporary_control_forward(last_frame + 1)
+        }],
+    );
+    observer
+        .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+        .unwrap();
+    assert_eq!(
+        scene.simulation().temporary_control_command_frame(pet),
+        None,
+        "clearing the lease must clear the pet control mover"
+    );
+    assert_eq!(
+        control_possession_targets(&observer),
+        vec![source.entity],
+        "possession must return to the original body"
+    );
+    flush(&mut observer, last_frame + 1);
+    let parked = scene.simulation().player_body(source).unwrap();
+    assert_ne!(parked.pending_pressed_buttons & crate::commands::FIRE, 0);
+}
+
+#[test]
+fn pet_inflicted_elimination_attributes_to_the_original_owner_body() {
+    use crate::{
+        contact_world::ContactWorld, game_combat::script_requests::RoomScriptRequests,
+        game_combat_messages::CombatNotice, mover::Mover, mover_settings::MoverSettings,
+    };
+    use std::time::Duration;
+
+    let ControlFixture {
+        mut scene,
+        source,
+        pet,
+        controller,
+        ..
+    } = control_fixture();
+    let (factory, mut target_spawn) = crate::script_player::fixture_body_factory();
+    target_spawn.entity = source.entity.wrapping_add(0x100);
+    target_spawn.controller = controller.wrapping_add(0x100);
+    let target = crate::game_replication::BodyId {
+        entity: target_spawn.entity,
+        generation: 1,
+    };
+    let target_mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        [1.0, 0.0, 2.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    scene
+        .simulation_mut()
+        .spawn_player_body(PlayerBodyState::new(
+            target,
+            target_spawn.controller,
+            1,
+            1,
+            crate::game_heroes::SOLDIER,
+            target_mover,
+            Some(Box::new(factory.start(target_spawn).unwrap())),
+            10,
+            None,
+        ))
+        .unwrap();
+    scene.simulation_mut().prepare_spatial_frame(11).unwrap();
+    let frame = scene.simulation().spatial_frame().unwrap();
+
+    assert_eq!(
+        scene.simulation().resolve_player_owner(pet),
+        Some((controller, source.entity)),
+        "a pet wire resolves to its original owner body"
+    );
+    let loadout = 0x1234_5678_u64;
+    let target_health = scene
+        .simulation()
+        .player_body(target)
+        .unwrap()
+        .runtime
+        .as_ref()
+        .unwrap()
+        .vitals()
+        .unwrap()
+        .total();
+    let mut requests = RoomScriptRequests::default();
+    assert!(requests.queue_contact_damage_with_instigator(
+        &frame,
+        11,
+        Some(source.entity),
+        target_health,
+        Some(loadout),
+        crate::script_init::HitTags::EMPTY,
+        &[(target.entity, None)],
+    ));
+    // The `settle_test_script_requests` lane samples only legacy bot/player
+    // wires; settle the pet request with its explicit ECS identity instead.
+    let pet_source = SampledBody {
+        wire: pet,
+        entity: scene.simulation().actors_index().pet_entities[&pet],
+    };
+    let mut taken = requests.take();
+    assert_eq!(taken.len(), 1);
+    let request = taken.pop().unwrap();
+    scene
+        .simulation_mut()
+        .settle_script_request(request, pet_source, 11, Duration::ZERO)
+        .unwrap();
+    assert_eq!(
+        scene
+            .simulation()
+            .player_body(target)
+            .unwrap()
+            .runtime
+            .as_ref()
+            .unwrap()
+            .vitals()
+            .unwrap()
+            .total(),
+        0.0
+    );
+    let cues = scene.simulation_mut().take_player_cues();
+    let elimination: Vec<_> = cues
+        .iter()
+        .filter_map(|cue| match cue.notice {
+            CombatNotice::Elimination {
+                killer,
+                victim,
+                loadout: cue_loadout,
+                ..
+            } if victim == target.entity => Some((killer, cue_loadout)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        elimination.contains(&(source.entity, loadout)),
+        "elimination must name the owner body and keep its loadout: {elimination:?}"
+    );
+    assert!(
+        elimination.iter().all(|(killer, _)| *killer != pet),
+        "the pet wire must never be the attributed killer"
+    );
+}
