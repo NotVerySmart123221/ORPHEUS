@@ -7258,3 +7258,126 @@ fn pet_inflicted_elimination_attributes_to_the_original_owner_body() {
         "the pet wire must never be the attributed killer"
     );
 }
+
+#[test]
+fn retire_projectiles_cleans_up_the_pulled_scripted_controller_actor() {
+    // Scripted projectile controller with an unrequested pull, wired to a
+    // live flight, exactly as start_projectile_controller leaves the room.
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    room.world.entity_mut(flight).insert(FlightOwnerComponent {
+        connection: 7,
+        owner: BodyId {
+            entity: 0xa000_0101,
+            generation: 1,
+        },
+        sequence: 0,
+    });
+
+    // Reclaiming the connection's flights despawns the flight itself.
+    room.retire_projectiles(7);
+    assert!(room.player_flight_entities_by_connection(7).is_none());
+    assert!(room.world.get::<AdmittedFlight>(flight).is_none());
+
+    assert!(room.deployable(wire).is_none());
+    assert!(room.events().retired_enemies.contains(&wire));
+}
+
+// Spawns a second scripted-controller flight (with its own pulled actor wire)
+// into an existing room and tags it with the given connection, as
+// start_projectile_controller would leave it.
+fn attach_pulled_controller_flight(
+    room: &mut RoomSimulation,
+    connection: u32,
+    owner_entity: u32,
+    sequence: u64,
+) -> (bevy_ecs::entity::Entity, u32) {
+    use crate::game_combat::projectile_controllers::FlightPull;
+
+    let definition = 0x0400_0000_0000_072c_u64;
+    let owner = BodyId {
+        entity: owner_entity,
+        generation: 1,
+    };
+    let mut launch = flight_fixture(owner, 100.0);
+    let wire = room
+        .spawn_scripted_projectile_actor(
+            owner.entity,
+            0,
+            definition,
+            launch.flight.position(),
+            launch.flight.velocity(),
+            0,
+            FIXTURE_CONTEXT.tick,
+            launch.token,
+            Some(FlightPull {
+                activate: 0x0240_0000_0000_0701,
+                radius: 4.0,
+                speed: 12.0,
+                delay: 1,
+                move_timeout: 1,
+                requested: false,
+                since: None,
+                targets: Vec::new(),
+            }),
+        )
+        .unwrap();
+    assert!(room.deployable(wire).unwrap().component.is_some());
+    launch.flight.script_entity = Some(wire);
+    let entity = room.world.spawn(launch).id();
+    room.world.entity_mut(entity).insert(FlightOwnerComponent {
+        connection,
+        owner,
+        sequence,
+    });
+    (entity, wire)
+}
+
+#[test]
+fn clear_projectiles_cleans_up_the_pulled_scripted_controller_actor() {
+    // Scripted projectile controller with an unrequested pull, wired to a
+    // live flight tagged with its owning connection.
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    room.world.entity_mut(flight).insert(FlightOwnerComponent {
+        connection: 7,
+        owner: BodyId {
+            entity: 0xa000_0101,
+            generation: 1,
+        },
+        sequence: 0,
+    });
+
+    // Clearing every projectile despawns the flight and retires its actor.
+    room.clear_projectiles();
+    assert!(room.world.get::<FlightOwnerComponent>(flight).is_none());
+    assert!(room.world.get::<AdmittedFlight>(flight).is_none());
+
+    assert!(room.deployable(wire).is_none());
+    assert!(room.events().retired_enemies.contains(&wire));
+}
+
+#[test]
+fn retire_projectiles_leaves_other_connections_flights_untouched() {
+    // Two scripted-controller flights on distinct connections share one room.
+    let (mut room, flight, wire) = finish_controller_fixture(false, true);
+    room.world.entity_mut(flight).insert(FlightOwnerComponent {
+        connection: 7,
+        owner: BodyId {
+            entity: 0xa000_0101,
+            generation: 1,
+        },
+        sequence: 0,
+    });
+    let (other_flight, other_wire) = attach_pulled_controller_flight(&mut room, 8, 0xa000_0102, 0);
+
+    // Reclaiming connection 7's flights must not touch connection 8's.
+    room.retire_projectiles(7);
+    assert!(room.player_flight_entities_by_connection(7).is_none());
+    assert!(room.world.get::<AdmittedFlight>(flight).is_none());
+    assert!(room.deployable(wire).is_none());
+    assert!(room.events().retired_enemies.contains(&wire));
+
+    assert!(room.player_flight_entities_by_connection(8).is_some());
+    assert!(room.world.get::<AdmittedFlight>(other_flight).is_some());
+    assert!(room.deployable(other_wire).is_some());
+    assert!(!room.events().retired_enemies.contains(&other_wire));
+}

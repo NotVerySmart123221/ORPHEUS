@@ -4,7 +4,7 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
-- **Scripted projectile pull:** route owner activation, advance pull targets with delay and crowd-control immunity, and separate pull retention from queued termination. Covered by synthetic lifecycle and impact tests; authored 104319 and original-client acceptance remain open.
+- **Scripted projectile pull:** route owner activation, advance pull targets with delay and crowd-control immunity, and separate pull retention from queued termination. Reclaiming a connection's flights or clearing the room now retires the associated scripted controller actor instead of orphaning it. Covered by synthetic lifecycle, impact and cleanup tests; authored 104319 and original-client acceptance remain open.
 
 - Record receiver extraction skips for every definition sharing a model, and preserve practice-barrier ownership when filtering overlapping spawn-room visuals. Covered by synthetic tests; original-client acceptance remains open.
 

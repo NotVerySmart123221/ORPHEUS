@@ -112,6 +112,13 @@ impl RoomSimulation {
     pub fn retire_projectiles(&mut self, connection: u32) {
         if let Some((_, order)) = self.player_flight_entities_by_connection(connection) {
             for entity in order {
+                if let Some(wire) = self
+                    .world
+                    .get::<AdmittedFlight>(entity)
+                    .and_then(|flight| flight.flight.script_entity)
+                {
+                    self.retire_projectile_controller(wire);
+                }
                 self.complete_observed_projectile(entity, 0, false, None);
                 if let Some(wire) = self
                     .world
@@ -134,6 +141,13 @@ impl RoomSimulation {
             .filter_map(|e| e.get::<FlightOwnerComponent>().map(|_| e.id()))
             .collect();
         for entity in entities {
+            if let Some(wire) = self
+                .world
+                .get::<AdmittedFlight>(entity)
+                .and_then(|flight| flight.flight.script_entity)
+            {
+                self.retire_projectile_controller(wire);
+            }
             self.complete_observed_projectile(entity, 0, false, None);
             if let Some(wire) = self
                 .world
