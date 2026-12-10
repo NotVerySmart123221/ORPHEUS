@@ -1,6 +1,9 @@
 //! Internal building blocks only; the legacy reader does not use these limits.
 
+use std::mem::size_of;
 use std::ops::Range;
+
+use crate::Value;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BoundError {
@@ -64,6 +67,66 @@ impl Budget {
         self.depth -= 1;
         result
     }
+}
+
+// Keep recursive accounting bounded even if a caller supplies an enormous depth.
+const VALUE_MAX_DEPTH: usize = 128;
+
+fn charge_buffer<T>(count: usize, budget: &mut Budget) -> Result<(), BoundError> {
+    let bytes = count.checked_mul(size_of::<T>()).ok_or(BoundError::Limit)?;
+    if bytes > isize::MAX as usize {
+        return Err(BoundError::Limit);
+    }
+    // Bytes account for copying work as well as allocation; elements account
+    // for traversing the container, including zero-sized element types.
+    budget.charge(bytes, count, bytes.max(count))
+}
+
+/// Charge a clone of an already decoded value before allocating or cloning it.
+///
+/// Container allocations are charged by their logical length, not capacity;
+/// allocator metadata and rounding are outside this cumulative payload budget.
+/// Instance indices are copied as scalars and are not followed. This does not
+/// validate wire data or make the legacy reader bounded.
+pub(crate) fn charge_value(value: &Value, budget: &mut Budget) -> Result<(), BoundError> {
+    fn visit(value: &Value, budget: &mut Budget, depth: usize) -> Result<(), BoundError> {
+        if depth >= VALUE_MAX_DEPTH {
+            return Err(BoundError::Limit);
+        }
+        budget.nested(|budget| {
+            budget.charge(0, 1, 1)?;
+            match value {
+                Value::Null
+                | Value::Int(_)
+                | Value::UInt(_)
+                | Value::Float(_)
+                | Value::Guid(_)
+                | Value::Instance(_) => Ok(()),
+                Value::String(value) => charge_buffer::<u8>(value.len(), budget),
+                Value::Floats(value) => charge_buffer::<f32>(value.len(), budget),
+                Value::Bytes(value) => charge_buffer::<u8>(value.len(), budget),
+                Value::Map(value) => charge_buffer::<(u64, Option<usize>)>(value.len(), budget),
+                Value::Array(values) => {
+                    charge_buffer::<Value>(values.len(), budget)?;
+                    for value in values {
+                        visit(value, budget, depth + 1)?;
+                    }
+                    Ok(())
+                }
+                Value::Object(object) => {
+                    if object.stored > object.fields.len() {
+                        return Err(BoundError::Malformed);
+                    }
+                    charge_buffer::<(u32, Value)>(object.fields.len(), budget)?;
+                    for (_, value) in &object.fields {
+                        visit(value, budget, depth + 1)?;
+                    }
+                    Ok(())
+                }
+            }
+        })
+    }
+    visit(value, budget, 0)
 }
 
 pub(crate) fn nonnegative(value: i64) -> Result<usize, BoundError> {
@@ -219,6 +282,94 @@ pub(crate) fn parse_v2(bytes: &[u8], budget: &mut Budget) -> Result<V2Tables, Bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Object;
+
+    #[test]
+    fn value_clone_cost_exact_and_repeated() {
+        let value = Value::Array(vec![
+            Value::Object(Object::new(7, vec![(1, Value::String("é💙".into()))])),
+            Value::Floats(vec![1.0, 2.0]),
+            Value::Bytes(vec![1, 2, 3]),
+            Value::Map(vec![(2, Some(3))]),
+            Value::Instance(9),
+        ]);
+        let memory = 5 * size_of::<Value>()
+            + size_of::<(u32, Value)>()
+            + 6
+            + 2 * size_of::<f32>()
+            + 3
+            + size_of::<(u64, Option<usize>)>();
+        let elements = 7 + 5 + 1 + 6 + 2 + 3 + 1;
+        let operations = 7 + memory;
+        let mut exact = Budget::new(memory, elements, operations, 3);
+        assert_eq!(charge_value(&value, &mut exact), Ok(()));
+        assert_eq!(charge_value(&value, &mut exact), Err(BoundError::Limit));
+        for (m, e, o) in [
+            (memory - 1, elements, operations),
+            (memory, elements - 1, operations),
+            (memory, elements, operations - 1),
+        ] {
+            assert_eq!(
+                charge_value(&value, &mut Budget::new(m, e, o, 3)),
+                Err(BoundError::Limit)
+            );
+        }
+        let mut twice = Budget::new(memory * 2, elements * 2, operations * 2, 3);
+        assert_eq!(charge_value(&value, &mut twice), Ok(()));
+        assert_eq!(charge_value(&value, &mut twice), Ok(()));
+        assert_eq!(charge_value(&value, &mut twice), Err(BoundError::Limit));
+    }
+
+    #[test]
+    fn value_failures_keep_prior_charges_and_bound_depth() {
+        let malformed = Value::Object(Object {
+            class: 0,
+            fields: vec![],
+            stored: 1,
+        });
+        let mut budget = Budget::new(0, 2, 2, 1);
+        assert_eq!(
+            charge_value(&malformed, &mut budget),
+            Err(BoundError::Malformed)
+        );
+        assert_eq!(
+            charge_value(&malformed, &mut budget),
+            Err(BoundError::Malformed)
+        );
+        assert_eq!(
+            charge_value(&Value::Null, &mut budget),
+            Err(BoundError::Limit)
+        );
+        let nested = Value::Array(vec![Value::Null]);
+        let mut budget = Budget::new(size_of::<Value>(), 3, size_of::<Value>() + 2, 1);
+        assert_eq!(charge_value(&nested, &mut budget), Err(BoundError::Limit));
+        assert_eq!(charge_value(&nested, &mut budget), Err(BoundError::Limit));
+        let mut deep = Value::Null;
+        for _ in 0..VALUE_MAX_DEPTH {
+            deep = Value::Array(vec![deep]);
+        }
+        assert_eq!(
+            charge_value(
+                &deep,
+                &mut Budget::new(usize::MAX, usize::MAX, usize::MAX, usize::MAX)
+            ),
+            Err(BoundError::Limit)
+        );
+        assert_eq!(
+            charge_buffer::<u64>(
+                usize::MAX,
+                &mut Budget::new(usize::MAX, usize::MAX, usize::MAX, 0)
+            ),
+            Err(BoundError::Limit)
+        );
+        assert_eq!(
+            charge_buffer::<u8>(
+                isize::MAX as usize + 1,
+                &mut Budget::new(usize::MAX, usize::MAX, usize::MAX, 0)
+            ),
+            Err(BoundError::Limit)
+        );
+    }
 
     fn put(bytes: &mut [u8], at: usize, value: i32) {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
