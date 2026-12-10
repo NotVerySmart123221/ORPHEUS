@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Install, Result, asset_error, guid_name, model::chunks};
+use crate::{Install, Result, asset_error, guid_name};
 
 const BUILD: u32 = 104_319;
 const DEFINITION_TABLES: [&str; 3] = ["bodies", "entities", "persistent_projectiles"];
@@ -231,8 +231,58 @@ pub fn receiver_policy(asset: &Asset) -> Result<ReceiverPolicy> {
 /// Rejects truncated headers, invalid skeleton hierarchies, missing reference
 /// bones, unsupported receiver shape classes, malformed meshes/hulls/capsules,
 /// and non-finite vertices rather than silently dropping broken geometry.
+fn receiver_chunks(data: &[u8]) -> Result<HashMap<[u8; 4], &[u8]>> {
+    if data.len() < 16 || u32_le(data, 0) != 0xF123_456F {
+        return Err(asset_error("invalid chunked .00C header"));
+    }
+    let total = usize::try_from(i32::from_le_bytes(
+        data[8..12]
+            .try_into()
+            .map_err(|_| asset_error("invalid chunk size"))?,
+    ))
+    .map_err(|_| asset_error("negative chunked .00C size"))?;
+    if total < 16 || total > data.len() {
+        return Err(asset_error("truncated chunked .00C container"));
+    }
+    let mut out = HashMap::new();
+    let mut pos = 16usize;
+    while pos < total {
+        let start = pos
+            .checked_add(16)
+            .filter(|&end| end <= total)
+            .ok_or_else(|| asset_error("truncated .00C chunk header"))?;
+        let serialized = usize::try_from(i32::from_le_bytes(
+            data[pos + 4..pos + 8]
+                .try_into()
+                .map_err(|_| asset_error("invalid serialized chunk size"))?,
+        ))
+        .map_err(|_| asset_error("negative serialized chunk size"))?;
+        let length = usize::try_from(i32::from_le_bytes(
+            data[pos + 8..pos + 12]
+                .try_into()
+                .map_err(|_| asset_error("invalid chunk size"))?,
+        ))
+        .map_err(|_| asset_error("negative chunk size"))?;
+        if u16_le(data, pos + 12) != 0xC65C {
+            return Err(asset_error("invalid .00C chunk tag"));
+        }
+        let end = start
+            .checked_add(length)
+            .filter(|&end| end <= total)
+            .ok_or_else(|| asset_error("truncated .00C chunk payload"))?;
+        let next = start
+            .checked_add(serialized.max(length))
+            .filter(|&next| next <= total)
+            .ok_or_else(|| asset_error("truncated .00C serialized chunk"))?;
+        let id = [data[pos + 3], data[pos + 2], data[pos + 1], data[pos]];
+        out.entry(id).or_insert(&data[start..end]);
+        pos = next;
+    }
+    Ok(out)
+}
+
 pub fn model_receiver_triangles(data: &[u8]) -> Result<Vec<[[f64; 3]; 3]>> {
-    let chunk_map = chunks(data).ok_or_else(|| asset_error("not a chunked .00C model"))?;
+    let chunk_map = receiver_chunks(data)?;
     let bone_matrices = match chunk_map.get(b"mskl") {
         Some(&skeleton) => parse_reference_bone_matrices(skeleton)?,
         None => HashMap::new(),
@@ -290,7 +340,15 @@ pub(crate) fn model_receiver_triangles_from_stu(
         if raw_tris.is_empty() {
             continue;
         }
-        let bone = wrapper.stored(NODE).and_then(as_u32);
+        let bone = match wrapper.stored(NODE) {
+            None => None,
+            Some(Value::Int(value)) => Some(
+                i32::try_from(*value).map_err(|_| asset_error("invalid receiver bone ID"))? as u32,
+            ),
+            Some(value) => {
+                Some(as_u32(value).ok_or_else(|| asset_error("invalid receiver bone ID"))?)
+            }
+        };
         let matrix = match bone {
             None => IDENTITY,
             Some(bone_id) => *bone_matrices.get(&bone_id).ok_or_else(|| {
@@ -782,8 +840,8 @@ fn prism(a: [f64; 3], b: [f64; 3], radius: f64, sides: usize) -> Vec<[[f64; 3]; 
         out.push([ring_a[k], ring_b[j], ring_b[k]]);
     }
     for k in 1..(sides - 1) {
-        out.push([ring_a[0], ring_a[k + 1], ring_a[k]]);
-        out.push([ring_b[0], ring_b[k], ring_b[k + 1]]);
+        out.push([ring_a[0], ring_a[k], ring_a[k + 1]]);
+        out.push([ring_b[0], ring_b[k + 1], ring_b[k]]);
     }
     out
 }
@@ -957,6 +1015,35 @@ mod tests {
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&body);
         out
+    }
+
+    #[test]
+    fn receiver_rejects_truncated_chunk_container_instead_of_empty_success() {
+        let empty = make_chunked_00c(&[]);
+        assert!(model_receiver_triangles(&empty).unwrap().is_empty());
+        let mut truncated = make_chunked_00c(&[(*b"MSTU", &[0; 16])]);
+        truncated.truncate(truncated.len() - 1);
+        assert!(model_receiver_triangles(&truncated).is_err());
+        let mut bad_tail = make_chunked_00c(&[(*b"TEST", &[0; 4]), (*b"NEXT", &[0; 4])]);
+        let second_tag = 16 + 16 + 4 + 12;
+        bad_tail[second_tag..second_tag + 2].copy_from_slice(&0u16.to_le_bytes());
+        assert!(model_receiver_triangles(&bad_tail).is_err());
+    }
+
+    #[test]
+    fn receiver_prism_caps_keep_donor_winding_for_sphere_and_capsule() {
+        for (a, b) in [([0.0; 3], [0.0; 3]), ([0.0; 3], [1.0, 2.0, 3.0])] {
+            let triangles = prism(a, b, 1.0, 12);
+            assert_eq!(triangles.len(), 44);
+            assert_eq!(
+                triangles[24],
+                [triangles[0][0], triangles[0][1], triangles[2][1]]
+            );
+            assert_eq!(
+                triangles[25],
+                [triangles[1][2], triangles[2][2], triangles[0][2]]
+            );
+        }
     }
 
     type TestBone = (u32, i16, [f32; 4], [f32; 3], [f32; 3]);
@@ -1134,7 +1221,7 @@ mod tests {
 
     #[test]
     fn receiver_shapes_filter_only_ray_holder_and_reject_corrupt_or_unsupported_geometry() {
-        let bone_id = 0x42u32;
+        let bone_id = 0x8000_0042u32;
         let mskl = make_mskl(&[(
             bone_id,
             -1,
@@ -1144,7 +1231,7 @@ mod tests {
         )]);
         let bones = parse_reference_bone_matrices(&mskl).unwrap();
 
-        // Model with one RAY_MESH_HOLDER mesh on bone 0x42 and one static collision holder (0x897B_ADC9)
+        // Model with one RAY_MESH_HOLDER mesh on a high-bit bone ID and one static collision holder (0x897B_ADC9)
         // that must NOT be selected as a raycast receiver.
         let tri_bytes = mesh_tri_record(0, 1, 2, 0xFFFF);
         let stu = Asset {
@@ -1156,13 +1243,13 @@ mod tests {
                         Value::Array(vec![Value::Instance(1), Value::Instance(4)]),
                     )],
                 ),
-                // Wrapper 1: RAY_MESH_HOLDER + MESH on bone 0x42
+                // Wrapper 1: RAY_MESH_HOLDER + MESH on the signed STU representation of the bone ID.
                 obj(
                     0x2222,
                     vec![
                         (SHAPE, Value::Instance(2)),
                         (HOLDER, Value::Instance(3)),
-                        (NODE, Value::UInt(u64::from(bone_id))),
+                        (NODE, Value::Int(i64::from(bone_id as i32))),
                     ],
                 ),
                 obj(
