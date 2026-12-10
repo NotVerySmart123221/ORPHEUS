@@ -660,6 +660,17 @@ fn project(
             fields.insert("child", Value::Integer(vm.integer("child", 0)?).into());
         }
         Family::Message => {
+            let sender = u32::try_from(vm.integer("sender_entity", 0)?)
+                .map_err(|_| invalid_field("sender_entity"))?;
+            let valid = crate::script_expr::valid_entity(sender) && sender & 0x8000_0000 != 0;
+            fields.insert("has_sender", Value::Bool(valid).into());
+            if valid {
+                fields.insert("sender_kind", Value::Bool(sender & 0x2000_0000 != 0).into());
+                fields.insert(
+                    "sender",
+                    Value::Integer(i64::from(sender & 0x1fff_ffff)).into(),
+                );
+            }
             fields.insert("stacked", Value::Bool(vm.flag("stacked")).into());
         }
         Family::Hits => {

@@ -13,6 +13,63 @@ use serde_json::{Value as Json, json};
 mod voice;
 
 const ENTITY: u32 = 0xa000_0101;
+
+#[test]
+fn persistent_receive_projects_sender_for_owner_and_observer() {
+    use crate::bits::BitReader;
+
+    let (graphs, mut snapshot) = fixture();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let codec = codecs.codec("STUStatescriptStateGameMessageEntry").unwrap();
+    for sender in [
+        0,
+        0x1000_0101,
+        0x8000_0101,
+        0xa000_0101,
+        0xa000_0303,
+        0xffff_ffff,
+    ] {
+        snapshot
+            .instances
+            .get_mut(&1)
+            .unwrap()
+            .states
+            .get_mut(&3)
+            .unwrap()
+            .kind = StateKind::PersistentReceive { sender };
+        for view in [View::Owner, View::Observer] {
+            let mut projected = encoder.project(&snapshot, view).unwrap();
+            projected.map_entity_references(|id| (id == 0xa000_0101).then_some(0x8000_0202));
+            let state = &projected.instances[&1].states[&3];
+            let mode = match view {
+                View::Owner => PayloadMode::Owner {
+                    full: true,
+                    frame_time: 0,
+                    frame_ms: 16,
+                },
+                View::Observer => PayloadMode::Remote { full: true },
+            };
+            let bytes = state.encode_payload(codec, mode).unwrap();
+            let mut bits = BitReader::new(bytes.as_bytes());
+            if view == View::Owner {
+                let mapped = if sender == 0xa000_0101 {
+                    0x8000_0202
+                } else {
+                    sender
+                };
+                let valid = crate::script_expr::valid_entity(mapped) && mapped & 0x8000_0000 != 0;
+                assert_eq!(bits.bit().unwrap(), valid);
+                if valid {
+                    assert_eq!(bits.bit().unwrap(), mapped & 0x2000_0000 != 0);
+                    assert_eq!(bits.var_b().unwrap(), mapped & 0x1fff_ffff);
+                }
+            }
+            assert!(!bits.bit().unwrap());
+        }
+    }
+}
+
 pub(crate) const CODECS: &str = r#"{"classes":{
     "12340001":{"name":"STUStatescriptState","codec":"none","stec":false,"status":"VERIFIED","layout":[]},
     "12340002":{"name":"STUStatescriptStateBooleanSwitch","codec":"switch","stec":false,"status":"VERIFIED",
@@ -23,7 +80,8 @@ pub(crate) const CODECS: &str = r#"{"classes":{
     "12340003":{"name":"STU_37D754C8","codec":"subscript","stec":false,"status":"VERIFIED",
         "layout":[{"op":"if","c":"H","then":[{"op":"w_u16","f":"child"},{"op":"bits","f":"flag","n":1}],"else":[]}]},
     "12340004":{"name":"STUStatescriptStateGameMessageEntry","codec":"message","stec":false,"status":"VERIFIED",
-        "layout":[{"op":"if","c":"H","then":[{"op":"bits","f":"has_sender","n":1}],"else":[]},
+        "layout":[{"op":"if","c":"H","then":[{"op":"bits","f":"has_sender","n":1},
+                  {"op":"if","c":"has_sender","then":[{"op":"bits","f":"sender_kind","n":1},{"op":"var_b","f":"sender"}],"else":[]}],"else":[]},
                   {"op":"bits","f":"stacked","n":1}]},
     "12340005":{"name":"STUStatescriptStateWait","codec":"none","stec":false,"status":"VERIFIED","layout":[]},
     "594C2D80":{"name":"STUStatescriptStateStack","codec":"stack","stec":false,"status":"VERIFIED",

@@ -797,6 +797,9 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
         (StateKind::MessageIdle | StateKind::BossPauseReceiver { .. }, Some("message")) => {
             StatePayload::new()
         }
+        (StateKind::PersistentReceive { sender }, Some("message")) => {
+            StatePayload::from([("sender_entity".into(), Value::Entity(sender))])
+        }
         (StateKind::WaitFrames { target }, Some("frames")) => {
             StatePayload::from([("target".into(), Value::Integer(i64::from(target)))])
         }

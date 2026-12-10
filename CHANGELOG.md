@@ -4,6 +4,8 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Persistent message receiver replication:** project active receivers through the shared message codec, preserving peer-mapped sender identity for owner payloads. Covered by synthetic owner and observer projection tests; a local 104319 client entered and moved in Practice Range after the fix, while nonzero sender behavior remains unverified in the client.
+
 - **Authored projectile field derivation (reveal):** `orpheus-assets` now derives `projectile_fields` reveal profiles structurally from `persistent_projectiles` source graphs (donor `runtime_projectile_fields.py` parity without its hardcoded definition allowlist): a profile is emitted only on a complete, unambiguous node match whose values pass the consumer catalog validation, and the key is attached only when non-empty. On the current retail 104319 closure the arrow definitions sit outside the persistence-gated `persistent_projectiles` selection, so the derivation emits nothing yet; travel profiles remain out of scope pending proven damage-graph and variable anchors. Covered by synthetic derivation tests including a `GraphStore` round-trip; original-client acceptance remains open.
 
 - **Scripted projectile pull:** route owner activation, advance pull targets with delay and crowd-control immunity, and separate pull retention from queued termination. Reclaiming a connection's flights or clearing the room now retires the associated scripted controller actor instead of orphaning it. Covered by synthetic lifecycle, impact and cleanup tests; authored 104319 and original-client acceptance remain open.
