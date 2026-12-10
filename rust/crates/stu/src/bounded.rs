@@ -197,7 +197,8 @@ impl<'a> Cursor<'a> {
 /// Ranges may overlap; each traversal, including a repeated nested bag, is
 /// charged separately. No heap allocation or cloning occurs here.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct V2Tables {
+pub(crate) struct V2Tables<'a> {
+    bytes: &'a [u8],
     instances: Range<usize>,
     inline_types: Range<usize>,
     field_bags: Range<usize>,
@@ -222,7 +223,10 @@ fn table(bytes: &[u8], at: usize, width: usize) -> Result<(Range<usize>, usize),
     Ok((span(offset, count, width, bytes.len())?, count))
 }
 
-pub(crate) fn parse_v2(bytes: &[u8], budget: &mut Budget) -> Result<V2Tables, BoundError> {
+pub(crate) fn parse_v2<'a>(
+    bytes: &'a [u8],
+    budget: &mut Budget,
+) -> Result<V2Tables<'a>, BoundError> {
     // Charge fixed header work even for rejected inputs and on every reuse.
     budget.charge(0, 0, 1)?;
     if bytes.get(..4) == Some(b"DUTS") || bytes.get(..4) == Some(b"STUD") {
@@ -271,12 +275,82 @@ pub(crate) fn parse_v2(bytes: &[u8], budget: &mut Budget) -> Result<V2Tables, Bo
         budget.charge(0, count, count)?;
     }
     Ok(V2Tables {
+        bytes,
         instances,
         inline_types,
         field_bags,
         dynamic,
         data,
     })
+}
+
+impl<'a> V2Tables<'a> {
+    /// Visits stored field spans for one known instance. The caller decides
+    /// which hashes it knows and applies defaults only after this succeeds.
+    /// This does not validate field contents or dynamic references.
+    pub(crate) fn visit_instance(
+        &self,
+        index: usize,
+        budget: &mut Budget,
+        mut visit: impl FnMut(u32, &mut Cursor<'a>, &mut Budget) -> Result<(), BoundError>,
+    ) -> Result<u32, BoundError> {
+        let count = self.instances.len() / 16;
+        if index >= count {
+            return Err(BoundError::Malformed);
+        }
+        let mut data_start = self.data.start;
+        for entry in self.instances.clone().step_by(16).take(index) {
+            budget.charge(0, 1, 1)?;
+            let size = nonnegative(i64::from(word(self.bytes, entry + 12)?))?;
+            data_start = span(data_start, size, 1, self.data.end)?.end;
+        }
+        budget.charge(0, 1, 1)?;
+        let entry = self
+            .instances
+            .start
+            .checked_add(index.checked_mul(16).ok_or(BoundError::Malformed)?)
+            .ok_or(BoundError::Malformed)?;
+        let class = word(self.bytes, entry)? as u32;
+        let size = nonnegative(i64::from(word(self.bytes, entry + 12)?))?;
+        let instance = self
+            .bytes
+            .get(span(data_start, size, 1, self.data.end)?)
+            .ok_or(BoundError::Malformed)?;
+        let mut cursor = Cursor::new(instance);
+        let bag = i32::from_le_bytes(
+            cursor
+                .read(4, budget)?
+                .try_into()
+                .map_err(|_| BoundError::Malformed)?,
+        );
+        if bag == -1 {
+            return Ok(class);
+        }
+        let bag = nonnegative(i64::from(bag))?;
+        let bag_offset = bag
+            .checked_mul(8)
+            .and_then(|offset| self.field_bags.start.checked_add(offset))
+            .ok_or(BoundError::Malformed)?;
+        span(bag_offset, 1, 8, self.field_bags.end)?;
+        budget.charge(0, 1, 1)?;
+        let (fields, count) = table(self.bytes, bag_offset, 8)?;
+        budget.charge(0, count, count)?;
+        for field in fields.step_by(8) {
+            let hash = word(self.bytes, field)? as u32;
+            let mut size = word(self.bytes, field + 4)?;
+            if size == 0 {
+                size = i32::from_le_bytes(
+                    cursor
+                        .read(4, budget)?
+                        .try_into()
+                        .map_err(|_| BoundError::Malformed)?,
+                );
+            }
+            let size = nonnegative(i64::from(size))?;
+            cursor.subspan(size, budget, |field, budget| visit(hash, field, budget))?;
+        }
+        Ok(class)
+    }
 }
 
 #[cfg(test)]
@@ -377,6 +451,110 @@ mod tests {
 
     fn allowance() -> Budget {
         Budget::new(1024, 100, 100, 4)
+    }
+
+    fn v2_fields() -> Vec<u8> {
+        let mut bytes = vec![0; 120];
+        put(&mut bytes, 0, 2);
+        put(&mut bytes, 4, 36);
+        put(&mut bytes, 16, 1);
+        put(&mut bytes, 20, 68);
+        put(&mut bytes, 32, 92);
+        put(&mut bytes, 36, 123);
+        put(&mut bytes, 48, 16);
+        put(&mut bytes, 52, 456);
+        put(&mut bytes, 64, 12);
+        put(&mut bytes, 68, 2);
+        put(&mut bytes, 72, 76);
+        put(&mut bytes, 76, 10);
+        put(&mut bytes, 80, 4);
+        put(&mut bytes, 84, 20);
+        put(&mut bytes, 88, 0);
+        put(&mut bytes, 92, 0);
+        put(&mut bytes, 96, 42);
+        put(&mut bytes, 100, 4);
+        put(&mut bytes, 104, 99);
+        put(&mut bytes, 108, 0);
+        put(&mut bytes, 112, 43);
+        put(&mut bytes, 116, 0);
+        bytes
+    }
+
+    #[test]
+    fn visits_known_and_skips_unknown_within_instance() {
+        let bytes = v2_fields();
+        let mut budget = allowance();
+        let tables = parse_v2(&bytes, &mut budget).unwrap();
+        let mut seen = Vec::new();
+        assert_eq!(
+            tables.visit_instance(0, &mut budget, |hash, field, budget| {
+                if hash == 10 {
+                    seen.push(field.read(4, budget)?);
+                    assert_eq!(field.read(1, budget), Err(BoundError::Malformed));
+                }
+                Ok(())
+            }),
+            Ok(123)
+        );
+        assert_eq!(seen, vec![&bytes[96..100]]);
+        assert_eq!(
+            tables.visit_instance(1, &mut budget, |_, _, _| Ok(())),
+            Ok(456)
+        );
+    }
+
+    #[test]
+    fn field_sizes_bags_and_instance_boundaries_are_checked() {
+        for (at, value) in [(80, -1), (100, -1), (100, 5), (92, -2), (92, 1), (48, -1)] {
+            let mut bytes = v2_fields();
+            put(&mut bytes, at, value);
+            let mut budget = allowance();
+            let result = parse_v2(&bytes, &mut budget)
+                .and_then(|tables| tables.visit_instance(0, &mut budget, |_, _, _| Ok(())));
+            assert_eq!(result, Err(BoundError::Malformed), "at {at}, value {value}");
+        }
+        let mut bytes = v2_fields();
+        put(&mut bytes, 92, -1);
+        let mut budget = allowance();
+        let tables = parse_v2(&bytes, &mut budget).unwrap();
+        assert_eq!(
+            tables.visit_instance(0, &mut budget, |_, _, _| panic!("empty bag")),
+            Ok(123)
+        );
+        assert_eq!(
+            tables.visit_instance(2, &mut budget, |_, _, _| Ok(())),
+            Err(BoundError::Malformed)
+        );
+    }
+
+    #[test]
+    fn repeated_bag_visits_and_reads_cost_budget() {
+        let mut bytes = v2_fields();
+        put(&mut bytes, 64, 16);
+        bytes.resize(124, 0);
+        put(&mut bytes, 116, 4);
+        put(&mut bytes, 120, 100);
+        let mut budget = allowance();
+        let tables = parse_v2(&bytes, &mut budget).unwrap();
+        let mut exact = Budget::new(0, 9, 21, 1);
+        for index in 0..2 {
+            assert!(
+                tables
+                    .visit_instance(index, &mut exact, |_, field, budget| {
+                        field.read(4, budget)?;
+                        Ok(())
+                    })
+                    .is_ok()
+            );
+        }
+        assert_eq!(
+            tables.visit_instance(0, &mut exact, |_, _, _| Ok(())),
+            Err(BoundError::Limit)
+        );
+        assert_eq!(
+            tables.visit_instance(0, &mut Budget::new(0, 100, 1, 1), |_, _, _| Ok(())),
+            Err(BoundError::Limit)
+        );
     }
 
     #[test]
