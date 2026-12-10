@@ -788,6 +788,7 @@ impl SceneAssets {
                             .iter()
                             .flat_map(|course| &course.barriers),
                     )
+                    .chain(&map.practice_barriers)
                     .any(|entry| entry.placeable == visual.placeable)
         });
         // A visual replaces the base map placement of its placeable.

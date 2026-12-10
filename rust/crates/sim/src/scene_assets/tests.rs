@@ -2551,7 +2551,8 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
                 "spawn_room_visuals": [
                     { "placeable": 100, "graph": 1, "hidden": [false, true] },
                     { "placeable": 101, "graph": 1, "hidden": [false, true] },
-                    { "placeable": 102, "graph": 1, "hidden": [false, true], "modes": [format!("0x{mode_b:016X}")] }
+                    { "placeable": 102, "graph": 1, "hidden": [false, true], "modes": [format!("0x{mode_b:016X}")] },
+                    { "placeable": 103, "graph": 1, "hidden": [false, true] }
                 ]
             }
         }
@@ -2747,7 +2748,8 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
         let mut map = GameMap::practice_range();
         map.map_guid = map_guid;
         map.mode_guid = mode_guid;
-        map.placeables = vec![100, 101, 102];
+        map.placeables = vec![100, 101, 102, 103];
+        map.practice_barriers = vec![BarrierEntry::new(103, BarrierKind::Overlay, Vec::new())];
         map.capture_course = Some(CaptureCourse {
             barriers: vec![BarrierEntry::new(100, BarrierKind::Overlay, Vec::new())],
             later_spawns: Vec::new(),
@@ -2762,7 +2764,7 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
     let scene = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
     assert_eq!(
         scene.map().placeables,
-        vec![100, 102],
+        vec![100, 102, 103],
         "barrier-owned and mode-mismatched visuals keep their base placements; only a clean visual replaces one"
     );
     let retained: Vec<u32> = scene
