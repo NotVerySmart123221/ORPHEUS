@@ -429,6 +429,73 @@ impl RoomSimulation {
         Some((dep.owner, dep.native_projectile_token?, dep.position))
     }
 
+    /// Scripted companions (pets) present their authored visual roots to every
+    /// peer, independent of the persistent-projectile catalog: a summoned
+    /// character's create record registers it as a tracked scene entity, and
+    /// this projection feeds its StateScript stream to the delivery loop the
+    /// same way tracked bots are presented. A pet whose script has not finished
+    /// initializing still presents its deliverable branches: any top-level
+    /// branch whose ancestor chain carries no blocking diagnostic.
+    pub fn summoned_character_projections(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            crate::script_snapshot_wire::SceneProjection<'_>,
+            Option<Vec<u16>>,
+        ),
+    > + '_ {
+        let graphs = self
+            .config()
+            .script_graphs
+            .as_ref()
+            .map(|(g, _)| g.as_ref());
+        let codecs = self.config().script_codecs.as_deref();
+        self.iter_pets().filter_map(move |(_, pet)| {
+            let (graphs, codecs) = graphs.zip(codecs)?;
+            // The mover, model controls and weapon are independent scripts on
+            // the same actor. Keep complete branches when a utility root
+            // lacks a server observation.
+            let snapshot = pet.component.as_ref()?.snapshot()?;
+            let selected = if snapshot.initialization_complete() {
+                None
+            } else {
+                let mut ids = Vec::new();
+                for &id in snapshot.instances.keys() {
+                    let mut ancestor = Some(id);
+                    while let Some(current) = ancestor {
+                        let branch = snapshot.instances.get(&current)?;
+                        if branch.is_server_only()
+                            || graphs.graph(branch.graph).is_none_or(|graph| {
+                                snapshot.diagnostics.iter().any(|d| {
+                                    d.site.instance == current
+                                        && crate::script_snapshot_wire::SnapshotEncoder::
+                                            scene_diagnostic_blocks(graph, d)
+                                })
+                            })
+                        {
+                            break;
+                        }
+                        ancestor = branch.parent.map(|parent| parent.0);
+                    }
+                    if ancestor.is_none() {
+                        ids.push(id);
+                    }
+                }
+                if ids.is_empty() {
+                    return None;
+                }
+                Some(ids)
+            };
+            Some((
+                crate::script_snapshot_wire::SceneProjection {
+                    snapshot,
+                    encoder: crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs),
+                },
+                selected,
+            ))
+        })
+    }
+
     pub fn projectile_actor_projections(
         &self,
     ) -> impl Iterator<

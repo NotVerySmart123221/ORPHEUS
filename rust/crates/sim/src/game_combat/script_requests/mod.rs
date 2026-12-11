@@ -287,6 +287,11 @@ enum ScriptEffect {
     Cue(RoomCue, Entity, u32, Entity, bool),
     SpawnPet {
         pet_id: u32,
+        pending_plays: Vec<(
+            crate::script_init::Site,
+            crate::script_init::PlayScript,
+            Entity,
+        )>,
         definition: u64,
         attach: Option<u32>,
         position: Vec3,
@@ -338,6 +343,15 @@ pub struct PlayerRoomCue {
 pub struct RoomScriptRequests(Vec<RoomScriptRequest>);
 
 impl RoomScriptRequests {
+    fn work_len(&self) -> usize {
+        self.0
+            .iter()
+            .map(|request| match &request.effect {
+                ScriptEffect::SpawnPet { pending_plays, .. } => 1 + pending_plays.len(),
+                _ => 1,
+            })
+            .sum()
+    }
     pub fn queue_start_duplicate(
         &mut self,
         frame: &RoomSpatialFrame,
@@ -516,7 +530,7 @@ impl RoomScriptRequests {
         frame: &RoomSpatialFrame,
         changes: impl ExactSizeIterator<Item = Option<(u32, ScriptEffect)>>,
     ) -> bool {
-        if changes.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.0.len()) {
+        if changes.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.work_len()) {
             return false;
         }
         let mut targets = HashSet::with_capacity(changes.len());
@@ -547,6 +561,22 @@ impl RoomScriptRequests {
         let Some(source) = frame.script_targets.get(&request.source) else {
             return false;
         };
+        if !frame.script_targets.contains_key(&target) {
+            let count = self.work_len();
+            if let Some(RoomScriptRequest {
+                effect: ScriptEffect::SpawnPet { pending_plays, .. },
+                ..
+            }) = self.0.last_mut().filter(|item| {
+                item.wire == caller.entity
+                    && matches!(&item.effect, ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target)
+            }) {
+                if count >= MAX_BODY_SCRIPT_REQUESTS {
+                    return false;
+                }
+                pending_plays.push((caller, request, source.entity));
+                return true;
+            }
+        }
         self.queue(
             frame,
             target,
@@ -747,7 +777,7 @@ impl RoomScriptRequests {
                 }
             })
             .collect();
-        if staged.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.0.len()) {
+        if staged.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.work_len()) {
             return false;
         }
         self.0.extend(staged);
@@ -775,6 +805,7 @@ impl RoomScriptRequests {
             owner,
             ScriptEffect::SpawnPet {
                 pet_id,
+                pending_plays: Vec::new(),
                 definition,
                 attach,
                 position,
@@ -806,7 +837,7 @@ impl RoomScriptRequests {
     }
 
     fn queue(&mut self, frame: &RoomSpatialFrame, wire: u32, effect: ScriptEffect) -> bool {
-        if self.0.len() >= MAX_BODY_SCRIPT_REQUESTS {
+        if self.work_len() >= MAX_BODY_SCRIPT_REQUESTS {
             return false;
         }
         let Some(request) = RoomScriptRequest::for_target(frame, wire, effect) else {

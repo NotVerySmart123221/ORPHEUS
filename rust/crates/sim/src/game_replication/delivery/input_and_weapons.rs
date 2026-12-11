@@ -36,13 +36,14 @@ impl WorldDelivery {
         &mut self,
         projection: crate::script_snapshot_wire::SceneProjection<'_>,
     ) -> io::Result<()> {
-        self.present_scene_script_with_dead(projection, false)
+        self.present_scene_script_with_dead(projection, false, None)
     }
 
     pub(in crate::game_replication) fn present_scene_script_with_dead(
         &mut self,
         projection: crate::script_snapshot_wire::SceneProjection<'_>,
         bot_dead: bool,
+        selected: Option<&[u16]>,
     ) -> io::Result<()> {
         let entity = projection.snapshot.entity;
         if self.gate != Some(entity)
@@ -98,9 +99,11 @@ impl WorldDelivery {
             return Ok(());
         }
         let chunk = if let Some((_, base)) = stream.base() {
-            let mut snapshot = encoder
-                .project_next(projection.snapshot, base)
-                .map_err(invalid)?;
+            let mut snapshot = match selected {
+                Some(ids) => encoder.scene_instances(projection.snapshot, ids, Some(base)),
+                None => encoder.project_next(projection.snapshot, base),
+            }
+            .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates((!bot_dead).then_some(base), can_introduce);
             }
@@ -114,9 +117,11 @@ impl WorldDelivery {
             }
             delta
         } else {
-            let mut snapshot = encoder
-                .project(projection.snapshot, View::Observer)
-                .map_err(invalid)?;
+            let mut snapshot = match selected {
+                Some(ids) => encoder.scene_instances(projection.snapshot, ids, None),
+                None => encoder.project(projection.snapshot, View::Observer),
+            }
+            .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates(None, false);
             }

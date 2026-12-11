@@ -332,7 +332,15 @@ impl RoomSimulation {
                 .world
                 .get_mut::<super::deployables::RoomPet>(pet_entity)
                 .and_then(|mut pet| pet.component.take());
-            let mut component = component_opt?;
+            let mut component = match component_opt {
+                Some(component) => component,
+                // A pet spawned without authored body roots keeps no VM until a
+                // script is played on it; start one so the play still lands.
+                None if matches!(op, StatusScriptOp::Play { .. }) => {
+                    self.start_pet_vm_on_demand(wire)?
+                }
+                None => return None,
+            };
             let outcome = {
                 let mut host =
                     crate::room_script_world::RoomScriptWorld::new(&mut self.world, pet_entity);

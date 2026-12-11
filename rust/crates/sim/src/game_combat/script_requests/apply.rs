@@ -330,6 +330,7 @@ impl RoomSimulation {
             }
             ScriptEffect::SpawnPet {
                 pet_id,
+                pending_plays,
                 definition,
                 attach,
                 position,
@@ -338,6 +339,7 @@ impl RoomSimulation {
                 local_offset,
             } => {
                 let team = self.actor_team(source.wire).unwrap_or(0);
+                let already_exists = self.actors_index().pet_entities.contains_key(&pet_id);
                 self.spawn_room_pet(
                     source.wire,
                     team,
@@ -350,6 +352,21 @@ impl RoomSimulation {
                     local_offset,
                     tick,
                 );
+                if !already_exists && self.actors_index().pet_entities.contains_key(&pet_id) {
+                    for (caller, played, instigator) in pending_plays {
+                        if caller.entity == source.wire
+                            && self.room_body_generation_current(played.source, instigator)
+                        {
+                            self.run_status_script(
+                                pet_id,
+                                super::super::status_scripts::StatusScriptOp::Play {
+                                    caller,
+                                    request: &played,
+                                },
+                            );
+                        }
+                    }
+                }
             }
             ScriptEffect::DespawnPet { pet_id } => {
                 self.despawn_room_pet(pet_id);

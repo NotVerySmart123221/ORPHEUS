@@ -1152,10 +1152,13 @@ impl WorldDelivery {
         }
         for projection in scene.enemy_projections().map_err(io::Error::other)? {
             let dead = scene.simulation().is_bot_dead(projection.snapshot.entity);
-            self.present_scene_script_with_dead(projection, dead)?;
+            self.present_scene_script_with_dead(projection, dead, None)?;
         }
         for projection in scene.simulation().player_projections(self.owner) {
             self.present_scene_script(projection)?;
+        }
+        for (projection, selected) in scene.simulation().summoned_character_projections() {
+            self.present_scene_script_with_dead(projection, false, selected.as_deref())?;
         }
         for baseline in scene.simulation().deployable_baselines() {
             self.present_static_scene_baseline(baseline)?;

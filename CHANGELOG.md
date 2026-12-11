@@ -4,6 +4,10 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Summoned-character script delivery:** queue script plays targeting a pet created by the immediately preceding room request, initialize its script component when needed, and project its eligible script instances to peers. Synthetic tests cover queue ordering, capacity and pet projection; a headless Baptiste Matrix probe on a prepared 104319 Practice Range delivered the panel create and script records. Original-client appearance and amplification remain unverified.
+
+- **Placement confirm routing:** ported the donor's general placement-confirm bridge: the `m_6647ED22` input now re-samples an active `STU_4C96470A` placement selector, marks it confirmed, routes the authored valid/invalid branch, and delivers the shared placement-probe game message to listening entries. The Baptiste Matrix panel create was observed headlessly on a prepared 104319 Practice Range; original-client acceptance remains open.
+
 - **Persistent message receiver replication:** project active receivers through the shared message codec, preserving peer-mapped sender identity for owner payloads. Covered by synthetic owner and observer projection tests; a local 104319 client entered and moved in Practice Range after the fix, while nonzero sender behavior remains unverified in the client.
 
 - **Authored projectile field derivation (reveal):** `orpheus-assets` now derives `projectile_fields` reveal profiles structurally from `persistent_projectiles` source graphs (donor `runtime_projectile_fields.py` parity without its hardcoded definition allowlist): a profile is emitted only on a complete, unambiguous node match whose values pass the consumer catalog validation, and the key is attached only when non-empty. On the current retail 104319 closure the arrow definitions sit outside the persistence-gated `persistent_projectiles` selection, so the derivation emits nothing yet; travel profiles remain out of scope pending proven damage-graph and variable anchors. Covered by synthetic derivation tests including a `GraphStore` round-trip; original-client acceptance remains open.

@@ -454,6 +454,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.stop_ability(key, target, depth + 1)?;
                 return Ok(true);
             }
+            if input == "m_6647ED22" && target.class == "STU_4C96470A" {
+                if self.state(key).is_some_and(|state| {
+                    state.active
+                        && !state.ending
+                        && matches!(
+                            state.kind,
+                            StateKind::PlacementSelector {
+                                confirmed: false,
+                                ..
+                            }
+                        )
+                }) {
+                    self.confirm_placement_selector(key, target, depth + 1)?;
+                }
+                return Ok(true);
+            }
             let event = if input == ABORT_PLUG {
                 Event::Abort(raw)
             } else if let Some(input) = &self.observed_input {

@@ -423,6 +423,7 @@ fn bot_practice_nameplates_wait_for_mode_and_body_acknowledgments() {
                 encoder: SnapshotEncoder::new(&graphs, &codecs),
             },
             false,
+            None,
         )
         .unwrap();
     let live_base_record = world.ready()[0].tracked();
@@ -445,6 +446,7 @@ fn bot_practice_nameplates_wait_for_mode_and_body_acknowledgments() {
                 encoder: SnapshotEncoder::new(&graphs, &codecs),
             },
             false,
+            None,
         )
         .unwrap();
     let live_delta_record = world.ready()[0].tracked();
@@ -455,6 +457,7 @@ fn bot_practice_nameplates_wait_for_mode_and_body_acknowledgments() {
                 encoder: SnapshotEncoder::new(&graphs, &codecs),
             },
             true,
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -477,6 +480,7 @@ fn bot_practice_nameplates_wait_for_mode_and_body_acknowledgments() {
                     encoder: SnapshotEncoder::new(&graphs, &codecs),
                 },
                 false,
+                None,
             )
             .unwrap();
     };
@@ -538,6 +542,7 @@ fn bot_practice_nameplates_wait_for_mode_and_body_acknowledgments() {
                 encoder: SnapshotEncoder::new(&graphs, &codecs),
             },
             true,
+            None,
         )
         .unwrap();
     let retirement = world.ready()[0].tracked();
@@ -561,6 +566,7 @@ fn bot_practice_nameplates_wait_for_mode_and_body_acknowledgments() {
                 encoder: SnapshotEncoder::new(&graphs, &codecs),
             },
             true,
+            None,
         )
         .unwrap();
     let dead_base_record = world.ready()[0].tracked();

@@ -171,6 +171,7 @@ impl RoomSimulation {
         tick: u32,
         spatial_frame: Option<Arc<RoomSpatialFrame>>,
         extra_graph: Option<u64>,
+        allow_empty: bool,
     ) -> Option<Component> {
         let mut graph_ids = Vec::new();
         let body_opt = graphs
@@ -221,7 +222,7 @@ impl RoomSimulation {
                 graph_ids.push(extra);
             }
         }
-        if graph_ids.is_empty() && !has_script_comp {
+        if graph_ids.is_empty() && !has_script_comp && !allow_empty {
             return None;
         }
         let roots: Vec<Root> = graph_ids
@@ -235,38 +236,47 @@ impl RoomSimulation {
         env.frame = tick;
         env.free_for_all = self.config().free_for_all;
         self.world.insert_resource(env);
-        self.world.entity_mut(ecs_entity).insert((
-            crate::room_script_world::components::ScriptSubjectComponent {
-                entity,
-                controller: 0,
-                owner,
-                hero,
-                body_definition: definition,
-                team: Some(team),
-                body_filter: 0,
-                pool_types_known: true,
-                dead: false,
-                placement_graphs: Vec::new(),
-                admits_velocity_ops: false,
-                admits_generic_runtime: true,
-                admits_generic_beam: true,
-                admits_dynamic_rigid_bodies_query: false,
-                admits_local_command_query: false,
-                in_transfer_startup: false,
-                controller_on_fire: false,
-                voice_variant_counter: 0,
-                voice_cooldowns: std::collections::BTreeMap::new(),
-            },
-            crate::room_script_world::components::ScriptPoseComponent {
-                position,
-                ..Default::default()
-            },
-            crate::room_script_world::components::ScriptVitalsComponent {
-                vitals: Vitals::new(0.0, 0.0, 0.0),
-                death_source: None,
-            },
-            crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
-        ));
+        // An on-demand start must not reset the room's authoritative components
+        // for an entity that was already admitted (its script subject, pose
+        // and synced vitals survive from the spawn).
+        if self
+            .world
+            .get::<crate::room_script_world::components::ScriptSubjectComponent>(ecs_entity)
+            .is_none()
+        {
+            self.world.entity_mut(ecs_entity).insert((
+                crate::room_script_world::components::ScriptSubjectComponent {
+                    entity,
+                    controller: 0,
+                    owner,
+                    hero,
+                    body_definition: definition,
+                    team: Some(team),
+                    body_filter: 0,
+                    pool_types_known: true,
+                    dead: false,
+                    placement_graphs: Vec::new(),
+                    admits_velocity_ops: false,
+                    admits_generic_runtime: true,
+                    admits_generic_beam: true,
+                    admits_dynamic_rigid_bodies_query: false,
+                    admits_local_command_query: false,
+                    in_transfer_startup: false,
+                    controller_on_fire: false,
+                    voice_variant_counter: 0,
+                    voice_cooldowns: std::collections::BTreeMap::new(),
+                },
+                crate::room_script_world::components::ScriptPoseComponent {
+                    position,
+                    ..Default::default()
+                },
+                crate::room_script_world::components::ScriptVitalsComponent {
+                    vitals: Vitals::new(0.0, 0.0, 0.0),
+                    death_source: None,
+                },
+                crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
+            ));
+        }
         let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
         Component::start_with_public_schema(
             graphs,
@@ -278,6 +288,44 @@ impl RoomSimulation {
             MAX_INIT_WORK,
         )
         .ok()
+    }
+
+    /// A summoned pet whose body declares no authored script roots keeps no VM
+    /// at spawn; a later play on the entity starts one on demand so the script
+    /// still lands, mirroring the shared placement probe flow in 104319.
+    pub(in crate::game_combat) fn start_pet_vm_on_demand(
+        &mut self,
+        wire: u32,
+    ) -> Option<Component> {
+        let &ecs_entity = self.actors_index().pet_entities.get(&wire)?;
+        let (owner, team, definition, position) = {
+            let pet = self.world.get::<RoomPet>(ecs_entity)?;
+            (pet.owner, pet.team, pet.definition, pet.position)
+        };
+        let tick = self
+            .world
+            .get_resource::<crate::room_script_world::components::ScriptEnvResource>()
+            .map_or(0, |env| env.frame);
+        let (graphs, mode) = self.deployable_graphs()?;
+        let spatial_frame = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, frame)| Arc::clone(frame));
+        self.start_entity_vm_ecs(
+            ecs_entity,
+            graphs,
+            mode,
+            wire,
+            owner,
+            team,
+            definition,
+            position,
+            tick,
+            spatial_frame,
+            None,
+            true,
+        )
     }
 }
 
@@ -502,6 +550,7 @@ impl RoomSimulation {
                 tick,
                 spatial_frame,
                 None,
+                false,
             )
         } else {
             None

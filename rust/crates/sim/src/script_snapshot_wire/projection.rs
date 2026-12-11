@@ -17,6 +17,79 @@ use super::{
 };
 
 impl<'a> SnapshotEncoder<'a> {
+    /// A failed, isolated visual stack must not suppress unrelated model
+    /// states. Its unavailable output is omitted along with the failed state.
+    /// Shared outputs, child control flow and whole-instance faults still block.
+    fn isolated_failed_scene_stack(
+        graph: &Graph,
+        diagnostic: &crate::script_init::Diagnostic,
+    ) -> Option<(u16, u32)> {
+        fn reads(value: &serde_json::Value, variable: crate::script_expr::Variable) -> bool {
+            if crate::script_expr::dynamic(value).ok().flatten() == Some(variable) {
+                return true;
+            }
+            match value {
+                serde_json::Value::Array(items) => items.iter().any(|v| reads(v, variable)),
+                serde_json::Value::Object(items) => items.values().any(|v| reads(v, variable)),
+                _ => false,
+            }
+        }
+        if !matches!(diagnostic.issue, Issue::Expression(_)) {
+            return None;
+        }
+        let node = graph.node(diagnostic.site.node?)?;
+        if node.class != "STUStatescriptStateStack" {
+            return None;
+        }
+        let variable = crate::script_expr::dynamic(node.field("m_out_Var")?).ok()??;
+        if variable.scope != crate::script_expr::Scope::Instance {
+            return None;
+        }
+        if node
+            .fields
+            .as_object()?
+            .keys()
+            .any(|field| node.links(field).next().is_some())
+            || graph
+                .nodes
+                .iter()
+                .any(|other| other.pos != node.pos && reads(&other.fields, variable))
+        {
+            return None;
+        }
+        Some((node.pos, variable.id))
+    }
+
+    /// Whether a diagnostic on a partially initialized scene entity blocks the
+    /// delivery of the branch it belongs to. Cosmetic graphs keep isolated
+    /// visual-stack failures local; other diagnostics block their branch.
+    pub(crate) fn scene_diagnostic_blocks(
+        graph: &Graph,
+        diagnostic: &crate::script_init::Diagnostic,
+    ) -> bool {
+        if diagnostic.server_only || diagnostic.issue == Issue::ObservationUnavailable {
+            return false;
+        }
+        let visual = graph.nodes.iter().any(|n| {
+            matches!(
+                n.class.as_str(),
+                "STUStatescriptStateCosmeticEntity" | "STU_691BFA55"
+            )
+        }) && !graph
+            .nodes
+            .iter()
+            .any(|n| n.class == "STUStatescriptStateWeaponVolley");
+        !visual
+            || diagnostic
+                .site
+                .node
+                .and_then(|pos| graph.node(pos))
+                .is_none_or(|node| {
+                    graph.remote_positions().contains(&node.pos)
+                        && Self::isolated_failed_scene_stack(graph, diagnostic).is_none()
+                })
+    }
+
     pub fn project(
         &self,
         snapshot: &Snapshot,
@@ -47,14 +120,14 @@ impl<'a> SnapshotEncoder<'a> {
     pub(crate) fn scene_instances(
         &self,
         snapshot: &Snapshot,
-        root: u16,
+        instances: &[u16],
         baseline: Option<&ProjectedSnapshot>,
     ) -> Result<ProjectedSnapshot, SnapshotError> {
         self.project_with_exclusions(
             snapshot,
             View::Observer,
             baseline.map(|base| &base.entity_exclusions),
-            Some(root),
+            Some(instances),
             None,
         )
     }
@@ -64,13 +137,23 @@ impl<'a> SnapshotEncoder<'a> {
         snapshot: &Snapshot,
         view: View,
         frozen: Option<&BTreeSet<u32>>,
-        only_instance: Option<u16>,
+        selected: Option<&[u16]>,
         reuse: Option<&BTreeMap<u16, Arc<ProjectedInstance>>>,
     ) -> Result<ProjectedSnapshot, SnapshotError> {
+        // A spawned object's private placement or controller state can lack an
+        // observation independently of the effects its script actually started.
+        // A selected-branch projection delivers the branches without blocking
+        // diagnostics; a local visual-stack failure never hides the rest.
         let relevant = |diagnostic: &&crate::script_init::Diagnostic| {
             !diagnostic.server_only
                 && diagnostic.issue != Issue::ObservationUnavailable
-                && only_instance.is_none_or(|id| diagnostic.site.instance == id)
+                && selected.is_none_or(|ids| {
+                    ids.contains(&diagnostic.site.instance)
+                        && self
+                            .graphs
+                            .graph(diagnostic.site.graph)
+                            .is_none_or(|graph| Self::scene_diagnostic_blocks(graph, diagnostic))
+                })
         };
         if snapshot
             .diagnostics
@@ -94,7 +177,7 @@ impl<'a> SnapshotEncoder<'a> {
         let mut server_only_health = false;
         let mut instances = BTreeMap::new();
         for (&id, instance) in &snapshot.instances {
-            if instance.is_server_only() || only_instance.is_some_and(|only| id != only) {
+            if instance.is_server_only() || selected.is_some_and(|ids| !ids.contains(&id)) {
                 continue;
             }
             if frozen.is_some() {
@@ -251,14 +334,18 @@ impl<'a> SnapshotEncoder<'a> {
         if frozen.is_none() && owner_syncs_health && !server_only_health {
             entity_exclusions.remove(&OWNER_HEALTH);
         }
-        let variables = if let Some(id) = only_instance {
-            let graph = self.graph(id, snapshot.instances[&id].graph)?;
-            let related: BTreeSet<_> = graph
-                .sync_vars
-                .iter()
-                .filter(|var| var.1 == 1)
-                .filter_map(|var| var.0)
-                .collect();
+        let variables = if let Some(ids) = selected {
+            let mut related = BTreeSet::new();
+            for &id in ids {
+                let graph = self.graph(id, snapshot.instances[&id].graph)?;
+                related.extend(
+                    graph
+                        .sync_vars
+                        .iter()
+                        .filter(|var| var.1 == 1)
+                        .filter_map(|var| var.0),
+                );
+            }
             let excluded = snapshot
                 .variables
                 .keys()
@@ -474,8 +561,14 @@ impl<'a> SnapshotEncoder<'a> {
         }) else {
             return Ok(None);
         };
-        self.project_with_exclusions(snapshot, View::Observer, None, Some(id), None)
-            .map(Some)
+        self.project_with_exclusions(
+            snapshot,
+            View::Observer,
+            None,
+            Some(std::slice::from_ref(&id)),
+            None,
+        )
+        .map(Some)
     }
 
     pub(crate) fn post_match_screens(

@@ -579,10 +579,20 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         {
             *sampled = true;
         }
+        self.sample_placement_selector(key, node, site)?;
+        Ok(())
+    }
+
+    pub(in crate::script_init) fn sample_placement_selector(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        site: Site,
+    ) -> Result<Option<bool>, InitFault> {
         let point = match self.world.select_landing(site) {
             crate::script_init::LandingSelection::Unhandled => {
                 self.report(site, Issue::UnsupportedField("landing selection"));
-                return Ok(());
+                return Ok(None);
             }
             crate::script_init::LandingSelection::Invalid => None,
             crate::script_init::LandingSelection::Point(point) => Some(point),
@@ -615,6 +625,91 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if point.is_some() {
             self.post(key.instance, Event::CheckTransitions(key.raw))?;
         }
+        Ok(Some(point.is_some()))
+    }
+
+    pub(in crate::script_init) fn confirm_placement_selector(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        depth: usize,
+    ) -> Result<(), InitFault> {
+        let site = self.site(key.instance, node);
+        let Some(valid) = self.sample_placement_selector(key, node, site)? else {
+            return Ok(());
+        };
+        if let Some(StateKind::PlacementSelector { confirmed, .. }) =
+            self.state_mut(key).map(|state| &mut state.kind)
+        {
+            *confirmed = valid;
+        }
+        self.follow(
+            key.instance,
+            node,
+            if valid { "m_F6955E81" } else { "m_425337C6" },
+            Some(key),
+            depth,
+        )?;
+        if valid {
+            self.confirm_placement_probe(key, node, site)?;
+        }
+        Ok(())
+    }
+
+    /// In 104319 a confirmed placement is reported by the shared placement probe
+    /// (`0x1DD3`, graph `0x185D` node 52), which sends `0x0BFE` to its creator with
+    /// the placement point (`0x4E7`) and facing (`0x6F`). The probe entity is not
+    /// created here, so deliver its confirmation to graphs that listen for it.
+    fn confirm_placement_probe(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        site: Site,
+    ) -> Result<(), InitFault> {
+        const PLACEMENT_CONFIRMED: u64 = 0x0240_0000_0000_0bfe;
+        const POINT: u32 = 0x04e7;
+        const FACING: u32 = 0x006f;
+        let listens = self.graph(key.instance).nodes.iter().any(|entry| {
+            entry.class == "STUStatescriptEntryGameMessage"
+                && entry.game_message_id() == Some(PLACEMENT_CONFIRMED)
+        });
+        if !listens {
+            return Ok(());
+        }
+        let Some(Value::Vector(point)) = script_expr::lvalue(field(&node.fields, "m_30710B76"))
+            .ok()
+            .flatten()
+            .map(|target| self.machine.value(source_key(key.instance, target), None))
+        else {
+            return Ok(());
+        };
+        let origin = self.world.position(site.entity).unwrap_or(point);
+        let (dx, dz) = (point[0] - origin[0], point[2] - origin[2]);
+        let length = dx.hypot(dz);
+        let facing = if length > 1e-6 {
+            [dx / length, 0.0, dz / length]
+        } else {
+            self.world
+                .forward(site.entity)
+                .map(|f| {
+                    let l = f[0].hypot(f[2]);
+                    if l > 1e-6 {
+                        [f[0] / l, 0.0, f[2] / l]
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    }
+                })
+                .unwrap_or([0.0, 0.0, 1.0])
+        };
+        let mut parameters = crate::script_wire::Variables::new();
+        parameters.insert(POINT, Value::Vector(point));
+        parameters.insert(FACING, Value::Vector(facing));
+        self.machine.queue_local_game_message(
+            self.graphs,
+            PLACEMENT_CONFIRMED,
+            parameters,
+            Default::default(),
+        )?;
         Ok(())
     }
 

@@ -35,6 +35,7 @@ mod parent_owned_state;
 mod persistent_message_lifecycle;
 mod persistent_model_animation;
 mod physics_explosion;
+mod placement_confirm;
 mod priority_controls;
 mod projected_messages;
 mod relocation;

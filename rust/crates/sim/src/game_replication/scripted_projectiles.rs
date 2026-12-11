@@ -169,7 +169,7 @@ impl WorldDelivery {
             .encoder
             .scene_instances(
                 projection.snapshot,
-                root,
+                std::slice::from_ref(&root),
                 stream.base().map(|(_, base)| base),
             )
             .map_err(io::Error::other)?;

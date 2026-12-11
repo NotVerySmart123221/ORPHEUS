@@ -257,6 +257,58 @@ fn room_pet_and_impact_deployable_replicate_and_expire() {
 }
 
 #[test]
+fn summoned_character_projections_expose_scripted_room_pets() {
+    let body_graph: u32 = 0x0033;
+    let schema = json!({
+        "version": 1, "missing": [], "bodies": {},
+        "graphs": [{
+            "index": body_graph, "items": 0,
+            "nodes": [], "states": [], "entries": [], "remote": [], "sync_vars": [],
+            "containers": {}, "unknown_nodes": [],
+            "header": {"m_nodesBitCount": 1, "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 1, "m_syncVarsBitCount": 1},
+            "fields": {},
+        }],
+        "entities": {
+            "0x0400000000000223": {
+                "name": "Synthetic scripted pet", "weapons": [],
+                "graphs": [{"graph": body_graph, "m_75408640": 0}]
+            }
+        }
+    });
+    let graphs = Arc::new(
+        crate::script_graph::GraphStore::from_json(&serde_json::to_vec(&schema).unwrap()).unwrap(),
+    );
+    let mut sim = RoomSimulation::new(Vec::new()).unwrap();
+    sim.set_script_graphs(graphs, 1);
+    sim.set_script_codecs(Arc::new(
+        crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
+    ));
+    let owner = 0xa000_0101;
+    let pet = next_pet_wire_id();
+    sim.spawn_room_pet(
+        owner,
+        0,
+        pet,
+        0x0400_0000_0000_0223,
+        None,
+        [3.0, 1.0, -4.0],
+        0,
+        None,
+        None,
+        10,
+    );
+    assert_eq!(sim.active_room_pets(), 1);
+    let projected: Vec<u32> = sim
+        .summoned_character_projections()
+        .map(|(projection, _)| projection.snapshot.entity)
+        .collect();
+    assert_eq!(projected, vec![pet]);
+    sim.retire_owner_pets_and_deployables(owner);
+    assert_eq!(sim.summoned_character_projections().count(), 0);
+}
+
+#[test]
 fn late_observers_receive_live_deployables_and_their_retirement() {
     use std::borrow::Borrow;
 

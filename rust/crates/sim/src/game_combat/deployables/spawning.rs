@@ -175,6 +175,7 @@ impl RoomSimulation {
                 tick,
                 spatial_frame,
                 None,
+                false,
             )
         } else {
             None
@@ -548,6 +549,7 @@ impl RoomSimulation {
                 tick,
                 spatial_frame,
                 spawn.on_spawn_graph,
+                false,
             )
         } else {
             None
