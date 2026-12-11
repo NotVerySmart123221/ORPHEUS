@@ -38,7 +38,7 @@ impl RoomSimulation {
             {
                 return None;
             }
-            entity_create_update(
+            entity_create_update_ext(
                 wire,
                 pet.team,
                 HERO_BIT,
@@ -49,6 +49,8 @@ impl RoomSimulation {
                 pet.local_offset,
                 pet.vitals.as_ref(),
                 pet.create_components,
+                pet.pet_owner(),
+                false,
             )
         });
         let deployables = self.iter_deployables().filter_map(|(wire, deployable)| {
@@ -165,6 +167,36 @@ impl RoomSimulation {
         local_offset: Option<Vec3>,
         tick: u32,
     ) {
+        self.spawn_room_pet_with_owner(
+            owner,
+            team,
+            pet_id,
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            tick,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn spawn_room_pet_with_owner(
+        &mut self,
+        owner: u32,
+        team: u8,
+        pet_id: u32,
+        definition: u64,
+        attach: Option<u32>,
+        position: Vec3,
+        yaw: i32,
+        max_health: Option<f64>,
+        local_offset: Option<Vec3>,
+        tick: u32,
+        pet_owner: Option<u32>,
+    ) {
         if self.actors_index().pet_entities.contains_key(&pet_id) {
             return;
         }
@@ -174,6 +206,14 @@ impl RoomSimulation {
                 .or_else(|| g.bodies().get(&definition))
                 .map(|b| b.components.clone())
         });
+        let owner_component = entity_body_components
+            .as_ref()
+            .is_some_and(|components| components.contains("STUPetComponent"))
+            || graphs_and_mode
+                .as_ref()
+                .and_then(|(g, _)| g.persistent_projectile(definition))
+                .is_some_and(|p| p.components.contains("STUPetComponent"));
+        let effective_pet_owner = owner_component.then_some(pet_owner.unwrap_or(owner));
         let (mut vitals, authored_body_vitals) = resolve_entity_vitals(
             graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
             definition,
@@ -185,6 +225,11 @@ impl RoomSimulation {
             authored_body_vitals,
         );
         let ecs_entity = self.world.spawn_empty().id();
+        if let Some(pet_owner) = effective_pet_owner {
+            self.world.entity_mut(ecs_entity).insert(
+                crate::room_script_world::components::AuthoredPetOwner(pet_owner),
+            );
+        }
         let component = if let Some((graphs, mode)) = graphs_and_mode {
             let spatial_frame = self
                 .spatial()
@@ -220,7 +265,7 @@ impl RoomSimulation {
                 sv.vitals = v.clone();
             }
         }
-        let Some(update) = entity_create_update(
+        let Some(update) = entity_create_update_ext(
             pet_id,
             team,
             HERO_BIT,
@@ -231,6 +276,8 @@ impl RoomSimulation {
             local_offset,
             vitals.as_ref(),
             create_components,
+            effective_pet_owner,
+            false,
         ) else {
             let _ = self.world.despawn(ecs_entity);
             return;
@@ -252,6 +299,8 @@ impl RoomSimulation {
         self.insert_pet_entity(
             pet_id,
             RoomPet {
+                authored_owner: pet_owner,
+                owner_component,
                 owner,
                 ecs_entity,
                 team,
@@ -374,6 +423,8 @@ impl RoomSimulation {
         self.insert_pet_entity(
             pet_id,
             RoomPet {
+                authored_owner: None,
+                owner_component: false,
                 owner,
                 ecs_entity,
                 team,
@@ -630,16 +681,25 @@ impl RoomSimulation {
         let pet_ids: Vec<Entity> = self.actors_index().pet_entities.values().copied().collect();
         for entity in pet_ids {
             let mut updated_owner = false;
+            let mut effective_pet_owner = None;
             if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
                 if pet.owner == old_owner {
                     pet.owner = new_owner;
                     updated_owner = true;
+                    effective_pet_owner = pet.pet_owner();
                 }
                 if pet.attach == Some(old_owner) {
                     pet.attach = Some(new_owner);
                 }
             }
             if updated_owner {
+                if let (Some(pet_owner), Some(mut component)) = (
+                    effective_pet_owner,
+                    self.world
+                        .get_mut::<crate::room_script_world::components::AuthoredPetOwner>(entity),
+                ) {
+                    component.0 = pet_owner;
+                }
                 if let Some(mut sub) = self
                     .world
                     .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(

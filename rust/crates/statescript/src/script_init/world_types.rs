@@ -568,6 +568,7 @@ pub enum VelocityAxis {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PetSpawn {
     pub definition: u64,
+    pub pet_owner: Option<u32>,
     pub attach: Option<u32>,
     pub position: Option<[f64; 3]>,
     pub bone_attached: bool,

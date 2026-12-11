@@ -149,6 +149,8 @@ fn room_cues_reach_only_selected_live_player_generations() {
 fn request_frame(bodies: &[(u32, bool, bool)]) -> RoomSpatialFrame {
     let mut world = bevy_ecs::world::World::new();
     let mut target = |candidate_index, health, messages| RoomScriptTarget {
+        pet_owner: None,
+        creator_body: None,
         entity: world.spawn_empty().id(),
         hero: 0,
         model: None,
@@ -233,6 +235,7 @@ fn play_on_pending_pet_is_bounded_and_keeps_queue_order() {
         &frame,
         case.owner,
         case.pending_pet,
+        None,
         case.definition,
         None,
         [0.0; 3],

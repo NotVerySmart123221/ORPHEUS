@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "case_id": "script-player-parent-finish.synthetic.v1",
+  "evidence": "synthetic-rust",
+  "placements": [[15639, 5], [20931, 9]],
+  "cases": [
+    { "continuation": "m_onFinishedPlug", "active": false, "marker": true },
+    { "continuation": "m_onEndPlug", "active": false, "marker": true },
+    { "continuation": null, "active": true, "marker": false }
+  ]
+}

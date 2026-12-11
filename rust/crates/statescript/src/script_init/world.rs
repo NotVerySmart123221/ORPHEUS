@@ -133,6 +133,10 @@ pub trait World {
         None
     }
 
+    fn creation_primary_possessor(&mut self, _site: Site, _entity: u32) -> Option<u32> {
+        None
+    }
+
     fn despawn_pet(&mut self, _site: Site, _entity: u32) -> bool {
         false
     }

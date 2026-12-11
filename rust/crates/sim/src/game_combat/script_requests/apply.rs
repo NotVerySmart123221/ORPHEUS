@@ -330,6 +330,7 @@ impl RoomSimulation {
             }
             ScriptEffect::SpawnPet {
                 pet_id,
+                pet_owner,
                 pending_plays,
                 definition,
                 attach,
@@ -340,7 +341,7 @@ impl RoomSimulation {
             } => {
                 let team = self.actor_team(source.wire).unwrap_or(0);
                 let already_exists = self.actors_index().pet_entities.contains_key(&pet_id);
-                self.spawn_room_pet(
+                self.spawn_room_pet_with_owner(
                     source.wire,
                     team,
                     pet_id,
@@ -351,6 +352,7 @@ impl RoomSimulation {
                     max_health,
                     local_offset,
                     tick,
+                    pet_owner,
                 );
                 #[cfg(feature = "inspector")]
                 if crate::owner_trace::playtest_enabled() {

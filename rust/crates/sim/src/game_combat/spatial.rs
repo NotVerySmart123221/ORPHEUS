@@ -315,6 +315,47 @@ impl RoomSpatialFrame {
         Some(self.actor_sample(body)?.1.controller.unwrap_or(0))
     }
 
+    pub(crate) fn actor_owner(&self, entity: u32) -> Option<u32> {
+        if let Some(owner) = self
+            .script_targets
+            .get(&entity)
+            .and_then(|target| target.pet_owner)
+        {
+            return Some(owner);
+        }
+        if self.is_unowned_body(entity) || self.is_retired(entity) {
+            return Some(0);
+        }
+        self.actor_controller(entity)
+    }
+
+    pub(crate) fn actor_creator(&self, entity: u32) -> Option<u32> {
+        self.script_targets
+            .get(&entity)
+            .and_then(|target| target.creator_body)
+            .or_else(|| self.actor_owner(entity))
+    }
+
+    pub(crate) fn primary_possessor(&self, entity: u32) -> Option<u32> {
+        if entity == 0 {
+            return Some(0);
+        }
+        if self.player_wires.contains_key(&entity)
+            || self
+                .script_targets
+                .values()
+                .any(|actor| actor.controller == Some(entity))
+        {
+            return Some(entity);
+        }
+        let controller = self.script_targets.get(&entity)?.controller.unwrap_or(0);
+        (controller == 0 || crate::script_expr::valid_entity(controller)).then_some(controller)
+    }
+
+    pub(crate) fn controller_body(&self, controller: u32) -> Option<u32> {
+        self.player_wires.get(&controller).copied()
+    }
+
     pub(crate) fn actor_filter_flags(&self, entity: u32) -> Option<u64> {
         let target = self.actor_sample(entity)?.1;
         Some(

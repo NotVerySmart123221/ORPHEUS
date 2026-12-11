@@ -185,6 +185,9 @@ pub(crate) struct ScriptVitalsComponent {
     pub(crate) death_source: Option<DeathSourceFacts>,
 }
 
+#[derive(Component, Clone, Copy)]
+pub(crate) struct AuthoredPetOwner(pub(crate) u32);
+
 /// Target tags, combat modifiers, deflect state, display names, auras, and pet/swap state.
 #[derive(Component, Clone, Default)]
 pub(crate) struct ScriptTagsAndModsComponent {

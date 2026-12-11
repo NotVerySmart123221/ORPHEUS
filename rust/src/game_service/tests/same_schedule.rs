@@ -15,6 +15,7 @@ use std::path::PathBuf;
 
 mod matrix_amplification;
 mod minefield;
+mod reinhardt_recovery;
 mod startup;
 mod transport;
 

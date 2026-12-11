@@ -5158,6 +5158,8 @@ fn spatial_frame_honors_weapon_terrain_category() {
         script_targets: HashMap::from([(
             target,
             RoomScriptTarget {
+                pet_owner: None,
+                creator_body: None,
                 entity: Entity::from_raw(target),
                 hero: 0,
                 model: None,
@@ -6562,6 +6564,8 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
     room.insert_pet_entity(
         pet_wire,
         RoomPet {
+            authored_owner: None,
+            owner_component: false,
             hidden_by_script: false,
             owner: 0xA000_0001,
             ecs_entity: pet_ecs,

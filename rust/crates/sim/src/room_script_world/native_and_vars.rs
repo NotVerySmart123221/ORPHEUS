@@ -327,11 +327,15 @@ impl RoomScriptWorld<'_> {
             return None;
         }
         if sub.owner != 0 {
-            if entity != sub.entity {
-                return None;
-            }
             return match relation {
-                EntityRelation::CreatorBody | EntityRelation::OwningController => Some(sub.owner),
+                EntityRelation::CreatorBody if entity == sub.entity => Some(sub.owner),
+                EntityRelation::OwningController if entity == sub.entity => Some(
+                    self.world
+                        .get::<super::components::AuthoredPetOwner>(self.subject)
+                        .map_or(0, |owner| owner.0),
+                ),
+                EntityRelation::PossessedBody if entity == 0 => Some(0),
+                EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
                 _ => None,
             };
         }

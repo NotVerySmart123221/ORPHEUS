@@ -6,6 +6,31 @@ The [pinned Python → Rust parity matrix](https://github.com/leafall903/ORPHEUS
 
 ---
 
+## Local integration playtest: Practice Range
+
+A local original-client playtest on build 104319 used source revision
+`31f49c37` plus uncommitted generic state-completion and pet-owner changes
+(`v0.1.4+r1150.31f49c37.dev.320f0e95`), a prepared runtime and a legacy C++
+relay. This is not acceptance of the current branch or of other setups.
+
+- Reinhardt's barrier remained invisible. The server trace recorded the entity
+  create and script stream being acknowledged, which does not establish that
+  the client rendered them or that the encoded fields were correct. A separate
+  headless probe reported an enemy ray intersecting the receiver and an allied
+  ray passing it; client-side barrier interception was not checked.
+- The user reported visible but distorted Fire Strike; Charge moved and stunned
+  a target without pinning or damage, and abilities were subsequently blocked
+  after contact. Earthshatter damaged and stunned but lacked its wave and
+  target animations. These observations require independent reproduction.
+- An earlier local client run entered Practice Range after the persistent
+  receiver projection fix and reported visible Baptiste Matrix damage
+  amplification. Healing and full multiplayer acceptance remain unverified.
+
+Shared owner routing intersects with PR #225. Coordinate changes before
+landing either implementation; creator, authored component-72 owner and
+current possession are distinct, and the owner-to-component mapping is an
+inference rather than a complete original-server proof.
+
 Original-client acceptance on `309406165445a7805687fe98ae975e22eeaddfd7`
 confirmed ordinary Venom Mine throws on walls, stairs, ceilings and floors
 in 104319 Practice Range. The follow-up for late-viewer identities, source

@@ -1025,8 +1025,14 @@ impl WorldDelivery {
         let entity = record.update.entity;
         if let Some(Operation::Create(create)) = &record.update.operation {
             crate::owner_trace::playtest(format_args!(
-                "entity-create event={event} owner={:08x} packet={sequence} entity={entity:08x} definition={:016x} flags={:02x} position={:?} rotation={:?}",
-                self.owner, create.definition, create.flags, create.position, create.rotation
+                "entity-create event={event} owner={:08x} packet={sequence} entity={entity:08x} definition={:016x} base_flags={:02x} embedded_movement={} movement_parent={:?} position={:?} rotation={:?}",
+                self.owner,
+                create.definition,
+                create.flags,
+                create.movement.is_some(),
+                create.movement_parent,
+                create.position,
+                create.rotation
             ));
         }
         match record.delivery {

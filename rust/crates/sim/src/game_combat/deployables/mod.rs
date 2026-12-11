@@ -105,6 +105,8 @@ pub struct BarrierProbeEntry {
 #[derive(bevy_ecs::component::Component)]
 pub(super) struct RoomPet {
     pub(super) owner: u32,
+    pub(super) authored_owner: Option<u32>,
+    pub(super) owner_component: bool,
     pub(super) ecs_entity: Entity,
     pub(super) team: u8,
     pub(super) definition: u64,
@@ -131,6 +133,11 @@ pub(super) struct RoomPet {
 }
 
 impl RoomPet {
+    pub(in crate::game_combat) fn pet_owner(&self) -> Option<u32> {
+        self.owner_component
+            .then_some(self.authored_owner.unwrap_or(self.owner))
+    }
+
     fn observe_script_hidden(&mut self, hidden: bool) {
         if self.hidden_by_script && !hidden && self.attach.is_none() {
             self.published_movement = true;
@@ -424,7 +431,7 @@ fn entity_create_update_ext(
             components.push(vitals.component());
         }
     }
-    if let Some(owner) = pet_owner.filter(|&e| valid_entity(e)) {
+    if let Some(owner) = pet_owner.filter(|&e| e == 0 || valid_entity(e)) {
         components.push(crate::world::Component {
             index: 72,
             fields: vec![Some(crate::world::ComponentValue::Entity(owner))],
@@ -491,7 +498,7 @@ pub(super) struct RoomDeployable {
     pub(super) yaw: i32,
     pub(super) vitals: Option<Vitals>,
     create_components: (bool, bool),
-    has_pet_owner: bool,
+    pub(super) has_pet_owner: bool,
     has_projectile_visual: bool,
     proximity: Option<proximity::Proximity>,
     spawned_tick: u32,
@@ -609,6 +616,8 @@ impl RoomSimulation {
     }
 }
 
+#[cfg(test)]
+mod owner_wire;
 mod spawning;
 mod stepping;
 #[cfg(test)]

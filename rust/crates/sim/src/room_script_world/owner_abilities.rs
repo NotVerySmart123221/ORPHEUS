@@ -305,6 +305,7 @@ impl RoomScriptWorld<'_> {
                 frame,
                 entity,
                 pet_id,
+                spawn.pet_owner,
                 spawn.definition,
                 spawn.attach,
                 pos,
@@ -719,7 +720,8 @@ impl RoomScriptWorld<'_> {
             return Some(resolved);
         }
         match relation {
-            EntityRelation::OwningController => self.spatial_frame()?.actor_controller(entity),
+            EntityRelation::OwningController => self.spatial_frame()?.actor_owner(entity),
+            EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
             EntityRelation::PossessedBody if !valid_entity(entity) => Some(0),
             EntityRelation::ControllerBodyField if entity == sub.controller => Some(sub.entity),
             EntityRelation::ControllerBodyField

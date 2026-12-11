@@ -868,6 +868,96 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         Ok(())
     }
 
+    pub(in crate::script_init) fn authored_pet_owner(
+        &mut self,
+        id: u16,
+        node: &Node,
+    ) -> Result<Option<Option<u32>>, InitFault> {
+        let mut config = field(&node.fields, "m_D749D7D8");
+        if config.is_null() {
+            return Ok(Some(None));
+        }
+        let mut depth = 0;
+        while script_expr::native_shape(config, "STU_06610EBC", Some("m_configVars")) {
+            depth += 1;
+            if depth > MAX_PLUG_DEPTH {
+                self.report(
+                    self.site(id, node),
+                    Issue::UnsupportedField("pet owner config depth"),
+                );
+                return Ok(None);
+            }
+            self.spend("pet owner config selection")?;
+            config = config
+                .get("m_configVars")
+                .and_then(Json::as_array)
+                .and_then(|v| v.first())
+                .unwrap_or(&Json::Null);
+        }
+        let value = if script_expr::native_shape(config, "STU_DB742151", Some("m_entity")) {
+            let Some(source) =
+                self.creation_scalar(id, node, field(config, "m_entity"), Value::Entity(0))?
+            else {
+                return Ok(None);
+            };
+            let mut first = &source;
+            while let Value::Array(items) = first {
+                let Some(item) = items.first() else {
+                    self.report(
+                        self.site(id, node),
+                        Issue::UnsupportedField("creation primary possessor source"),
+                    );
+                    return Ok(None);
+                };
+                first = item;
+            }
+            let Value::Entity(entity) = first else {
+                self.report(
+                    self.site(id, node),
+                    Issue::UnsupportedField("creation primary possessor source"),
+                );
+                return Ok(None);
+            };
+            let Some(owner) = self
+                .world
+                .creation_primary_possessor(self.site(id, node), *entity)
+            else {
+                self.report(
+                    self.site(id, node),
+                    Issue::UnsupportedField("creation primary possessor"),
+                );
+                return Ok(None);
+            };
+            Value::Entity(owner)
+        } else {
+            let Some(value) = self.creation_scalar(id, node, config, Value::Entity(0))? else {
+                return Ok(None);
+            };
+            value
+        };
+        let mut value = &value;
+        while let Value::Array(items) = value {
+            let Some(first) = items.first() else {
+                self.report(
+                    self.site(id, node),
+                    Issue::UnsupportedField("pet owner entity"),
+                );
+                return Ok(None);
+            };
+            value = first;
+        }
+        if let Value::Entity(owner) = value {
+            if *owner == 0 || script_expr::valid_entity(*owner) {
+                return Ok(Some(Some(*owner)));
+            }
+        }
+        self.report(
+            self.site(id, node),
+            Issue::UnsupportedField("pet owner entity"),
+        );
+        Ok(None)
+    }
+
     #[inline(never)]
     pub(in crate::script_init) fn begin_pet(
         &mut self,
@@ -911,10 +1001,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.evaluate(id, node, field(&node.fields, "m_E5312022"), Some(key)),
             Some(Value::Bool(true)) | Some(Value::Integer(1))
         );
+        let Some(pet_owner) = self.authored_pet_owner(id, node)? else {
+            return Ok(());
+        };
         let Some(pet_id) = self.world.spawn_pet(
             site,
             PetSpawn {
                 definition,
+                pet_owner,
                 attach,
                 position,
                 bone_attached,

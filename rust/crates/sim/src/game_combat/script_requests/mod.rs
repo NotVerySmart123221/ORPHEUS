@@ -62,6 +62,8 @@ impl ActorHealthSnapshot {
 #[derive(Clone)]
 pub(super) struct RoomScriptTarget {
     pub(super) entity: Entity,
+    pub(super) pet_owner: Option<u32>,
+    pub(super) creator_body: Option<u32>,
     pub(super) hero: u64,
     pub(super) controller: Option<u32>,
     pub(super) model: Option<(u64, u64)>,
@@ -287,6 +289,7 @@ enum ScriptEffect {
     Cue(RoomCue, Entity, u32, Entity, bool),
     SpawnPet {
         pet_id: u32,
+        pet_owner: Option<u32>,
         pending_plays: Vec<(
             crate::script_init::Site,
             crate::script_init::PlayScript,
@@ -816,6 +819,7 @@ impl RoomScriptRequests {
         frame: &RoomSpatialFrame,
         owner: u32,
         pet_id: u32,
+        pet_owner: Option<u32>,
         definition: u64,
         attach: Option<u32>,
         position: Vec3,
@@ -831,6 +835,7 @@ impl RoomScriptRequests {
             owner,
             ScriptEffect::SpawnPet {
                 pet_id,
+                pet_owner,
                 pending_plays: Vec::new(),
                 definition,
                 attach,

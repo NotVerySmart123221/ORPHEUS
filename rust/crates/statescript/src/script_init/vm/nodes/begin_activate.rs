@@ -540,7 +540,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         {
             if node.class == "STU_54FEB21C"
                 && timed_graph_duration.is_none()
-                && field(&node.fields, "m_0B1AA8CA").is_null()
+                && (node.links("m_onFinishedPlug").next().is_some()
+                    || node.links("m_onEndPlug").next().is_some()
+                    || field(&node.fields, "m_0B1AA8CA").is_null())
             {
                 self.post(id, Event::Finish(key.raw))?;
             } else if node.class == "STU_CA861E44" {

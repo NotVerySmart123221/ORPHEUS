@@ -881,6 +881,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.evaluate(id, node, field(&node.fields, "m_entityDefinition"), caller)
         {
             if definition >> 48 == 0x0400 && definition & 0x0000_ffff_ffff_ffff != 0 {
+                let Some(pet_owner) = self.authored_pet_owner(id, node)? else {
+                    return Ok(());
+                };
                 let attach =
                     match self.evaluate(id, node, field(&node.fields, "m_AA26E7DD"), caller) {
                         Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
@@ -904,6 +907,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 if let Some(pet_id) = self.world.spawn_pet(
                     site,
                     crate::script_init::PetSpawn {
+                        pet_owner,
                         definition,
                         attach,
                         position,

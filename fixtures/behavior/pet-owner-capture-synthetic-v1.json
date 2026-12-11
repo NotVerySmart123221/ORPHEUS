@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "case_id": "pet-owner-capture-synthetic-v1",
+  "evidence": "synthetic-rust; component-72 mapping follows donor inference",
+  "cases": [
+    {"name":"absent", "config":"absent", "value":"foreign", "spawn":true, "owner":null},
+    {"name":"explicit-zero", "config":"variable", "value":"zero", "spawn":true, "owner":0},
+    {"name":"foreign", "config":"variable", "value":"foreign", "spawn":true, "owner":2684453377},
+    {"name":"nested-first", "config":"variable", "value":"array", "spawn":true, "owner":2684453377},
+    {"name":"empty-array", "config":"variable", "value":"empty", "spawn":false, "owner":null},
+    {"name":"invalid", "config":"variable", "value":"invalid", "spawn":false, "owner":null},
+    {"name":"wrong-type", "config":"variable", "value":"integer", "spawn":false, "owner":null},
+    {"name":"primary", "config":"primary", "value":"foreign", "spawn":true, "owner":2684453120},
+    {"name":"wrapped-primary", "config":"wrapped", "value":"foreign", "spawn":true, "owner":2684453120},
+    {"name":"unavailable-primary", "config":"primary", "value":"foreign", "unavailable":true, "spawn":false, "owner":null}
+  ]
+}

@@ -221,6 +221,19 @@ impl World for RoomScriptWorld<'_> {
     fn spawn_pet(&mut self, site: Site, spawn: PetSpawn) -> Option<u32> {
         self.ecs_spawn_pet(site, spawn)
     }
+    fn creation_primary_possessor(&mut self, site: Site, entity: u32) -> Option<u32> {
+        let sub = self.subject_comp()?;
+        if site.entity != sub.entity {
+            return None;
+        }
+        if entity == 0 {
+            return Some(0);
+        }
+        if sub.controller != 0 && (entity == sub.entity || entity == sub.controller) {
+            return Some(sub.controller);
+        }
+        self.spatial_frame()?.primary_possessor(entity)
+    }
     fn despawn_pet(&mut self, site: Site, entity: u32) -> bool {
         self.ecs_despawn_pet(site, entity)
     }

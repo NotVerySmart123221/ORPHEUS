@@ -741,6 +741,8 @@ impl RoomSimulation {
                     bot.entity,
                     RoomScriptTarget {
                         entity,
+                        pet_owner: None,
+                        creator_body: None,
                         hero: bot.spawn.hero,
                         candidate_index: Some(candidates.len()),
                         position: pose.position,
@@ -827,6 +829,8 @@ impl RoomSimulation {
                     wire,
                     RoomScriptTarget {
                         entity,
+                        pet_owner: None,
+                        creator_body: None,
                         hero: state.hero,
                         candidate_index: Some(candidates.len()),
                         position: pose.position,
@@ -879,6 +883,8 @@ impl RoomSimulation {
                     wire,
                     RoomScriptTarget {
                         entity: pet.ecs_entity,
+                        pet_owner: pet.pet_owner(),
+                        creator_body: Some(pet.owner),
                         hero: 0,
                         controller: None,
                         model: Some((pet.definition, 0)),
@@ -904,6 +910,8 @@ impl RoomSimulation {
                     wire,
                     RoomScriptTarget {
                         entity: dep.ecs_entity,
+                        pet_owner: dep.has_pet_owner.then_some(dep.owner),
+                        creator_body: Some(dep.owner),
                         hero: 0,
                         controller: None,
                         model: Some((dep.definition, 0)),
