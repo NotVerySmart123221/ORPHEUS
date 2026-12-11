@@ -5,7 +5,19 @@
 With an Inspector build, set `ORPHEUS_PLAYTEST_CAPTURE_FILE` to a writable
 local path. Check for `playtest capture=ready` before starting the client.
 Leave `ORPHEUS_TRACE_OWNER_VOLLEYS` unset to keep the per-command and
-owner-delta trace disabled.
+owner-delta trace disabled. Playtest capture still records button changes and
+charge before and after those inputs.
+
+For created script entities, correlate `ability-input` and `ability-charge`
+by body and command frame, then `entity-play` and `entity-spawn` by caller,
+owner and entity. `scene-script` and `entity-create` rows record the recipient,
+packet sequence and `sent`/`ack`/`lost` outcome. The first full script and later
+deltas each use their own `last` identifier. `entity-play` success is a VM
+result, not proof of an on-screen effect. Graph lists are capped at 32 entries.
+The capture accepts at most 100,000 rows per process and reports rejected or
+queue-overflow rows as `playtest trace dropped=...`. A dropped count means the
+capture is incomplete. Use a fresh private output file for each run; the writer
+appends and does not store a build or runtime manifest fingerprint.
 
 Compare projectile launch and termination by flight token, then check the
 contact and impact records. Compare replacement bots by the retired and new

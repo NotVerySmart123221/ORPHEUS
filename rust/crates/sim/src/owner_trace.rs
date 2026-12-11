@@ -14,6 +14,7 @@ use std::{
 };
 
 const CAPACITY: usize = 512;
+const MAX_PLAYTEST_ROWS: u64 = 100_000;
 const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 static TRACE: OnceLock<Option<Trace>> = OnceLock::new();
 static PLAYTEST: OnceLock<Option<Trace>> = OnceLock::new();
@@ -26,6 +27,8 @@ enum Entry {
 struct Trace {
     sender: SyncSender<Entry>,
     dropped: Arc<AtomicU64>,
+    limit: Option<u64>,
+    accepted: AtomicU64,
 }
 
 impl Trace {
@@ -50,10 +53,21 @@ impl Trace {
                     eprintln!("{label} trace output stopped: {error}");
                 }
             })?;
-        Ok(Self { sender, dropped })
+        Ok(Self {
+            sender,
+            dropped,
+            limit: (label == "playtest").then_some(MAX_PLAYTEST_ROWS),
+            accepted: AtomicU64::new(0),
+        })
     }
 
     fn record(&self, line: String) {
+        if let Some(limit) = self.limit {
+            if self.accepted.fetch_add(1, Ordering::Relaxed) >= limit {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+        }
         if matches!(
             self.sender.try_send(Entry::Line(line)),
             Err(TrySendError::Full(_))
@@ -172,6 +186,8 @@ mod tests {
         let trace = Trace {
             sender,
             dropped: Arc::clone(&dropped),
+            limit: None,
+            accepted: AtomicU64::new(0),
         };
         trace.record("first line".into());
         trace.record("overflow".into());
@@ -180,5 +196,23 @@ mod tests {
         let mut output = Vec::new();
         write_trace(&mut output, receiver, &dropped, "owner-volley").unwrap();
         assert_eq!(output, b"first line\nowner-volley trace dropped=1\n");
+    }
+
+    #[test]
+    fn playtest_row_limit_reports_incomplete_capture() {
+        let (sender, receiver) = mpsc::sync_channel(2);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let trace = Trace {
+            sender,
+            dropped: Arc::clone(&dropped),
+            limit: Some(1),
+            accepted: AtomicU64::new(0),
+        };
+        trace.record("first".into());
+        trace.record("over limit".into());
+        drop(trace);
+        let mut output = Vec::new();
+        write_trace(&mut output, receiver, &dropped, "playtest").unwrap();
+        assert_eq!(output, b"first\nplaytest trace dropped=1\n");
     }
 }

@@ -558,7 +558,24 @@ impl RoomScriptRequests {
         target: u32,
         request: crate::script_init::PlayScript,
     ) -> bool {
+        #[cfg(feature = "inspector")]
+        if crate::owner_trace::playtest_enabled() {
+            crate::owner_trace::playtest(format_args!(
+                "entity-play event=request caller={:08x} source={:08x} target={target:08x} graph={:04x} caller_graph={:04x} instance={} node={:?} target_in_frame={}",
+                caller.entity,
+                request.source,
+                request.graph,
+                caller.graph,
+                caller.instance,
+                caller.node,
+                frame.script_targets.contains_key(&target)
+            ));
+        }
         let Some(source) = frame.script_targets.get(&request.source) else {
+            #[cfg(feature = "inspector")]
+            crate::owner_trace::playtest(format_args!(
+                "entity-play event=rejected reason=source-missing target={target:08x}"
+            ));
             return false;
         };
         if !frame.script_targets.contains_key(&target) {
@@ -571,13 +588,17 @@ impl RoomScriptRequests {
                     && matches!(&item.effect, ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target)
             }) {
                 if count >= MAX_BODY_SCRIPT_REQUESTS {
+                    #[cfg(feature = "inspector")]
+                    crate::owner_trace::playtest(format_args!("entity-play event=rejected reason=capacity target={target:08x}"));
                     return false;
                 }
                 pending_plays.push((caller, request, source.entity));
+                #[cfg(feature = "inspector")]
+                crate::owner_trace::playtest(format_args!("entity-play event=queued-pending target={target:08x}"));
                 return true;
             }
         }
-        self.queue(
+        let queued = self.queue(
             frame,
             target,
             ScriptEffect::Play {
@@ -585,7 +606,12 @@ impl RoomScriptRequests {
                 request,
                 instigator: source.entity,
             },
-        )
+        );
+        #[cfg(feature = "inspector")]
+        crate::owner_trace::playtest(format_args!(
+            "entity-play event=queue-result target={target:08x} queued={queued}"
+        ));
+        queued
     }
 
     pub fn queue_message(

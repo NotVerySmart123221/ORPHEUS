@@ -352,11 +352,25 @@ impl RoomSimulation {
                     local_offset,
                     tick,
                 );
+                #[cfg(feature = "inspector")]
+                if crate::owner_trace::playtest_enabled() {
+                    crate::owner_trace::playtest(format_args!(
+                        "entity-spawn tick={tick} owner={:08x} entity={pet_id:08x} definition={definition:016x} prior={already_exists} exists={} pending_plays={}",
+                        source.wire,
+                        self.actors_index().pet_entities.contains_key(&pet_id),
+                        pending_plays.len()
+                    ));
+                }
                 if !already_exists && self.actors_index().pet_entities.contains_key(&pet_id) {
                     for (caller, played, instigator) in pending_plays {
                         if caller.entity == source.wire
                             && self.room_body_generation_current(played.source, instigator)
                         {
+                            #[cfg(feature = "inspector")]
+                            crate::owner_trace::playtest(format_args!(
+                                "entity-play event=settle tick={tick} owner={:08x} entity={pet_id:08x} graph={:04x}",
+                                source.wire, played.graph
+                            ));
                             self.run_status_script(
                                 pet_id,
                                 super::super::status_scripts::StatusScriptOp::Play {

@@ -1023,7 +1023,17 @@ impl WorldDelivery {
         event: &str,
     ) {
         let entity = record.update.entity;
+        if let Some(Operation::Create(create)) = &record.update.operation {
+            crate::owner_trace::playtest(format_args!(
+                "entity-create event={event} owner={:08x} packet={sequence} entity={entity:08x} definition={:016x} flags={:02x} position={:?} rotation={:?}",
+                self.owner, create.definition, create.flags, create.position, create.rotation
+            ));
+        }
         match record.delivery {
+            Delivery::SceneScript { last } => crate::owner_trace::playtest(format_args!(
+                "scene-script event={event} owner={:08x} packet={sequence} entity={entity:08x} last={last}",
+                self.owner
+            )),
             Delivery::BotCreate { after: Some(old) } => {
                 crate::owner_trace::playtest(format_args!(
                     "bot-respawn event={event} owner={:08x} packet={sequence} record=create old={old:08x} new={entity:08x}",

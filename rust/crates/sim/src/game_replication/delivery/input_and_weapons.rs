@@ -137,6 +137,20 @@ impl WorldDelivery {
             if bot && bot_dead {
                 self.retiring_nameplate_chunks.insert((entity, chunk.last));
             }
+            #[cfg(feature = "inspector")]
+            if crate::owner_trace::playtest_enabled() {
+                let graphs: Vec<_> = projection
+                    .snapshot
+                    .instances
+                    .values()
+                    .take(32)
+                    .map(|v| v.graph)
+                    .collect();
+                crate::owner_trace::playtest(format_args!(
+                    "scene-script event=queued owner={:08x} entity={entity:08x} last={} revision={revision} graphs={graphs:?} selected={selected:?}",
+                    self.owner, chunk.last
+                ));
+            }
             self.push(Record {
                 update: chunk.update,
                 delivery: Delivery::SceneScript { last: chunk.last },

@@ -347,6 +347,22 @@ impl RoomSimulation {
                 op.run(&mut component, &mut host)
                     .map_err(|err| err.to_string())
             };
+            #[cfg(feature = "inspector")]
+            if crate::owner_trace::playtest_enabled() && matches!(op, StatusScriptOp::Play { .. }) {
+                let snapshot = component.snapshot();
+                let graphs = snapshot.map(|s| {
+                    s.instances
+                        .values()
+                        .take(32)
+                        .map(|i| i.graph)
+                        .collect::<Vec<_>>()
+                });
+                let diagnostics = snapshot.map(|s| s.diagnostics.len());
+                crate::owner_trace::playtest(format_args!(
+                    "entity-play event=result entity={wire:08x} ok={} graphs={graphs:?} diagnostics={diagnostics:?}",
+                    outcome.is_ok()
+                ));
+            }
             if let Some(mut pet) = self
                 .world
                 .get_mut::<super::deployables::RoomPet>(pet_entity)

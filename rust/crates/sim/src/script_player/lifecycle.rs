@@ -949,7 +949,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             ));
         }
         #[cfg(feature = "inspector")]
-        if step != BodyStep::UnposedTimer && crate::owner_trace::enabled() {
+        let trace_charge = (step == BodyStep::Posed
+            && crate::owner_trace::playtest_enabled()
+            && command.buttons != self.component.command_buttons())
+        .then(|| self.ult_charge_percent());
+        #[cfg(feature = "inspector")]
+        if step != BodyStep::UnposedTimer
+            && (crate::owner_trace::enabled() || crate::owner_trace::playtest_enabled())
+        {
             let buttons = self.component.command_buttons();
             let throttle = [command.right, command.forward];
             if step == BodyStep::UnposedBoundary
@@ -966,6 +973,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     command.action,
                     command.right,
                     command.forward
+                ));
+                crate::owner_trace::playtest(format_args!(
+                    "ability-input body={:08x} previous={} frame={} step={step:?} buttons={buttons:#x}->{:#x} action={}",
+                    self.subject_comp().entity,
+                    self.frame,
+                    command.frame,
+                    command.buttons,
+                    command.action
                 ));
             }
         }
@@ -1030,6 +1045,15 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.frame = command.frame;
+        #[cfg(feature = "inspector")]
+        if let Some(before) = trace_charge {
+            crate::owner_trace::playtest(format_args!(
+                "ability-charge body={:08x} frame={} before={before} after={}",
+                self.subject_comp().entity,
+                command.frame,
+                self.ult_charge_percent()
+            ));
+        }
         #[cfg(feature = "inspector")]
         if let Some((before, snapshot)) = before_effects.zip(self.component.snapshot()) {
             for action in snapshot
