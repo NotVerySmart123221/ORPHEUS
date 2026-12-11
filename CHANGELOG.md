@@ -4,6 +4,10 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Scripted entity combat modifiers:** provision a modifier registry for scripted pets and deployables without replacing an existing registry. In a prepared 104319 Practice Range test, an owner burst dealt 72 damage without a placement and 144 through it; the same test without the registry yielded 72 in both cases. A local 104319 client playtest reported increased damage through the Matrix; healing and attribution remain unverified.
+
+- **Revealed pet poses:** publish an unattached summoned entity's movement pose after its authored hide state releases, and withhold movement while hidden. A local 104319 client showed the Baptiste Matrix using a diagnostic implementation of this transition; damage amplification remains unverified. A prepared headless cast and a synthetic transition fixture cover the production implementation.
+
 - **Summoned-character script delivery:** queue script plays targeting a pet created by the immediately preceding room request, initialize its script component when needed, and project its eligible script instances to peers. Synthetic tests cover queue ordering, capacity and pet projection; a headless Baptiste Matrix probe on a prepared 104319 Practice Range delivered the panel create and script records. Original-client appearance and amplification remain unverified.
 
 - **Placement confirm routing:** ported the donor's general placement-confirm bridge: the `m_6647ED22` input now re-samples an active `STU_4C96470A` placement selector, marks it confirmed, routes the authored valid/invalid branch, and delivers the shared placement-probe game message to listening entries. The Baptiste Matrix panel create was observed headlessly on a prepared 104319 Practice Range; original-client acceptance remains open.

@@ -116,6 +116,7 @@ pub(super) struct RoomPet {
     pub(super) vitals: Option<Vitals>,
     pub(super) create_components: (bool, bool),
     pub(super) published_movement: bool,
+    pub(super) hidden_by_script: bool,
     /// Solid world obstacle (e.g. Mei Ice Wall pillar) that blocks movement & shots for both teams.
     pub(super) solid_wall: bool,
     /// Optional parent pet wire ID for multi-pillar structures (e.g. Mei Ice Wall flanks).
@@ -127,6 +128,15 @@ pub(super) struct RoomPet {
     pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
     pub(super) control_mover: Option<crate::mover::Mover>,
     pub(super) component: Option<Component>,
+}
+
+impl RoomPet {
+    fn observe_script_hidden(&mut self, hidden: bool) {
+        if self.hidden_by_script && !hidden && self.attach.is_none() {
+            self.published_movement = true;
+        }
+        self.hidden_by_script = hidden;
+    }
 }
 
 fn resolve_entity_vitals(
@@ -276,6 +286,15 @@ impl RoomSimulation {
                 },
                 crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
             ));
+        }
+        if self
+            .world
+            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(ecs_entity)
+            .is_none()
+        {
+            self.world.entity_mut(ecs_entity).insert(
+                crate::room_script_world::components::ScriptTagsAndModsComponent::default(),
+            );
         }
         let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
         Component::start_with_public_schema(

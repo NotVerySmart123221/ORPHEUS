@@ -304,8 +304,115 @@ fn summoned_character_projections_expose_scripted_room_pets() {
         .map(|(projection, _)| projection.snapshot.entity)
         .collect();
     assert_eq!(projected, vec![pet]);
+    #[derive(serde::Deserialize)]
+    struct ModifierCase {
+        stat: u64,
+        value: f64,
+    }
+    let case: ModifierCase = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/pet-script-modifiers-v1.json"
+    ))
+    .unwrap();
+    let ecs_entity = sim.actors_index().pet_entities[&pet];
+    let site = Site {
+        entity: pet,
+        instance: 1,
+        graph: body_graph,
+        node: Some(1),
+    };
+    let entry = crate::script_init::CombatModEntry {
+        stat: case.stat,
+        multiplicative: false,
+        value: case.value,
+        cc_immune: false,
+    };
+    {
+        let mut host = crate::room_script_world::RoomScriptWorld::new(&mut sim.world, ecs_entity);
+        assert!(crate::script_init::World::set_combat_mod(
+            &mut host,
+            site,
+            Some(entry)
+        ));
+    }
+    assert!(
+        sim.world
+            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(ecs_entity)
+            .unwrap()
+            .combat_mods
+            .contains_key(&site)
+    );
+    assert!(sim.start_pet_vm_on_demand(pet).is_some());
+    assert!(
+        sim.world
+            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(ecs_entity)
+            .unwrap()
+            .combat_mods
+            .contains_key(&site)
+    );
+    {
+        let mut host = crate::room_script_world::RoomScriptWorld::new(&mut sim.world, ecs_entity);
+        assert!(crate::script_init::World::set_combat_mod(
+            &mut host, site, None
+        ));
+    }
+    assert!(
+        sim.world
+            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(ecs_entity)
+            .unwrap()
+            .combat_mods
+            .is_empty()
+    );
     sim.retire_owner_pets_and_deployables(owner);
     assert_eq!(sim.summoned_character_projections().count(), 0);
+}
+
+#[test]
+fn revealed_unattached_pets_publish_their_pose_without_publishing_hidden_pets() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        position: [f64; 3],
+        visibility_samples: Vec<bool>,
+    }
+    let case: Case = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/pet-reveal-movement-v1.json"
+    ))
+    .unwrap();
+    let mut sim = RoomSimulation::new(Vec::new()).unwrap();
+    let pet = next_pet_wire_id();
+    sim.spawn_room_pet(
+        1,
+        0,
+        pet,
+        0x0400_0000_0000_0223,
+        None,
+        case.position,
+        0,
+        None,
+        None,
+        1,
+    );
+    let entity = sim.actors_index().pet_entities[&pet];
+    assert!(sim.published_pet_movements().next().is_none());
+    for (hidden, expected) in case
+        .visibility_samples
+        .into_iter()
+        .zip([false, true, false, true])
+    {
+        sim.world
+            .get_mut::<RoomPet>(entity)
+            .unwrap()
+            .observe_script_hidden(hidden);
+        assert_eq!(
+            sim.published_pet_movements()
+                .any(|update| update.entity == pet),
+            expected
+        );
+    }
+    sim.world.get_mut::<RoomPet>(entity).unwrap().attach = Some(1);
+    assert!(
+        sim.published_pet_movements()
+            .all(|update| update.entity != pet)
+    );
 }
 
 #[test]

@@ -1,5 +1,31 @@
 use super::*;
 
+fn pet_script_hidden(
+    component: &Component,
+    graphs: &GraphStore,
+    host: &mut crate::room_script_world::RoomScriptWorld<'_>,
+) -> Option<bool> {
+    let snapshot = component.snapshot()?;
+    let mut hidden = false;
+    for (&id, instance) in &snapshot.instances {
+        let graph = graphs.graph(instance.graph)?;
+        for (&raw, state) in &instance.states {
+            if !state.active {
+                continue;
+            }
+            let node = graph.state(usize::from(raw))?;
+            if node.class == "STU_33A46033" {
+                let config = node.field("m_7E42F868")?;
+                let value = component
+                    .evaluate_state_config(id, raw, config, host)
+                    .ok()?;
+                hidden |= script_expr::truthy(&value);
+            }
+        }
+    }
+    Some(hidden)
+}
+
 impl RoomSimulation {
     pub(in crate::game_combat) fn initial_deployable_creates(
         &self,
@@ -54,7 +80,9 @@ impl RoomSimulation {
 
     pub fn published_pet_movements(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
         self.iter_pets()
-            .filter(|(_, pet)| pet.published_movement && pet.attach.is_none())
+            .filter(|(_, pet)| {
+                pet.published_movement && !pet.hidden_by_script && pet.attach.is_none()
+            })
             .map(|(entity, pet)| EntityUpdate {
                 entity,
                 movement: Some(Movement {
@@ -236,6 +264,7 @@ impl RoomSimulation {
                 vitals,
                 create_components,
                 published_movement: false,
+                hidden_by_script: false,
                 solid_wall,
                 parent_pet: None,
                 ai_fire_cooldown: 16,
@@ -357,6 +386,7 @@ impl RoomSimulation {
                 vitals,
                 create_components,
                 published_movement: glide_vel != [0.0; 3],
+                hidden_by_script: false,
                 solid_wall: false,
                 parent_pet: None,
                 ai_fire_cooldown: 0,
@@ -1185,6 +1215,7 @@ impl RoomSimulation {
                     (pet.component.take(), pet.position)
                 };
                 if let Some(mut component) = component_opt.take() {
+                    let graphs = self.deployable_graphs().map(|(graphs, _)| graphs);
                     if let Some(mut env) = self
                         .world
                         .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
@@ -1203,12 +1234,18 @@ impl RoomSimulation {
                     let mut host =
                         crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
                     if component.advance_unposed(tick, false, &mut host).is_ok() {
+                        let hidden = graphs
+                            .as_deref()
+                            .and_then(|graphs| pet_script_hidden(&component, graphs, &mut host));
                         if let Some(shots) = component.take_reported_shots() {
                             if !shots.is_empty() {
                                 queue_deployable_volley_hits(&component, &mut host, &shots, tick);
                             }
                         }
                         if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
+                            if let Some(hidden) = hidden {
+                                pet.observe_script_hidden(hidden);
+                            }
                             pet.component = Some(component);
                         }
                     }
