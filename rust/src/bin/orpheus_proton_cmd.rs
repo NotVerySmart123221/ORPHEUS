@@ -5,19 +5,20 @@ use std::{ffi::OsString, process::ExitCode};
 
 pub(crate) const PROTON_USAGE: &str = "Usage:
   1. List matching Windows processes in the active Proton session (Linux only):
-     orpheus proton --list --inject-exe <path/to/owwfd_inject.exe> [--runtime-pid <linux-pid>]
+     orpheus proton --list [--inject-exe <path/to/owwfd_inject.exe>] [--runtime-pid <linux-pid>]
                     [--exe-name <Overwatch.exe>] [--game-exe <windows-path>] [--timeout <secs>]
 
   2. Inject using the exact win_pid, creation_time, and path printed by --list:
-     orpheus proton --inject-exe <path/to/owwfd_inject.exe> [--relay-dll <target/playtest/owwfd_relay.dll>]
+     orpheus proton [--inject-exe <path/to/owwfd_inject.exe>] [--relay-dll <path/to/owwfd_relay.dll>]
                     [--runtime-pid <linux-pid>] --win-pid <pid> --creation-time <filetime>
-                    --game-exe <windows-path> [--timeout <secs>] [--start-worker]
+                    --game-exe <windows-path> [--timeout <secs>]
 
 Notes:
   - --runtime-pid only resolves WINEPREFIX, active Proton runtime, and Wine sync env.
     It does NOT assert Linux-to-Windows PID identity.
-  - Build the pure-Rust relay DLL with:
-    cargo build --locked --profile playtest -p orpheus-relay";
+  - Build the helper and the relay DLL with:
+    cargo build --locked --release -p orpheus-launcher -p orpheus-relay --target x86_64-pc-windows-gnu
+    Both are looked up in target/x86_64-pc-windows-gnu/release by default.";
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn cmd_proton(mut args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -51,6 +52,9 @@ mod linux_impl {
 
     use super::PROTON_USAGE as USAGE;
 
+    const DEFAULT_INJECT_EXE: &str = "target/x86_64-pc-windows-gnu/release/owwfd_inject.exe";
+    const DEFAULT_RELAY_DLL: &str = "target/x86_64-pc-windows-gnu/release/owwfd_relay.dll";
+
     const SYNC_ENV_KEYS: [&str; 5] = [
         "WINEFSYNC",
         "WINEESYNC",
@@ -66,10 +70,9 @@ mod linux_impl {
         creation_time: Option<u64>,
         exe_name: String,
         game_exe: Option<String>,
-        inject_exe: Option<PathBuf>,
+        inject_exe: PathBuf,
         relay_dll: PathBuf,
         timeout_ms: u32,
-        start_worker: bool,
     }
 
     struct ProtonRuntime {
@@ -105,11 +108,7 @@ mod linux_impl {
     }
 
     fn validate_args(args: &CliArgs) -> Result<u32, String> {
-        let inject_exe = args
-            .inject_exe
-            .as_ref()
-            .ok_or_else(|| "pass --inject-exe PATH or set ORPHEUS_INJECT_EXE".to_owned())?;
-        if inject_exe.as_os_str().is_empty()
+        if args.inject_exe.as_os_str().is_empty()
             || args.exe_name.is_empty()
             || (!args.list_only && args.relay_dll.as_os_str().is_empty())
             || args.game_exe.as_deref().is_some_and(str::is_empty)
@@ -200,10 +199,6 @@ mod linux_impl {
     }
 
     fn run_with_args(args: &CliArgs, timeout_ms: u32) -> Result<u8, String> {
-        let inject_exe = args
-            .inject_exe
-            .as_ref()
-            .expect("validated inject executable");
         let proc_root = Path::new("/proc");
         let runtime_pid = match args.runtime_pid {
             Some(pid) => pid,
@@ -225,7 +220,7 @@ mod linux_impl {
         };
 
         let runtime = resolve_proton_runtime(runtime_pid, proc_root)?;
-        let out = run_proton_helper(&runtime, inject_exe, args, timeout_ms)?;
+        let out = run_proton_helper(&runtime, &args.inject_exe, args, timeout_ms)?;
         if !out.stdout.is_empty() {
             print!("{}", out.stdout);
         }
@@ -243,10 +238,10 @@ mod linux_impl {
             creation_time: None,
             exe_name: "Overwatch.exe".to_owned(),
             game_exe: None,
-            inject_exe: env::var_os("ORPHEUS_INJECT_EXE").map(PathBuf::from),
-            relay_dll: PathBuf::from("target/playtest/owwfd_relay.dll"),
+            inject_exe: env::var_os("ORPHEUS_INJECT_EXE")
+                .map_or_else(|| PathBuf::from(DEFAULT_INJECT_EXE), PathBuf::from),
+            relay_dll: PathBuf::from(DEFAULT_RELAY_DLL),
             timeout_ms: 30_000,
-            start_worker: false,
         };
 
         while let Some(arg) = args.next() {
@@ -256,10 +251,6 @@ mod linux_impl {
             }
             if arg == "--list" {
                 parsed.list_only = true;
-                continue;
-            }
-            if arg == "--start-worker" {
-                parsed.start_worker = true;
                 continue;
             }
             let value = args
@@ -275,7 +266,7 @@ mod linux_impl {
                 }
                 Some("--exe-name") => parsed.exe_name = parse_utf8("--exe-name", value)?,
                 Some("--game-exe") => parsed.game_exe = Some(parse_utf8("--game-exe", value)?),
-                Some("--inject-exe") => parsed.inject_exe = Some(PathBuf::from(value)),
+                Some("--inject-exe") => parsed.inject_exe = PathBuf::from(value),
                 Some("--relay-dll") => parsed.relay_dll = PathBuf::from(value),
                 Some("--timeout") => {
                     let text = parse_utf8("--timeout", value)?;
@@ -583,9 +574,6 @@ mod linux_impl {
         }
         if let Some(game_exe) = &args.game_exe {
             cmd.arg("--game-exe").arg(game_exe);
-        }
-        if args.start_worker {
-            cmd.arg("--start-worker");
         }
 
         for key in SYNC_ENV_KEYS {

@@ -9,7 +9,7 @@ This is a single-shot developer CLI, not a background daemon or one-click launch
 | Requirement | Version / Notes | Check command |
 | --- | --- | --- |
 | Rust toolchain | `>= 1.85.0` | `rustc --version` |
-| MinGW-w64 (Linux) | x86_64 cross-linker for pure-Rust `orpheus-relay` (`owwfd_relay.dll`) | `x86_64-w64-mingw32-gcc --version` |
+| MinGW-w64 (Linux) | x86_64 cross-linker for `owwfd_inject.exe` and `owwfd_relay.dll` | `x86_64-w64-mingw32-gcc --version` |
 | Steam + Proton | Verified to main-menu login on Proton 10.0, 11.0, Experimental, Hotfix | Steam compatibility settings |
 | Retail client & relay DLL | Build `1.74.0.0.104319` + local x64 `owwfd_relay.dll` built from `orpheus-relay` (`rust/crates/relay`) | Local runtime directory |
 
@@ -23,26 +23,18 @@ Verified on Linux:
 cargo build --locked --bin orpheus
 ```
 
-### 2. Build the x64 relay DLL (`owwfd_relay.dll`) from pure-Rust `orpheus-relay`
+### 2. Build the injector and the relay DLL
 
-`orpheus-relay` (`rust/crates/relay`) includes safe 48-byte `ReadProcessMemory` hex logging, per-PID installer mutex & module pinning, `Indeterminate` trampoline protection, and the Wine-only `PAGE_EXECUTE_WRITECOPY` fallback for gallery hooks.
+Both are pure Rust: `owwfd_inject.exe` comes from `orpheus-launcher` (`rust/crates/launcher`) and `owwfd_relay.dll` from `orpheus-relay` (`rust/crates/relay`).
 
-- **Linux (MinGW-w64 cross-compile):**
+```sh
+rustup target add x86_64-pc-windows-gnu
+cargo build --locked --release -p orpheus-launcher -p orpheus-relay --target x86_64-pc-windows-gnu
+# Output: target/x86_64-pc-windows-gnu/release/owwfd_inject.exe
+#         target/x86_64-pc-windows-gnu/release/owwfd_relay.dll
+```
 
-  ```sh
-  rustup target add x86_64-pc-windows-gnu
-  cargo build --locked --release -p orpheus-relay --target x86_64-pc-windows-gnu
-  # Output: target/x86_64-pc-windows-gnu/release/owwfd_relay.dll
-  ```
-
-- **Windows (MSVC):**
-
-  ```powershell
-  cargo build --locked --release -p orpheus-relay
-  # Output: target\release\owwfd_relay.dll
-  ```
-
-Place `owwfd_relay.dll` outside version control and pass its path with `--relay-dll`.
+`orpheus proton` looks for both files there when it runs from the repository root. To use other copies, pass `--inject-exe` and `--relay-dll`.
 
 ## Step-by-step usage
 
@@ -51,8 +43,7 @@ Place `owwfd_relay.dll` outside version control and pass its path with `--relay-
 2. List matching Windows processes in the active Proton session:
 
    ```sh
-   cargo run --locked --bin orpheus -- proton \
-     --list --inject-exe /path/to/owwfd_inject.exe
+   cargo run --locked --bin orpheus -- proton --list
    ```
 
    Expect one line per matching process:
@@ -67,8 +58,6 @@ Place `owwfd_relay.dll` outside version control and pass its path with `--relay-
 
    ```sh
    cargo run --locked --bin orpheus -- proton \
-     --inject-exe /path/to/owwfd_inject.exe \
-     --relay-dll /path/to/owwfd_relay.dll \
      --win-pid 316 \
      --creation-time 134398083798092920 \
      --game-exe 'Z:\path\to\Overwatch\_retail_\Overwatch.exe'
@@ -80,23 +69,21 @@ Place `owwfd_relay.dll` outside version control and pass its path with `--relay-
    Loaded Z:\path\to\owwfd_relay.dll into win_pid=316 at base=0x... (target process alive at check; verify relay readiness in game/logs).
    ```
 
-   - Omit `--start-worker` for `owwfd_relay.dll` built from `rust` `relay/owwfd_relay.cpp` (where `worker` is `static` and starts from `DllMain`). Pass `--start-worker` only for a separate relay DLL build that exports `worker` (such as builds from `main` PR #22) if Wine's loader lock delays the `DllMain` thread.
-   - **DLL load vs. working connection:** exit code `0` and the `Loaded ...` line confirm that the DLL was found loaded in the bound process, which was alive at the final check. If the DLL was already loaded, the helper does not call `LoadLibraryW` again. This does **not** prove that the relay installed its socket hooks or connected to `orpheus_server`. Confirm relay readiness separately by checking `log/wfd.log` relative to the DLL directory for hook/swap entries and by logging into the main menu in-game. For a non-default `ORPHEUS_RELAY_RPC_PORT`, the log is `log/wfd-<port>.log`. Logs are appended, so check the current process's startup entry rather than relying on old entries. In the tested setup (MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix`), `gallery_preview` logged `error=87`; main-menu login still succeeded. Other Proton versions and environments were not verified.
+   - **DLL load vs. working connection:** exit code `0` and the `Loaded ...` line confirm that the DLL was found loaded in the bound process, which was alive at the final check. If the DLL was already loaded, the helper does not call `LoadLibraryW` again. This does **not** prove that the relay installed its socket hooks or connected to `orpheus_server`. Confirm relay readiness separately by checking `log/wfd.log` relative to the DLL directory for hook/swap entries and by logging into the main menu in-game. For a non-default `ORPHEUS_RELAY_RPC_PORT`, the log is `log/wfd-<port>.log`. Logs are appended, so check the current process's startup entry rather than relying on old entries.
 
 ## CLI reference
 
 | Option | Required | Description |
 | --- | --- | --- |
 | `--list` | One of `--list` or inject args | Enumerate matching Windows processes (`win_pid`, `creation_time`, `path`). |
-| `--inject-exe <path>` | Yes (or `ORPHEUS_INJECT_EXE`) | Path to x64 `owwfd_inject.exe`. |
-| `--relay-dll <path>` | Inject mode (default `relay/owwfd_relay.dll`) | Path to x64 `owwfd_relay.dll`. |
+| `--inject-exe <path>` | Optional (default `ORPHEUS_INJECT_EXE`, then `target/x86_64-pc-windows-gnu/release/owwfd_inject.exe`) | Path to x64 `owwfd_inject.exe`. |
+| `--relay-dll <path>` | Optional (default `target/x86_64-pc-windows-gnu/release/owwfd_relay.dll`) | Path to x64 `owwfd_relay.dll`. |
 | `--runtime-pid <pid>` | Optional | Linux PID used **only** to resolve `WINEPREFIX`, Proton tool, and sync env. |
 | `--win-pid <pid>` | Inject mode | Explicit Windows PID from `--list`. |
 | `--creation-time <u64>` | Inject mode | Exact Windows `FILETIME` creation timestamp from `--list`. |
 | `--game-exe <win-path>` | Inject mode | Expected full Windows executable path from `--list`. |
 | `--exe-name <name>` | Optional (default `Overwatch.exe`) | Process name filter for `--list` and Linux PID scan. |
 | `--timeout <secs>` | Optional (default `30.0`) | Positive decimal loader wait in seconds, rounded up to milliseconds (maximum `4294967.294`); scientific notation exponents must fit a signed 32-bit integer. The Wine subprocess wait deadline includes a two-second grace period. The wait deadline also applies to `--list`, but does not bound output collection if a descendant inherits a pipe. |
-| `--start-worker` | Optional | Also start exported `worker()` via remote thread after `LoadLibraryW`. |
 
 ### Exit codes
 
@@ -125,22 +112,20 @@ Confirm exit code `0` and output containing `win_pid=`, `creation_time=`, and `p
 
 | Symptom | Cause | Action |
 | --- | --- | --- |
-| Wine exits with code `53` | `owwfd_inject.exe` was linked dynamically against `libwinpthread-1.dll` | Rebuild with `-static` as shown in Build step 2. |
 | `none of the STEAM_COMPAT_TOOL_PATHS candidates are mapped` | Target PID is not running under any listed Proton tool or `/proc/<pid>/maps` is unreadable | Verify `--runtime-pid` points to the live `Overwatch.exe` process. |
 | `creation time ... does not match expected` | Original process exited and Windows/Wine reused its PID | Re-run `--list` and pass the new process identity. |
-| `export 'worker' not found in relay DLL` | `--start-worker` passed with `rust` `owwfd_relay.dll` (whose `worker` is `static`) | Re-run without `--start-worker`. |
-| `gallery_preview` logs `error=87` in `wfd.log` | Observed in the tested setup (MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix`) when `VirtualProtect` failed with `ERROR_INVALID_PARAMETER` | Main-menu login still succeeded in that setup; `gallery_preview` did not install there. Other Proton versions and environments were not verified. |
+| `gallery_preview` logs `error=87` in `wfd.log` | Seen with the retired C++ relay (PR #209), whose `VirtualProtect` call failed with `ERROR_INVALID_PARAMETER` | Use the Rust relay. On `Proton 11.0` it falls back to `PAGE_EXECUTE_WRITECOPY` and logs `NPC preview resources installed`. |
 | `timed out; outcome unknown` (exit `3`) | Loader thread did not finish before deadline | Do not retry automatically; check `wfd.log` or restart the game client cleanly. |
 
 ## Scope, verification status, and known risks
 
 - **Manual selection only:** `--runtime-pid` resolves the Wine environment only and does not assert Linux-to-Windows PID identity.
-- **Verified in isolated Wine prefixes (`owwfd_inject.exe`):** `Proton 10.0` (`proton-10.0-4b`) and `Proton 11.0` (`proton-11.0-2e-x86_64`), including live PID-reuse rejection via `creation_time`.
-- **Verified live with current `rust` `relay/owwfd_relay.cpp` (MinGW-w64 build, PR #209):** manual login to the main menu (`1.74.0.0.104319`, `enUS`, native `orpheus_server`) on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` **without `--start-worker`**. The runtime directory used for this matrix was a diagnostic copy with an unverified manifest; full in-match gameplay was not verified as part of this matrix, and `gallery_preview` returned `error=87`.
-- **Earlier verification with a different relay build:** an earlier check reached main-menu login on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix` with `--start-worker` (plus `Proton Experimental` without `--start-worker`) using a separate relay DLL build that exported `worker`. Treat that result separately from the current `rust` MinGW relay build.
-- **Observed limitation in the tested setup:** the MinGW relay from PR #209 on `Proton 10.0`, `11.0`, `Experimental`, and `Hotfix` logged `gallery_preview` `error=87`; main-menu login still succeeded, while `gallery_preview` did not install in those runs. The NPC roster extension is only attempted after preview installation succeeds, so it was not installed in those runs either. Other Proton versions and environments were not verified.
+- **Verified in an isolated Wine prefix (Rust `owwfd_inject.exe`, `Proton 11.0`, stand-in process instead of the game):** listing, loading `owwfd_relay.dll`, a repeated run on a loaded DLL, refusal of a wrong creation time or image path, a DLL that refuses to load (exit `1`), and a loader timeout (exit `3`).
+- **Verified live with the Rust injector and relay (`Proton 11.0`, `1.74.0.0.104319`):** `orpheus proton` loaded the relay on the first attempt, the client logged in to the main menu, and a short play session worked. The relay log shows `guard-primary` and the `gallery_preview` patches installed. The Hero Gallery was not checked on screen.
+- **Verified live with the retired C++ injector and relay (PR #209):** manual login to the main menu on `Proton 10.0`, `Proton 11.0`, `Proton Experimental`, and `Proton Hotfix`.
+- **Retired C++ relay only:** `gallery_preview` failed with `error=87` on all four Proton versions above.
 - **Open residual risks (not resolved):**
   - *Wine heap address gap:* `inHeap()` does not admit addresses from `0x80000000` inclusive to `0x10000000000` exclusive, including for scanning and outbound-buffer checks. Relevant Wine allocations in this range have not been observed in the tested runs.
   - *Object lifecycle races in the scanner:* on non-MSVC builds, scanner probes use `ReadProcessMemory`/`WriteProcessMemory` to handle inaccessible memory without directly dereferencing it. This does not protect every relay memory access or make the read-verify-write sequence atomic with respect to game threads mutating or freeing socket/stream objects.
   - *Partial network hook installation:* if only a subset of hooks installs or another hook fails at runtime, there is no atomic rollback or unified degradation signal.
-- **Not verified:** Windows MSVC compilation or runtime of updated `relay/owwfd_relay.cpp` (`relay/build.bat`), Windows MSVC build of `relay/owwfd_inject.cpp`, Steam Deck / SteamOS, `GE-Proton`, `CachyOS Proton`, non-default container-isolated Steam runtimes, other relay builds, and full gameplay acceptance under Proton.
+- **Not verified:** the Rust injector and relay on Proton versions other than `11.0`, Steam Deck / SteamOS, `GE-Proton`, `CachyOS Proton`, non-default container-isolated Steam runtimes, and full matches under Proton.

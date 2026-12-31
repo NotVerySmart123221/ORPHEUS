@@ -6,6 +6,7 @@
 //! `LoadLibraryW` injection FFI boundary in `win_inject` and the `winmm.dll`
 //! 1ms timer resolution boundary in `win_timer`.
 
+pub mod inject_cli;
 pub mod p5_input;
 pub mod p5_sampler;
 pub mod settings_ini;

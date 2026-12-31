@@ -4,6 +4,17 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+### Linux: `owwfd_inject.exe` builds from the tree again
+
+- `orpheus proton` needs `owwfd_inject.exe`, whose C++ source was removed with the old
+  relay. It is now a Rust binary of `orpheus-launcher` and shares its injection code with
+  the Windows launcher (#240).
+- `--inject-exe` and `--relay-dll` default to the `x86_64-pc-windows-gnu` release output.
+- Removed `--start-worker`: the Rust relay has no `worker` export and starts by itself.
+- Checked with the original client on Proton 11.0: login, main menu and a short play
+  session. Other Proton versions have not been tested with it yet. See
+  [the Proton guide](docs/PROTON_HELPER.md).
+
 ### Relay: minor client stability fixes
 
 - `owwfd_relay.dll` applies additional in-memory `1.74.0.0.104319` client

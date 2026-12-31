@@ -63,6 +63,13 @@ struct ProcessEntry32W {
     sz_exe_file: [u16; 260],
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
@@ -120,6 +127,13 @@ unsafe extern "system" {
         arg: *mut c_void,
         resume: i32,
     ) -> i32;
+    fn GetProcessTimes(
+        process: *mut c_void,
+        creation: *mut FileTime,
+        exit: *mut FileTime,
+        kernel: *mut FileTime,
+        user: *mut FileTime,
+    ) -> i32;
     fn GetExitCodeThread(thread: *mut c_void, exit_code: *mut u32) -> i32;
     fn QueryFullProcessImageNameW(
         process: *mut c_void,
@@ -134,11 +148,67 @@ unsafe extern "system" {
     fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
 }
 
-struct OwnedHandle(*mut c_void);
+pub(crate) struct OwnedHandle(*mut c_void);
 
 impl OwnedHandle {
     fn valid(&self) -> bool {
         !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE
+    }
+
+    /// Creation `FILETIME` of a process handle.
+    pub(crate) fn creation_time(&self) -> io::Result<u64> {
+        let mut created = FileTime::default();
+        let mut exited = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        let ok =
+            unsafe { GetProcessTimes(self.0, &mut created, &mut exited, &mut kernel, &mut user) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u64::from(created.high) << 32 | u64::from(created.low))
+    }
+
+    /// Image path of a process handle.
+    pub(crate) fn image_path(&self) -> io::Result<PathBuf> {
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(self.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
+    }
+
+    /// Fail when the process of this handle has exited.
+    pub(crate) fn require_alive(&self) -> io::Result<()> {
+        match unsafe { WaitForSingleObject(self.0, 0) } {
+            WAIT_TIMEOUT => Ok(()),
+            WAIT_OBJECT_0 => Err(io::Error::other("target process has exited")),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+/// Why a DLL injection did not complete.
+pub(crate) enum InjectError {
+    Failed(io::Error),
+    /// The loader thread may still run: do not retry.
+    Unknown(io::Error),
+}
+
+impl From<io::Error> for InjectError {
+    fn from(err: io::Error) -> Self {
+        Self::Failed(err)
+    }
+}
+
+impl From<InjectError> for io::Error {
+    fn from(err: InjectError) -> Self {
+        match err {
+            InjectError::Failed(err) | InjectError::Unknown(err) => err,
+        }
     }
 }
 
@@ -259,7 +329,7 @@ fn find_loaded_module(pid: u32, dll_path: &Path) -> io::Result<Option<usize>> {
     Ok(None)
 }
 
-fn resolve_remote_load_library(pid: u32) -> io::Result<*mut c_void> {
+pub(crate) fn resolve_remote_load_library(pid: u32, patience: Duration) -> io::Result<*mut c_void> {
     let k32_name = wide_nul(OsStr::new("kernel32.dll"));
     let k32 = unsafe { GetModuleHandleW(k32_name.as_ptr()) };
     if k32.is_null() {
@@ -287,8 +357,7 @@ fn resolve_remote_load_library(pid: u32) -> io::Result<*mut c_void> {
         .unwrap_or("kernel32.dll");
     let offset = (addr as usize).wrapping_sub(owner as usize);
 
-    for (mod_name, mod_path, base) in snapshot_modules_with_retry(pid, Duration::from_millis(500))?
-    {
+    for (mod_name, mod_path, base) in snapshot_modules_with_retry(pid, patience)? {
         let candidate = Path::new(&mod_path)
             .file_name()
             .and_then(|n| n.to_str())
@@ -308,22 +377,14 @@ fn process_image_path(pid: u32) -> Option<PathBuf> {
     if !process.valid() {
         return None;
     }
-    let mut buf = vec![0u16; 32_768];
-    let mut len = buf.len() as u32;
-    let ok = unsafe { QueryFullProcessImageNameW(process.0, 0, buf.as_mut_ptr(), &mut len) };
-    if ok == 0 || len == 0 {
-        return None;
-    }
-    Some(PathBuf::from(String::from_utf16_lossy(
-        &buf[..len as usize],
-    )))
+    process.image_path().ok()
 }
 
-fn find_matching_overwatch_pids(exe: &Path) -> Vec<u32> {
-    let wanted = normalize_win_path(exe);
+/// PID and executable name of every running process.
+pub(crate) fn snapshot_processes() -> io::Result<Vec<(u32, String)>> {
     let snap = OwnedHandle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
     if !snap.valid() {
-        return Vec::new();
+        return Err(io::Error::last_os_error());
     }
     let mut entry = ProcessEntry32W {
         dw_size: std::mem::size_of::<ProcessEntry32W>() as u32,
@@ -337,24 +398,32 @@ fn find_matching_overwatch_pids(exe: &Path) -> Vec<u32> {
         dw_flags: 0,
         sz_exe_file: [0; 260],
     };
-    if unsafe { Process32FirstW(snap.0, &mut entry) } == 0 {
-        return Vec::new();
+    let mut processes = Vec::new();
+    let mut more = unsafe { Process32FirstW(snap.0, &mut entry) };
+    while more != 0 {
+        processes.push((entry.th32_process_id, utf16_z_to_string(&entry.sz_exe_file)));
+        more = unsafe { Process32NextW(snap.0, &mut entry) };
     }
-    let mut matched = Vec::new();
-    loop {
-        let name = utf16_z_to_string(&entry.sz_exe_file);
-        if name.eq_ignore_ascii_case("Overwatch.exe") {
-            if let Some(image) = process_image_path(entry.th32_process_id) {
-                if normalize_win_path(&image) == wanted {
-                    matched.push(entry.th32_process_id);
-                }
-            }
-        }
-        if unsafe { Process32NextW(snap.0, &mut entry) } == 0 {
-            break;
-        }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+        Ok(processes)
+    } else {
+        Err(err)
     }
-    matched
+}
+
+fn find_matching_overwatch_pids(exe: &Path) -> Vec<u32> {
+    let wanted = normalize_win_path(exe);
+    snapshot_processes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(pid, name)| {
+            name.eq_ignore_ascii_case("Overwatch.exe")
+                && process_image_path(*pid)
+                    .is_some_and(|image| normalize_win_path(&image) == wanted)
+        })
+        .map(|(pid, _)| pid)
+        .collect()
 }
 
 /// Gracefully close any leftover `Overwatch.exe` from the exact same 1.74 install
@@ -415,7 +484,6 @@ pub(crate) fn wait_and_inject(
     let clean = full.to_string_lossy();
     let clean = clean.strip_prefix(r"\\?\").unwrap_or(&clean);
     let clean_path = Path::new(clean);
-    let wide_dll = wide_nul(OsStr::new(clean));
 
     let mut last_err = None;
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
@@ -425,7 +493,7 @@ pub(crate) fn wait_and_inject(
                 "Overwatch.exe exited with {status} before owwfd_relay.dll was loaded"
             )));
         }
-        match resolve_remote_load_library(pid) {
+        match resolve_remote_load_library(pid, Duration::from_millis(500)) {
             Ok(addr) => break addr,
             Err(err) if Instant::now() < deadline => {
                 last_err = Some(err);
@@ -443,10 +511,12 @@ pub(crate) fn wait_and_inject(
         }
     };
 
-    if find_loaded_module(pid, clean_path)?.is_some() {
-        return Ok(());
-    }
+    let process = open_for_injection(pid)?;
+    inject_dll(&process, pid, clean_path, load_lib, timeout_ms)?;
+    Ok(())
+}
 
+pub(crate) fn open_for_injection(pid: u32) -> io::Result<OwnedHandle> {
     let access = PROCESS_CREATE_THREAD
         | PROCESS_VM_OPERATION
         | PROCESS_VM_READ
@@ -457,6 +527,22 @@ pub(crate) fn wait_and_inject(
     if !process.valid() {
         return Err(io::Error::last_os_error());
     }
+    Ok(process)
+}
+
+/// Load `dll_path` with a remote `LoadLibraryW` thread and return its base.
+/// A DLL that is already loaded is left alone.
+pub(crate) fn inject_dll(
+    process: &OwnedHandle,
+    pid: u32,
+    dll_path: &Path,
+    load_lib: *mut c_void,
+    timeout_ms: u32,
+) -> Result<usize, InjectError> {
+    if let Some(base) = find_loaded_module(pid, dll_path)? {
+        return Ok(base);
+    }
+    let wide_dll = wide_nul(dll_path.as_os_str());
 
     let byte_len = wide_dll.len() * std::mem::size_of::<u16>();
     let remote = unsafe {
@@ -469,7 +555,7 @@ pub(crate) fn wait_and_inject(
         )
     };
     if remote.is_null() {
-        return Err(io::Error::last_os_error());
+        return Err(io::Error::last_os_error().into());
     }
 
     let mut written = 0usize;
@@ -486,7 +572,7 @@ pub(crate) fn wait_and_inject(
         let err = io::Error::last_os_error();
         let freed = unsafe { VirtualFreeEx(process.0, remote, 0, MEM_RELEASE) };
         debug_assert_ne!(freed, 0, "VirtualFreeEx failed after WriteProcessMemory");
-        return Err(err);
+        return Err(err.into());
     }
 
     let mut thread_id = 0u32;
@@ -505,37 +591,37 @@ pub(crate) fn wait_and_inject(
         let err = io::Error::last_os_error();
         let freed = unsafe { VirtualFreeEx(process.0, remote, 0, MEM_RELEASE) };
         debug_assert_ne!(freed, 0, "VirtualFreeEx failed after CreateRemoteThread");
-        return Err(err);
+        return Err(err.into());
     }
 
     let wait = unsafe { WaitForSingleObject(remote_thread.0, timeout_ms) };
+    // Without a finished thread the remote path is kept until process exit: a slow
+    // loader may still read it.
     if wait == WAIT_TIMEOUT {
-        // Retain remote allocation until process exit so a slow loader thread cannot UAF.
-        return Err(io::Error::new(
+        return Err(InjectError::Unknown(io::Error::new(
             io::ErrorKind::TimedOut,
             "remote LoadLibraryW timed out",
-        ));
+        )));
     }
     if wait != WAIT_OBJECT_0 {
-        let err = io::Error::last_os_error();
-        let freed = unsafe { VirtualFreeEx(process.0, remote, 0, MEM_RELEASE) };
-        debug_assert_ne!(freed, 0, "VirtualFreeEx failed after WaitForSingleObject");
-        return Err(err);
+        return Err(InjectError::Unknown(io::Error::last_os_error()));
     }
     let freed = unsafe { VirtualFreeEx(process.0, remote, 0, MEM_RELEASE) };
     debug_assert_ne!(freed, 0, "VirtualFreeEx failed");
-    if find_loaded_module(pid, clean_path)?.is_none() {
-        let mut exit_code = 0u32;
-        if unsafe { GetExitCodeThread(remote_thread.0, &mut exit_code) } == 0 {
-            orpheus_core::log_warn!(
-                "win_inject",
-                "GetExitCodeThread failed: {}",
-                io::Error::last_os_error()
-            );
-        }
-        return Err(io::Error::other(format!(
-            "owwfd_relay.dll did not load inside Overwatch.exe (thread exit {exit_code:#x}) for {clean}"
-        )));
+    if let Some(base) = find_loaded_module(pid, dll_path)? {
+        return Ok(base);
     }
-    Ok(())
+    let mut exit_code = 0u32;
+    if unsafe { GetExitCodeThread(remote_thread.0, &mut exit_code) } == 0 {
+        orpheus_core::log_warn!(
+            "win_inject",
+            "GetExitCodeThread failed: {}",
+            io::Error::last_os_error()
+        );
+    }
+    Err(io::Error::other(format!(
+        "{} did not load inside PID {pid} (thread exit {exit_code:#x})",
+        dll_path.display()
+    ))
+    .into())
 }
